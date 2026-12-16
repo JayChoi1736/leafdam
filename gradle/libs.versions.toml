@@ -1,0 +1,27 @@
+[versions]
+# Toolchain pins mirror Kotlin/KMP-App-Template (main, 2026-09), a combination JetBrains builds together.
+# Provisional: ROADMAP 0단계 fixes these together with min SDK later.
+agp = "9.1.1"
+kotlin = "2.4.10"
+compose-multiplatform = "1.11.1"
+androidx-activity = "1.13.0"
+androidx-test-runner = "1.7.0"
+android-compileSdk = "37"
+android-targetSdk = "37"
+# Provisional min SDK. Not decided; see ROADMAP 결정이 필요한 질문 4.
+android-minSdk = "24"
+
+[libraries]
+androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "androidx-activity" }
+androidx-test-runner = { module = "androidx.test:runner", version.ref = "androidx-test-runner" }
+compose-foundation = { module = "org.jetbrains.compose.foundation:foundation", version.ref = "compose-multiplatform" }
+compose-runtime = { module = "org.jetbrains.compose.runtime:runtime", version.ref = "compose-multiplatform" }
+compose-ui = { module = "org.jetbrains.compose.ui:ui", version.ref = "compose-multiplatform" }
+compose-ui-test-junit4 = { module = "org.jetbrains.compose.ui:ui-test-junit4", version.ref = "compose-multiplatform" }
+
+[plugins]
+androidApplication = { id = "com.android.application", version.ref = "agp" }
+androidMultiplatformLibrary = { id = "com.android.kotlin.multiplatform.library", version.ref = "agp" }
+composeCompiler = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
+composeMultiplatform = { id = "org.jetbrains.compose", version.ref = "compose-multiplatform" }
+kotlinMultiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref = "kotlin" }
