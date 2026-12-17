@@ -68,6 +68,4 @@ room {
 
 dependencies {
     add("kspAndroid", libs.room.compiler)
-    // Generates the test-only V2 database used by the migration test.
-    add("kspAndroidDeviceTest", libs.room.compiler)
 }
