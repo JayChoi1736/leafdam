@@ -13,6 +13,7 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.RoomDatabase
 import androidx.room.RoomDatabaseConstructor
+import androidx.room.Upsert
 import androidx.room.migration.Migration
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
@@ -63,6 +64,30 @@ internal interface WateringEventDao {
     suspend fun getForPlant(plantId: Long): List<WateringEventEntity>
 }
 
+/**
+ * The watering plan of one plant: water every [intervalDays] days, next on [nextDueEpochDay]
+ * (days since 1970-01-01, a calendar date with no time zone). At most one per plant. Computing
+ * the next date is the caller's job. No cascade, for the same reason as [WateringEventEntity].
+ */
+@Entity(
+    tableName = "watering_schedules",
+    foreignKeys = [ForeignKey(entity = PlantEntity::class, parentColumns = ["id"], childColumns = ["plant_id"])],
+)
+internal data class WateringScheduleEntity(
+    @PrimaryKey @ColumnInfo(name = "plant_id") val plantId: Long,
+    @ColumnInfo(name = "interval_days") val intervalDays: Int,
+    @ColumnInfo(name = "next_due_epoch_day") val nextDueEpochDay: Long,
+)
+
+@Dao
+internal interface WateringScheduleDao {
+    @Upsert
+    suspend fun upsert(schedule: WateringScheduleEntity)
+
+    @Query("SELECT * FROM watering_schedules WHERE plant_id = :plantId")
+    suspend fun getForPlant(plantId: Long): WateringScheduleEntity?
+}
+
 /** V1 -> V2 adds watering history and leaves plants untouched. SQL copied from schemas/.../2.json. */
 val MIGRATION_1_2 = object : Migration(1, 2) {
     override fun migrate(connection: SQLiteConnection) {
@@ -75,16 +100,28 @@ val MIGRATION_1_2 = object : Migration(1, 2) {
     }
 }
 
+/** V2 -> V3 adds watering schedules and leaves plants and history untouched. SQL copied from schemas/.../3.json. */
+val MIGRATION_2_3 = object : Migration(2, 3) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL(
+            "CREATE TABLE IF NOT EXISTS `watering_schedules` (`plant_id` INTEGER NOT NULL, `interval_days` INTEGER NOT NULL, " +
+                "`next_due_epoch_day` INTEGER NOT NULL, PRIMARY KEY(`plant_id`), " +
+                "FOREIGN KEY(`plant_id`) REFERENCES `plants`(`id`) ON UPDATE NO ACTION ON DELETE NO ACTION )",
+        )
+    }
+}
+
 /**
  * Local store. Schema history lives in shared/schemas; bump [version] only together with a
  * Migration and a migration test. No destructive fallback: a missing migration must fail loudly
  * instead of wiping records (docs/local-schema-migration-recovery.md M-4, MF-04).
  */
-@Database(entities = [PlantEntity::class, WateringEventEntity::class], version = 2)
+@Database(entities = [PlantEntity::class, WateringEventEntity::class, WateringScheduleEntity::class], version = 3)
 @ConstructedBy(LeafdamDatabaseConstructor::class)
 abstract class LeafdamDatabase : RoomDatabase() {
     internal abstract fun plantDao(): PlantDao
     internal abstract fun wateringEventDao(): WateringEventDao
+    internal abstract fun wateringScheduleDao(): WateringScheduleDao
 }
 
 @Suppress("KotlinNoActualForExpect")
@@ -95,5 +132,5 @@ expect object LeafdamDatabaseConstructor : RoomDatabaseConstructor<LeafdamDataba
 fun RoomDatabase.Builder<LeafdamDatabase>.buildLeafdamDatabase(): LeafdamDatabase =
     setDriver(BundledSQLiteDriver())
         .setQueryCoroutineContext(Dispatchers.IO)
-        .addMigrations(MIGRATION_1_2)
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
         .build()
