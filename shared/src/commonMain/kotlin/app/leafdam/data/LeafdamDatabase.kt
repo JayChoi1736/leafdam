@@ -39,9 +39,11 @@ internal interface PlantDao {
 }
 
 /**
- * One completed watering. [id] is chosen by the caller and stays the same across retries, so
- * saving the same event twice leaves one row. No cascade: a plant with watering history cannot
- * be deleted, because records must not disappear silently (local-schema-migration-recovery M-4).
+ * One watering decision: completed, snoozed or skipped ([kind] holds [WateringEventKind.stored]).
+ * [id] is chosen by the caller and stays the same across retries, so saving the same event twice
+ * leaves one row. No cascade: a plant with watering history cannot be deleted, because records
+ * must not disappear silently (local-schema-migration-recovery M-4). [kind] is the last column
+ * so a fresh V4 table has the same layout as a migrated one.
  */
 @Entity(
     tableName = "watering_events",
@@ -51,7 +53,8 @@ internal interface PlantDao {
 internal data class WateringEventEntity(
     @PrimaryKey val id: String,
     @ColumnInfo(name = "plant_id") val plantId: Long,
-    @ColumnInfo(name = "completed_at_epoch_ms") val completedAtEpochMillis: Long,
+    @ColumnInfo(name = "occurred_at_epoch_ms") val occurredAtEpochMillis: Long,
+    @ColumnInfo(name = "kind", defaultValue = "'completed'") val kind: String,
 )
 
 @Dao
@@ -60,7 +63,7 @@ internal interface WateringEventDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insert(event: WateringEventEntity): Long
 
-    @Query("SELECT * FROM watering_events WHERE plant_id = :plantId ORDER BY completed_at_epoch_ms, id")
+    @Query("SELECT * FROM watering_events WHERE plant_id = :plantId ORDER BY occurred_at_epoch_ms, id")
     suspend fun getForPlant(plantId: Long): List<WateringEventEntity>
 }
 
@@ -112,11 +115,23 @@ val MIGRATION_2_3 = object : Migration(2, 3) {
 }
 
 /**
+ * V3 -> V4 lets watering history hold snoozes and skips. Every existing row was a completion, so
+ * it becomes kind 'completed'; its time column is renamed, values untouched. Result matches
+ * schemas/.../4.json.
+ */
+val MIGRATION_3_4 = object : Migration(3, 4) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL("ALTER TABLE `watering_events` RENAME COLUMN `completed_at_epoch_ms` TO `occurred_at_epoch_ms`")
+        connection.execSQL("ALTER TABLE `watering_events` ADD COLUMN `kind` TEXT NOT NULL DEFAULT 'completed'")
+    }
+}
+
+/**
  * Local store. Schema history lives in shared/schemas; bump [version] only together with a
  * Migration and a migration test. No destructive fallback: a missing migration must fail loudly
  * instead of wiping records (docs/local-schema-migration-recovery.md M-4, MF-04).
  */
-@Database(entities = [PlantEntity::class, WateringEventEntity::class, WateringScheduleEntity::class], version = 3)
+@Database(entities = [PlantEntity::class, WateringEventEntity::class, WateringScheduleEntity::class], version = 4)
 @ConstructedBy(LeafdamDatabaseConstructor::class)
 abstract class LeafdamDatabase : RoomDatabase() {
     internal abstract fun plantDao(): PlantDao
@@ -132,5 +147,5 @@ expect object LeafdamDatabaseConstructor : RoomDatabaseConstructor<LeafdamDataba
 fun RoomDatabase.Builder<LeafdamDatabase>.buildLeafdamDatabase(): LeafdamDatabase =
     setDriver(BundledSQLiteDriver())
         .setQueryCoroutineContext(Dispatchers.IO)
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
         .build()
