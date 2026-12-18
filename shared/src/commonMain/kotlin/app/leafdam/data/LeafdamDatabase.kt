@@ -1,0 +1,151 @@
+package app.leafdam.data
+
+import androidx.room.ColumnInfo
+import androidx.room.ConstructedBy
+import androidx.room.Dao
+import androidx.room.Database
+import androidx.room.Entity
+import androidx.room.ForeignKey
+import androidx.room.Index
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.PrimaryKey
+import androidx.room.Query
+import androidx.room.RoomDatabase
+import androidx.room.RoomDatabaseConstructor
+import androidx.room.Upsert
+import androidx.room.migration.Migration
+import androidx.sqlite.SQLiteConnection
+import androidx.sqlite.driver.bundled.BundledSQLiteDriver
+import androidx.sqlite.execSQL
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
+
+const val LEAFDAM_DATABASE_FILE = "leafdam.db"
+
+@Entity(tableName = "plants")
+internal data class PlantEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+)
+
+@Dao
+internal interface PlantDao {
+    @Insert
+    suspend fun insert(plant: PlantEntity): Long
+
+    @Query("SELECT * FROM plants ORDER BY id")
+    suspend fun getAll(): List<PlantEntity>
+}
+
+/**
+ * One watering decision: completed, snoozed or skipped ([kind] holds [WateringEventKind.stored]).
+ * [id] is chosen by the caller and stays the same across retries, so saving the same event twice
+ * leaves one row. No cascade: a plant with watering history cannot be deleted, because records
+ * must not disappear silently (local-schema-migration-recovery M-4). [kind] is the last column
+ * so a fresh V4 table has the same layout as a migrated one.
+ */
+@Entity(
+    tableName = "watering_events",
+    foreignKeys = [ForeignKey(entity = PlantEntity::class, parentColumns = ["id"], childColumns = ["plant_id"])],
+    indices = [Index("plant_id")],
+)
+internal data class WateringEventEntity(
+    @PrimaryKey val id: String,
+    @ColumnInfo(name = "plant_id") val plantId: Long,
+    @ColumnInfo(name = "occurred_at_epoch_ms") val occurredAtEpochMillis: Long,
+    @ColumnInfo(name = "kind", defaultValue = "'completed'") val kind: String,
+)
+
+@Dao
+internal interface WateringEventDao {
+    /** Returns the new rowid, or -1 when an event with the same id already exists. */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insert(event: WateringEventEntity): Long
+
+    @Query("SELECT * FROM watering_events WHERE plant_id = :plantId ORDER BY occurred_at_epoch_ms, id")
+    suspend fun getForPlant(plantId: Long): List<WateringEventEntity>
+}
+
+/**
+ * The watering plan of one plant: water every [intervalDays] days, next on [nextDueEpochDay]
+ * (days since 1970-01-01, a calendar date with no time zone). At most one per plant. Computing
+ * the next date is the caller's job. No cascade, for the same reason as [WateringEventEntity].
+ */
+@Entity(
+    tableName = "watering_schedules",
+    foreignKeys = [ForeignKey(entity = PlantEntity::class, parentColumns = ["id"], childColumns = ["plant_id"])],
+)
+internal data class WateringScheduleEntity(
+    @PrimaryKey @ColumnInfo(name = "plant_id") val plantId: Long,
+    @ColumnInfo(name = "interval_days") val intervalDays: Int,
+    @ColumnInfo(name = "next_due_epoch_day") val nextDueEpochDay: Long,
+)
+
+@Dao
+internal interface WateringScheduleDao {
+    @Upsert
+    suspend fun upsert(schedule: WateringScheduleEntity)
+
+    @Query("SELECT * FROM watering_schedules WHERE plant_id = :plantId")
+    suspend fun getForPlant(plantId: Long): WateringScheduleEntity?
+}
+
+/** V1 -> V2 adds watering history and leaves plants untouched. SQL copied from schemas/.../2.json. */
+val MIGRATION_1_2 = object : Migration(1, 2) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL(
+            "CREATE TABLE IF NOT EXISTS `watering_events` (`id` TEXT NOT NULL, `plant_id` INTEGER NOT NULL, " +
+                "`completed_at_epoch_ms` INTEGER NOT NULL, PRIMARY KEY(`id`), " +
+                "FOREIGN KEY(`plant_id`) REFERENCES `plants`(`id`) ON UPDATE NO ACTION ON DELETE NO ACTION )",
+        )
+        connection.execSQL("CREATE INDEX IF NOT EXISTS `index_watering_events_plant_id` ON `watering_events` (`plant_id`)")
+    }
+}
+
+/** V2 -> V3 adds watering schedules and leaves plants and history untouched. SQL copied from schemas/.../3.json. */
+val MIGRATION_2_3 = object : Migration(2, 3) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL(
+            "CREATE TABLE IF NOT EXISTS `watering_schedules` (`plant_id` INTEGER NOT NULL, `interval_days` INTEGER NOT NULL, " +
+                "`next_due_epoch_day` INTEGER NOT NULL, PRIMARY KEY(`plant_id`), " +
+                "FOREIGN KEY(`plant_id`) REFERENCES `plants`(`id`) ON UPDATE NO ACTION ON DELETE NO ACTION )",
+        )
+    }
+}
+
+/**
+ * V3 -> V4 lets watering history hold snoozes and skips. Every existing row was a completion, so
+ * it becomes kind 'completed'; its time column is renamed, values untouched. Result matches
+ * schemas/.../4.json.
+ */
+val MIGRATION_3_4 = object : Migration(3, 4) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL("ALTER TABLE `watering_events` RENAME COLUMN `completed_at_epoch_ms` TO `occurred_at_epoch_ms`")
+        connection.execSQL("ALTER TABLE `watering_events` ADD COLUMN `kind` TEXT NOT NULL DEFAULT 'completed'")
+    }
+}
+
+/**
+ * Local store. Schema history lives in shared/schemas; bump [version] only together with a
+ * Migration and a migration test. No destructive fallback: a missing migration must fail loudly
+ * instead of wiping records (docs/local-schema-migration-recovery.md M-4, MF-04).
+ */
+@Database(entities = [PlantEntity::class, WateringEventEntity::class, WateringScheduleEntity::class], version = 4)
+@ConstructedBy(LeafdamDatabaseConstructor::class)
+abstract class LeafdamDatabase : RoomDatabase() {
+    internal abstract fun plantDao(): PlantDao
+    internal abstract fun wateringEventDao(): WateringEventDao
+    internal abstract fun wateringScheduleDao(): WateringScheduleDao
+}
+
+@Suppress("KotlinNoActualForExpect")
+expect object LeafdamDatabaseConstructor : RoomDatabaseConstructor<LeafdamDatabase> {
+    override fun initialize(): LeafdamDatabase
+}
+
+fun RoomDatabase.Builder<LeafdamDatabase>.buildLeafdamDatabase(): LeafdamDatabase =
+    setDriver(BundledSQLiteDriver())
+        .setQueryCoroutineContext(Dispatchers.IO)
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+        .build()

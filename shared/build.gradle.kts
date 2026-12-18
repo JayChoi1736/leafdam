@@ -1,0 +1,71 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
+plugins {
+    alias(libs.plugins.kotlinMultiplatform)
+    alias(libs.plugins.androidMultiplatformLibrary)
+    alias(libs.plugins.composeMultiplatform)
+    alias(libs.plugins.composeCompiler)
+    alias(libs.plugins.ksp)
+    alias(libs.plugins.room)
+}
+
+kotlin {
+    // Room's generated LeafdamDatabaseConstructor is an expect/actual object.
+    compilerOptions {
+        freeCompilerArgs.add("-Xexpect-actual-classes")
+    }
+
+    android {
+        namespace = "app.leafdam.shared"
+        compileSdk = libs.versions.android.compileSdk.get().toInt()
+        minSdk = libs.versions.android.minSdk.get().toInt()
+        compilerOptions {
+            jvmTarget = JvmTarget.JVM_11
+        }
+        // Runs commonTest on the JVM host: ./gradlew :shared:testAndroidHostTest
+        withHostTestBuilder {}
+        // Compose resources cannot configure the device-test assets task without this.
+        androidResources { enable = true }
+        // Room needs an Android Context and the device SQLite, so DB tests run on an
+        // emulator downloaded by Gradle: ./gradlew :shared:api34AndroidDeviceTest
+        withDeviceTestBuilder {}.configure {
+            instrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+            managedDevices {
+                localDevices {
+                    create("api34") {
+                        device = "Pixel 6"
+                        apiLevel = 34
+                        systemImageSource = "aosp"
+                    }
+                }
+            }
+        }
+    }
+
+    sourceSets {
+        commonMain.dependencies {
+            implementation(libs.compose.runtime)
+            implementation(libs.compose.foundation)
+            implementation(libs.compose.ui)
+            implementation(libs.room.runtime)
+            implementation(libs.sqlite.bundled)
+            implementation(libs.kotlinx.coroutines.core)
+        }
+        commonTest.dependencies {
+            implementation(kotlin("test"))
+        }
+        getByName("androidDeviceTest").dependencies {
+            implementation(kotlin("test"))
+            implementation(libs.androidx.test.runner)
+        }
+    }
+}
+
+room {
+    // Exported schemas are committed; future migration tests compare against them.
+    schemaDirectory("$projectDir/schemas")
+}
+
+dependencies {
+    add("kspAndroid", libs.room.compiler)
+}
