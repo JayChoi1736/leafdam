@@ -42,8 +42,11 @@ internal interface PlantDao {
  * One watering decision: completed, snoozed or skipped ([kind] holds [WateringEventKind.stored]).
  * [id] is chosen by the caller and stays the same across retries, so saving the same event twice
  * leaves one row. No cascade: a plant with watering history cannot be deleted, because records
- * must not disappear silently (local-schema-migration-recovery M-4). [kind] is the last column
- * so a fresh V4 table has the same layout as a migrated one.
+ * must not disappear silently (local-schema-migration-recovery M-4). New columns go last so a
+ * fresh table has the same layout as a migrated one.
+ *
+ * [recordedEpochDay] and [recordedZoneId] (V5, WD-2) are the device's local date and zone at the
+ * moment of recording. Both are null exactly for rows recorded before V5, whose zone is unknown.
  */
 @Entity(
     tableName = "watering_events",
@@ -55,6 +58,8 @@ internal data class WateringEventEntity(
     @ColumnInfo(name = "plant_id") val plantId: Long,
     @ColumnInfo(name = "occurred_at_epoch_ms") val occurredAtEpochMillis: Long,
     @ColumnInfo(name = "kind", defaultValue = "'completed'") val kind: String,
+    @ColumnInfo(name = "recorded_epoch_day") val recordedEpochDay: Long?,
+    @ColumnInfo(name = "recorded_zone_id") val recordedZoneId: String?,
 )
 
 @Dao
@@ -127,11 +132,24 @@ val MIGRATION_3_4 = object : Migration(3, 4) {
 }
 
 /**
+ * V4 -> V5 adds the recorded date (WD-2). Old rows kept only the instant, and the zone they were
+ * recorded in cannot be recovered from it, so both new columns stay NULL for them (legacy, date
+ * not fixed) instead of a guessed value. Existing values are untouched. Result matches
+ * schemas/.../5.json.
+ */
+val MIGRATION_4_5 = object : Migration(4, 5) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL("ALTER TABLE `watering_events` ADD COLUMN `recorded_epoch_day` INTEGER")
+        connection.execSQL("ALTER TABLE `watering_events` ADD COLUMN `recorded_zone_id` TEXT")
+    }
+}
+
+/**
  * Local store. Schema history lives in shared/schemas; bump [version] only together with a
  * Migration and a migration test. No destructive fallback: a missing migration must fail loudly
  * instead of wiping records (docs/local-schema-migration-recovery.md M-4, MF-04).
  */
-@Database(entities = [PlantEntity::class, WateringEventEntity::class, WateringScheduleEntity::class], version = 4)
+@Database(entities = [PlantEntity::class, WateringEventEntity::class, WateringScheduleEntity::class], version = 5)
 @ConstructedBy(LeafdamDatabaseConstructor::class)
 abstract class LeafdamDatabase : RoomDatabase() {
     internal abstract fun plantDao(): PlantDao
@@ -147,5 +165,5 @@ expect object LeafdamDatabaseConstructor : RoomDatabaseConstructor<LeafdamDataba
 fun RoomDatabase.Builder<LeafdamDatabase>.buildLeafdamDatabase(): LeafdamDatabase =
     setDriver(BundledSQLiteDriver())
         .setQueryCoroutineContext(Dispatchers.IO)
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
         .build()

@@ -1,11 +1,13 @@
 package app.leafdam.schedule
 
+import app.leafdam.data.RecordedDate
+import app.leafdam.data.WateringEvent
 import app.leafdam.data.WateringSchedule
 import kotlin.time.Instant
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 
-// Rules: docs/watering-date-timezone-rules.md (WR-1~WR-9, decided WD-1, WD-3~WD-6).
+// Rules: docs/watering-date-timezone-rules.md (WR-1~WR-9, decided WD-1~WD-6).
 // When to recompute while a screen stays open (WD-7) is not decided and is left to callers.
 
 /**
@@ -15,6 +17,30 @@ import kotlinx.datetime.toLocalDateTime
  */
 fun epochDayAt(epochMillis: Long, zone: TimeZone): Long =
     Instant.fromEpochMilliseconds(epochMillis).toLocalDateTime(zone).date.toEpochDays()
+
+/**
+ * WD-2: the date to store with an event recorded at [epochMillis] while the device zone is
+ * [zone] (pass TimeZone.currentSystemDefault() at the moment of recording). It equals the
+ * event's action day and is never recomputed afterwards.
+ */
+fun recordedDateAt(epochMillis: Long, zone: TimeZone): RecordedDate.Fixed =
+    RecordedDate.Fixed(epochDayAt(epochMillis, zone), zone.id)
+
+/**
+ * The date one history row shows. [isFixed] false means the date is not a fact and the screen
+ * must say so (docs/watering-event-recorded-date.md).
+ */
+data class HistoryDay(val epochDay: Long, val isFixed: Boolean)
+
+/**
+ * WD-2 display date of this event. A fixed date shows as stored, whatever [currentZone] is.
+ * A legacy event (zone at recording unknown) shows its instant's date in [currentZone], marked
+ * not fixed: the same date the app showed before V5, never presented as the recorded date.
+ */
+fun WateringEvent.historyDay(currentZone: TimeZone): HistoryDay = when (val date = recordedDate) {
+    is RecordedDate.Fixed -> HistoryDay(date.epochDay, isFixed = true)
+    RecordedDate.Legacy -> HistoryDay(epochDayAt(occurredAtEpochMillis, currentZone), isFixed = false)
+}
 
 /** Where a schedule's open due date sits relative to today (WR-7). */
 enum class DueStatus { UPCOMING, DUE_TODAY, OVERDUE }
