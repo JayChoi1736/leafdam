@@ -118,10 +118,14 @@ jobs:
           fi
           git switch -c "$BRANCH"
           ./scripts/set_version.sh "${BASE#v}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch -q origin main
           if ! git diff --quiet; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git commit -am "chore: bump version to ${BASE}"
+          elif git merge-base --is-ancestor HEAD origin/main; then
+            # Nothing new versus main (e.g. the first release): an empty commit lets the PR open.
+            git commit --allow-empty -m "release: ${BASE}"
           fi
           git push origin "$BRANCH"
       - name: Open sign-off PR
