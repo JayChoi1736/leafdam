@@ -67,6 +67,9 @@ class MainActivityTest {
 
     @Before
     fun freshInstall() {
+        // Reminders are not under test here; granting keeps the first-save permission dialog out of the way.
+        InstrumentationRegistry.getInstrumentation().uiAutomation
+            .grantRuntimePermission(context.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
         LeafdamEnvironment.closeDatabase()
         context.deleteDatabase(LEAFDAM_DATABASE_FILE)
         LeafdamEnvironment.clock = AppClock({ now.get() }, { zone.get() })
@@ -75,6 +78,11 @@ class MainActivityTest {
     @After
     fun cleanUp() {
         scenario?.close()
+        LeafdamEnvironment.closeDatabase()
+        context.deleteDatabase(LEAFDAM_DATABASE_FILE)
+        kotlinx.coroutines.runBlocking { WateringReminders.sync(context) } // empty store: cancels this test's alarms
+        context.deleteSharedPreferences(WateringReminders.PREFS_NAME)
+        context.getSystemService(android.app.NotificationManager::class.java).cancelAll()
         LeafdamEnvironment.closeDatabase()
         context.deleteDatabase(LEAFDAM_DATABASE_FILE)
         LeafdamEnvironment.clock = AppClock.System

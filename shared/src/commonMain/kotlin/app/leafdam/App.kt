@@ -115,6 +115,20 @@ class AppClock(val nowMillis: () -> Long, val zone: () -> TimeZone) {
     }
 }
 
+const val MESSAGE_NOTIFICATIONS_BLOCKED = "알림이 꺼져 있어 물주기 알림을 보낼 수 없어요. 오늘 할 일은 앱에서 계속 확인할 수 있어요."
+
+/**
+ * Watering reminders as the screens see them (NP-1); the activity owns the Android side.
+ * [blocked]: reminders cannot be shown now (permission denied or notifications turned off), so today's
+ * list shows a notice with [onOpenSettings]. [onScheduleSaved] runs after a schedule is saved; the
+ * activity asks for the notification permission on the first save.
+ */
+class NotificationUi(val blocked: Boolean, val onOpenSettings: () -> Unit, val onScheduleSaved: () -> Unit) {
+    companion object {
+        val None = NotificationUi(blocked = false, onOpenSettings = {}, onScheduleSaved = {})
+    }
+}
+
 sealed interface Screen {
     data object Home : Screen
     data object AddPlant : Screen
@@ -203,7 +217,14 @@ private val ErrorStyle = TextStyle(fontSize = 15.sp, color = ErrorColor)
  * the app. Recomputing while the screen stays open (WD-7) is not decided and not done here.
  */
 @Composable
-fun App(database: LeafdamDatabase, photos: GrowthPhotos, navigator: Navigator, clock: AppClock, refreshKey: Int) {
+fun App(
+    database: LeafdamDatabase,
+    photos: GrowthPhotos,
+    navigator: Navigator,
+    clock: AppClock,
+    refreshKey: Int,
+    notifications: NotificationUi = NotificationUi.None,
+) {
     val plants = remember(database) { PlantRepository(database) }
     val schedules = remember(database) { WateringScheduleRepository(database) }
     val watering = remember(database) { WateringRepository(database) }
@@ -213,7 +234,7 @@ fun App(database: LeafdamDatabase, photos: GrowthPhotos, navigator: Navigator, c
             .testTag(APP_ROOT_TAG),
     ) {
         when (val screen = navigator.current) {
-            Screen.Home -> HomeScreen(plants, schedules, watering, clock, refreshKey, navigator)
+            Screen.Home -> HomeScreen(plants, schedules, watering, clock, refreshKey, navigator, notifications)
             Screen.AddPlant -> PlantForm(
                 title = "식물 추가",
                 initial = null,
@@ -233,7 +254,7 @@ fun App(database: LeafdamDatabase, photos: GrowthPhotos, navigator: Navigator, c
                     )
                 }
             }
-            is Screen.EditSchedule -> ScheduleForm(screen.plantId, plants, schedules, clock, navigator)
+            is Screen.EditSchedule -> ScheduleForm(screen.plantId, plants, schedules, clock, navigator, notifications.onScheduleSaved)
             is Screen.EditEvent -> EditEventScreen(screen.plantId, plants, schedules, watering, clock, navigator)
             is Screen.EditGrowth -> GrowthForm(screen.plantId, screen.recordId, plants, growth, photos, clock, navigator)
         }
@@ -255,6 +276,7 @@ private fun HomeScreen(
     clock: AppClock,
     refreshKey: Int,
     navigator: Navigator,
+    notifications: NotificationUi,
 ) {
     var reload by remember { mutableIntStateOf(0) }
     var message by rememberSaveable { mutableStateOf<String?>(null) }
@@ -292,6 +314,11 @@ private fun HomeScreen(
         Title(APP_NAME)
         if (data == null) return@ScreenColumn
         message?.let { BasicText(it, Modifier.testTag("action-message"), style = BodyStyle) }
+        // N-1: the notice sits above today's list and never replaces it.
+        if (notifications.blocked && data.schedules.isNotEmpty()) {
+            BasicText(MESSAGE_NOTIFICATIONS_BLOCKED, Modifier.testTag("notifications-blocked"), style = ErrorStyle)
+            ActionButton("알림 설정 열기", "notification-settings", onClick = notifications.onOpenSettings)
+        }
         Section("오늘 할 일 · ${formatEpochDay(data.today)}")
         if (data.tasks.isEmpty()) {
             BasicText("오늘 물 줄 식물이 없어요.", Modifier.testTag("today-empty"), style = SecondaryStyle)
@@ -486,6 +513,7 @@ private fun ScheduleForm(
     schedules: WateringScheduleRepository,
     clock: AppClock,
     navigator: Navigator,
+    onSaved: () -> Unit,
 ) {
     val data = produceState<ScheduleFormData?>(null, plantId) {
         value = ScheduleFormData(clock.todayEpochDay(), plants.get(plantId), schedules.scheduleFor(plantId))
@@ -537,6 +565,7 @@ private fun ScheduleForm(
                     val nextDue = input.daysUntilNext?.let { clock.todayEpochDay() + it } ?: existing!!.nextDueEpochDay
                     schedules.save(WateringSchedule(plantId, input.intervalDays, nextDue))
                     navigator.back()
+                    onSaved() // N-2: only after the save, so a permission dialog never holds the schedule back
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
