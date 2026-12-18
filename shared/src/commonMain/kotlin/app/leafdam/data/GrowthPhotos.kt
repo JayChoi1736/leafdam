@@ -1,0 +1,47 @@
+package app.leafdam.data
+
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.ImageBitmap
+
+/** Outcome of copying a picked photo into the app ([GrowthPhotos.stage]). */
+sealed interface PhotoPick {
+    /** Copied to staging; attach [photo] to the form. */
+    data class Staged(val photo: GrowthPhoto) : PhotoPick
+
+    /** The app may not read the picked item (access revoked or never granted). */
+    data object Denied : PhotoPick
+
+    /** The item is gone, empty or could not be read. */
+    data object Unreadable : PhotoPick
+
+    /** Bigger than the copy limit. */
+    data object TooLarge : PhotoPick
+}
+
+/**
+ * Photo files of growth records, kept on this device only (docs/growth-records.md). The picked
+ * item is read once, when picked, and copied byte for byte into staging; saving the record
+ * moves the copy into the app's private files. The database holds only metadata and the photo
+ * id that names the file. No URI permission is kept, so revoking access or deleting the
+ * original later does not touch saved photos.
+ */
+interface GrowthPhotos {
+    /** Returns a launcher for the system photo picker. [onPicked] gets the picked URI, or null when canceled. */
+    @Composable
+    fun rememberPicker(onPicked: (String?) -> Unit): () -> Unit
+
+    /** Copies [sourceUri] into staging as photo [photoId]. Never throws for an unreadable source. */
+    suspend fun stage(sourceUri: String, photoId: String, nowMillis: Long): PhotoPick
+
+    /** Moves staged [photoId] into kept files. True when the kept file exists afterwards; safe to repeat. */
+    suspend fun keep(photoId: String): Boolean
+
+    /** Deletes the staged copy of [photoId], if any. Kept files are untouched. */
+    suspend fun discardStaged(photoId: String)
+
+    /** Deletes the kept file of [photoId], if any. Call only after no record references it. */
+    suspend fun delete(photoId: String)
+
+    /** The image of [photoId] (kept, else staged), or null when the file is missing or not an image. */
+    suspend fun load(photoId: String): ImageBitmap?
+}

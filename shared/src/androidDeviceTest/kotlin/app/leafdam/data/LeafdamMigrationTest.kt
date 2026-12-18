@@ -9,17 +9,21 @@ import androidx.test.platform.app.InstrumentationRegistry
 import app.leafdam.data.WateringEventKind.COMPLETED
 import app.leafdam.data.WateringEventKind.SKIPPED
 import app.leafdam.data.WateringEventKind.SNOOZED
+import app.leafdam.schedule.historyDay
+import app.leafdam.schedule.recordedDateAt
 import kotlinx.coroutines.runBlocking
+import kotlinx.datetime.TimeZone
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 
 /*
- * Starts from the file an installed V1, V2 or V3 app left behind: the createSql and setupQueries
- * of shared/schemas/app.leafdam.data.LeafdamDatabase/{1,2,3}.json, written with the same bundled
+ * Starts from the file an installed V1, V2, V3 or V4 app left behind: the createSql and setupQueries
+ * of shared/schemas/app.leafdam.data.LeafdamDatabase/{1,2,3,4}.json, written with the same bundled
  * driver. Opening it with the production builder runs the migrations up to the current version,
  * and Room then checks the migrated tables against the current entities, so a migration that
  * drifts from the latest schema json fails here too.
@@ -31,8 +35,15 @@ class LeafdamMigrationTest {
     /** A watering_events row as stored before V4, when every row was a completion. */
     private data class LegacyEvent(val id: String, val plantId: Long, val completedAtEpochMillis: Long)
 
-    /** A watering_events row as stored from V4 on. */
-    private data class StoredEvent(val id: String, val plantId: Long, val occurredAtEpochMillis: Long, val kind: String)
+    /** A watering_events row as stored from V4 on; the recorded date columns exist from V5. */
+    private data class StoredEvent(
+        val id: String,
+        val plantId: Long,
+        val occurredAtEpochMillis: Long,
+        val kind: String,
+        val recordedEpochDay: Long? = null,
+        val recordedZoneId: String? = null,
+    )
 
     private fun <T> withRawConnection(block: (SQLiteConnection) -> T): T {
         val connection = BundledSQLiteDriver().open(dbFile.absolutePath)
@@ -80,7 +91,27 @@ class LeafdamMigrationTest {
         }
     }
 
+    /** Reads the V5 columns too; call only on a file at V5. */
     private fun readStoredEventsRaw(): List<StoredEvent> = withRawConnection { connection ->
+        connection.prepare(
+            "SELECT id, plant_id, occurred_at_epoch_ms, kind, recorded_epoch_day, recorded_zone_id FROM watering_events ORDER BY id",
+        ).use { statement ->
+            buildList {
+                while (statement.step()) {
+                    add(
+                        StoredEvent(
+                            statement.getText(0), statement.getLong(1), statement.getLong(2), statement.getText(3),
+                            if (statement.isNull(4)) null else statement.getLong(4),
+                            if (statement.isNull(5)) null else statement.getText(5),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    /** Reads a file still at V4. */
+    private fun readV4EventsRaw(): List<StoredEvent> = withRawConnection { connection ->
         connection.prepare("SELECT id, plant_id, occurred_at_epoch_ms, kind FROM watering_events ORDER BY id").use { statement ->
             buildList {
                 while (statement.step()) {
@@ -141,9 +172,62 @@ class LeafdamMigrationTest {
         return readPlantsRaw() to readLegacyEventsRaw()
     }
 
-    private fun LegacyEvent.asCompleted() = WateringEvent(id, plantId, COMPLETED, completedAtEpochMillis)
+    private fun LegacyEvent.asCompleted() = WateringEvent(id, plantId, COMPLETED, completedAtEpochMillis, RecordedDate.Legacy)
 
     private fun LegacyEvent.asStoredCompleted() = StoredEvent(id, plantId, completedAtEpochMillis, "completed")
+
+    private fun seoulEvent(id: String, plantId: Long, kind: WateringEventKind, occurredAtEpochMillis: Long) =
+        WateringEvent(id, plantId, kind, occurredAtEpochMillis, recordedDateAt(occurredAtEpochMillis, TimeZone.of("Asia/Seoul")))
+
+    /**
+     * A V4 file: plants with an id gap, history of every kind (no recorded date yet) and one
+     * schedule. SQL from schemas/.../4.json.
+     */
+    private fun seedV4(): Triple<List<Plant>, List<StoredEvent>, List<WateringSchedule>> {
+        withRawConnection { connection ->
+            connection.execSQL(
+                "CREATE TABLE IF NOT EXISTS `plants` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL)",
+            )
+            connection.execSQL(
+                "CREATE TABLE IF NOT EXISTS `watering_events` (`id` TEXT NOT NULL, `plant_id` INTEGER NOT NULL, " +
+                    "`occurred_at_epoch_ms` INTEGER NOT NULL, `kind` TEXT NOT NULL DEFAULT 'completed', PRIMARY KEY(`id`), " +
+                    "FOREIGN KEY(`plant_id`) REFERENCES `plants`(`id`) ON UPDATE NO ACTION ON DELETE NO ACTION )",
+            )
+            connection.execSQL("CREATE INDEX IF NOT EXISTS `index_watering_events_plant_id` ON `watering_events` (`plant_id`)")
+            connection.execSQL(
+                "CREATE TABLE IF NOT EXISTS `watering_schedules` (`plant_id` INTEGER NOT NULL, `interval_days` INTEGER NOT NULL, " +
+                    "`next_due_epoch_day` INTEGER NOT NULL, PRIMARY KEY(`plant_id`), " +
+                    "FOREIGN KEY(`plant_id`) REFERENCES `plants`(`id`) ON UPDATE NO ACTION ON DELETE NO ACTION )",
+            )
+            connection.execSQL("CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)")
+            connection.execSQL(
+                "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '7d6819c4fc3e2fec295d0337ca02fdf0')",
+            )
+            for (name in listOf("몬스테라", "삭제될 식물", "스투키 🌵\n(거실)", "고무나무")) {
+                connection.prepare("INSERT INTO plants (name) VALUES (?)").use { it.bindText(1, name); it.step() }
+            }
+            connection.execSQL("DELETE FROM plants WHERE name = '삭제될 식물'")
+            val history = listOf(
+                StoredEvent("e1", 1L, 1_797_300_000_000, "completed"),
+                StoredEvent("e2", 1L, 1_797_350_000_000, "snoozed"),
+                StoredEvent("e3", 1L, 1_797_400_000_000, "skipped"),
+                StoredEvent("e4", 3L, 1_799_708_400_000, "completed"),
+            )
+            for (event in history) {
+                connection.prepare("INSERT INTO watering_events (id, plant_id, occurred_at_epoch_ms, kind) VALUES (?, ?, ?, ?)").use {
+                    it.bindText(1, event.id); it.bindLong(2, event.plantId); it.bindLong(3, event.occurredAtEpochMillis)
+                    it.bindText(4, event.kind); it.step()
+                }
+            }
+            connection.execSQL("INSERT INTO watering_schedules VALUES (1, 7, 20805)")
+            connection.execSQL("PRAGMA user_version = 4")
+        }
+        return Triple(readPlantsRaw(), readV4EventsRaw(), readSchedulesRaw())
+    }
+
+    /** Test seeds only use the three kinds, whose stored values are their lowercase names. */
+    private fun StoredEvent.asLegacy() =
+        WateringEvent(id, plantId, WateringEventKind.valueOf(kind.uppercase()), occurredAtEpochMillis, RecordedDate.Legacy)
 
     private fun openLatest(): LeafdamDatabase =
         Room.databaseBuilder<LeafdamDatabase>(context, dbFile.absolutePath).buildLeafdamDatabase()
@@ -177,16 +261,16 @@ class LeafdamMigrationTest {
         }
         latest.close()
 
-        assertEquals(4L, userVersion())
+        assertEquals(8L, userVersion())
     }
 
     @Test
     fun migratedV1PlantsAcceptEveryKindOfHistoryThatSurvivesReopening() = runBlocking {
         val monstera = seedV1().first()
         val events = listOf(
-            WateringEvent("e1", monstera.id, COMPLETED, 1_797_300_000_000),
-            WateringEvent("e2", monstera.id, SNOOZED, 1_797_350_000_000),
-            WateringEvent("e3", monstera.id, SKIPPED, 1_797_400_000_000),
+            seoulEvent("e1", monstera.id, COMPLETED, 1_797_300_000_000),
+            seoulEvent("e2", monstera.id, SNOOZED, 1_797_350_000_000),
+            seoulEvent("e3", monstera.id, SKIPPED, 1_797_400_000_000),
         )
 
         val latest = openLatest()
@@ -210,7 +294,7 @@ class LeafdamMigrationTest {
         plants.forEach { assertNull(WateringScheduleRepository(latest).scheduleFor(it.id)) }
         latest.close()
 
-        assertEquals(4L, userVersion())
+        assertEquals(8L, userVersion())
         assertEquals(plants, readPlantsRaw())
         assertEquals(legacy.map { it.asStoredCompleted() }, readStoredEventsRaw())
     }
@@ -248,7 +332,7 @@ class LeafdamMigrationTest {
         assertEquals(schedules.single(), WateringScheduleRepository(v4).scheduleFor(1))
         v4.close()
 
-        assertEquals(4L, userVersion())
+        assertEquals(8L, userVersion())
         assertEquals(plants, readPlantsRaw())
         assertEquals(legacy.map { it.asStoredCompleted() }, readStoredEventsRaw())
         assertEquals(schedules, readSchedulesRaw())
@@ -258,8 +342,8 @@ class LeafdamMigrationTest {
     fun snoozesAndSkipsAddedAfterV3MigrationStayApartFromOldCompletionsAcrossReopening() = runBlocking {
         val (plants, legacy) = seedWithHistory(v3 = true)
         val monstera = plants.first()
-        val snoozed = WateringEvent("e4", monstera.id, SNOOZED, 1_797_350_000_000)
-        val skipped = WateringEvent("e5", monstera.id, SKIPPED, 1_797_500_000_000)
+        val snoozed = seoulEvent("e4", monstera.id, SNOOZED, 1_797_350_000_000)
+        val skipped = seoulEvent("e5", monstera.id, SKIPPED, 1_797_500_000_000)
 
         val first = openLatest()
         listOf(snoozed, skipped).forEach { WateringRepository(first).record(it) }
@@ -332,5 +416,400 @@ class LeafdamMigrationTest {
         db.close()
 
         assertEquals(listOf(StoredEvent("e1", monstera.id, 1, "paused")), readStoredEventsRaw())
+    }
+
+    @Test
+    fun v4HistoryOfEveryKindKeepsCountInstantsAndKindAndBecomesLegacyAfterMigratingToV5() = runBlocking {
+        val (plants, v4Events, schedules) = seedV4()
+        assertEquals(4, v4Events.size)
+
+        val v5 = openLatest()
+        assertEquals(plants, PlantRepository(v5).getAll())
+        val history = plants.flatMap { WateringRepository(v5).historyFor(it.id) }
+        assertEquals(v4Events.map { it.asLegacy() }, history.sortedBy { it.id })
+        assertEquals(schedules.single(), WateringScheduleRepository(v5).scheduleFor(1))
+        // No date is presented as the recorded one: every legacy row says it is not fixed.
+        history.forEach { assertFalse(it.historyDay(TimeZone.of("America/Los_Angeles")).isFixed) }
+        v5.close()
+
+        assertEquals(8L, userVersion())
+        assertEquals(plants, readPlantsRaw())
+        assertEquals(v4Events, readStoredEventsRaw()) // recorded_epoch_day and recorded_zone_id are NULL
+        assertEquals(schedules, readSchedulesRaw())
+    }
+
+    @Test
+    fun newRecordsAfterV5MigrationAreFixedWhileOldOnesStayLegacyAcrossReopening() = runBlocking {
+        val (_, v4Events, _) = seedV4()
+        val monstera = 1L
+        val fresh = seoulEvent("e9", monstera, SKIPPED, 1_799_708_400_000)
+
+        val first = openLatest()
+        WateringRepository(first).record(fresh)
+        first.close()
+
+        val reopened = openLatest()
+        val expected = v4Events.filter { it.plantId == monstera }.map { it.asLegacy() } + fresh
+        assertEquals(expected, WateringRepository(reopened).historyFor(monstera))
+        reopened.close()
+        assertEquals(StoredEvent("e9", monstera, 1_799_708_400_000, "skipped", 20830, "Asia/Seoul"), readStoredEventsRaw().last())
+    }
+
+    @Test
+    fun missingV4ToV5MigrationFailsWithoutTouchingV4Records() = runBlocking {
+        val (plants, v4Events, schedules) = seedV4()
+
+        val withoutMigration = Room.databaseBuilder<LeafdamDatabase>(context, dbFile.absolutePath)
+            .setDriver(BundledSQLiteDriver())
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+            .build()
+        assertFailsWith<IllegalStateException> { PlantRepository(withoutMigration).getAll() }
+        withoutMigration.close()
+
+        assertEquals(plants, readPlantsRaw())
+        assertEquals(v4Events, readV4EventsRaw())
+        assertEquals(schedules, readSchedulesRaw())
+        assertEquals(4L, userVersion())
+    }
+
+    @Test
+    fun rowWithHalfARecordedDateFailsLoudlyAndTheRowIsKept() = runBlocking {
+        val monstera = seedV1().first()
+        openLatest().apply { PlantRepository(this).getAll() }.close()
+        withRawConnection {
+            it.execSQL(
+                "INSERT INTO watering_events (id, plant_id, occurred_at_epoch_ms, kind, recorded_epoch_day) " +
+                    "VALUES ('e1', ${monstera.id}, 1, 'completed', 0)",
+            )
+        }
+
+        val db = openLatest()
+        assertFailsWith<IllegalStateException> { WateringRepository(db).historyFor(monstera.id) }
+        db.close()
+
+        assertEquals(listOf(StoredEvent("e1", monstera.id, 1, "completed", 0, null)), readStoredEventsRaw())
+    }
+
+    /**
+     * A V5 file: plants with an id gap, legacy and fixed history and one schedule. SQL from
+     * schemas/.../5.json.
+     */
+    private fun seedV5(): Triple<List<Plant>, List<StoredEvent>, List<WateringSchedule>> {
+        withRawConnection { connection ->
+            connection.execSQL(
+                "CREATE TABLE IF NOT EXISTS `plants` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL)",
+            )
+            connection.execSQL(
+                "CREATE TABLE IF NOT EXISTS `watering_events` (`id` TEXT NOT NULL, `plant_id` INTEGER NOT NULL, " +
+                    "`occurred_at_epoch_ms` INTEGER NOT NULL, `kind` TEXT NOT NULL DEFAULT 'completed', " +
+                    "`recorded_epoch_day` INTEGER, `recorded_zone_id` TEXT, PRIMARY KEY(`id`), " +
+                    "FOREIGN KEY(`plant_id`) REFERENCES `plants`(`id`) ON UPDATE NO ACTION ON DELETE NO ACTION )",
+            )
+            connection.execSQL("CREATE INDEX IF NOT EXISTS `index_watering_events_plant_id` ON `watering_events` (`plant_id`)")
+            connection.execSQL(
+                "CREATE TABLE IF NOT EXISTS `watering_schedules` (`plant_id` INTEGER NOT NULL, `interval_days` INTEGER NOT NULL, " +
+                    "`next_due_epoch_day` INTEGER NOT NULL, PRIMARY KEY(`plant_id`), " +
+                    "FOREIGN KEY(`plant_id`) REFERENCES `plants`(`id`) ON UPDATE NO ACTION ON DELETE NO ACTION )",
+            )
+            connection.execSQL("CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)")
+            connection.execSQL(
+                "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'b5f35eb655410b35c9bb062b9a1503eb')",
+            )
+            for (name in listOf("몬스테라", "삭제될 식물", "스투키 🌵\n(거실)", "고무나무")) {
+                connection.prepare("INSERT INTO plants (name) VALUES (?)").use { it.bindText(1, name); it.step() }
+            }
+            connection.execSQL("DELETE FROM plants WHERE name = '삭제될 식물'")
+            connection.execSQL("INSERT INTO watering_events VALUES ('e1', 1, 1797300000000, 'completed', NULL, NULL)")
+            connection.execSQL("INSERT INTO watering_events VALUES ('e2', 3, 1799708400000, 'skipped', 20830, 'Asia/Seoul')")
+            connection.execSQL("INSERT INTO watering_schedules VALUES (1, 7, 20805)")
+            connection.execSQL("PRAGMA user_version = 5")
+        }
+        return Triple(readPlantsRaw(), readStoredEventsRaw(), readSchedulesRaw())
+    }
+
+    @Test
+    fun v5RecordsAreKeptAndPlantsHaveNoLocationAfterMigratingToV6() = runBlocking {
+        val (plants, events, schedules) = seedV5()
+        assertEquals(listOf(1L, 3L, 4L), plants.map { it.id })
+        assertEquals(2, events.size)
+
+        val v6 = openLatest()
+        val migrated = PlantRepository(v6).getAll()
+        assertEquals(plants, migrated)
+        migrated.forEach { assertNull(it.location) }
+        assertEquals(schedules.single(), WateringScheduleRepository(v6).scheduleFor(1))
+        assertEquals(schedules, WateringScheduleRepository(v6).getAll())
+        v6.close()
+
+        assertEquals(8L, userVersion())
+        assertEquals(plants, readPlantsRaw())
+        assertEquals(events, readStoredEventsRaw())
+        assertEquals(schedules, readSchedulesRaw())
+    }
+
+    @Test
+    fun locationAddedAfterV6MigrationSurvivesReopeningAndOtherPlantsStayUntouched() = runBlocking {
+        val (plants, events, _) = seedV5()
+        val stucky = plants[1]
+
+        val first = openLatest()
+        PlantRepository(first).update(stucky.copy(name = "스투키", location = "베란다"))
+        first.close()
+
+        val reopened = openLatest()
+        assertEquals(
+            listOf(plants[0], Plant(stucky.id, "스투키", "베란다"), plants[2]),
+            PlantRepository(reopened).getAll(),
+        )
+        reopened.close()
+        assertEquals(events, readStoredEventsRaw())
+    }
+
+    @Test
+    fun missingV5ToV6MigrationFailsWithoutTouchingV5Records() = runBlocking {
+        val (plants, events, schedules) = seedV5()
+
+        val withoutMigration = Room.databaseBuilder<LeafdamDatabase>(context, dbFile.absolutePath)
+            .setDriver(BundledSQLiteDriver())
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+            .build()
+        assertFailsWith<IllegalStateException> { PlantRepository(withoutMigration).getAll() }
+        withoutMigration.close()
+
+        assertEquals(plants, readPlantsRaw())
+        assertEquals(events, readStoredEventsRaw())
+        assertEquals(schedules, readSchedulesRaw())
+        assertEquals(5L, userVersion())
+    }
+
+    /** Reads the V7 columns of every event; call only on a file at V7. */
+    private fun readV7ColumnsRaw(): List<List<Long?>> = withRawConnection { connection ->
+        connection.prepare(
+            "SELECT closed_due_epoch_day, due_after_epoch_day, canceled_at_epoch_ms, corrected_at_epoch_ms " +
+                "FROM watering_events ORDER BY id",
+        ).use { statement ->
+            buildList { while (statement.step()) add((0..3).map { if (statement.isNull(it)) null else statement.getLong(it) }) }
+        }
+    }
+
+    /**
+     * A V6 file: plants with an id gap and a location, legacy and fixed history of each kind and a
+     * schedule due 2027-01-12 (20830). SQL from schemas/.../6.json.
+     */
+    private fun seedV6(): Triple<List<Plant>, List<StoredEvent>, List<WateringSchedule>> {
+        withRawConnection { connection ->
+            connection.execSQL(
+                "CREATE TABLE IF NOT EXISTS `plants` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `location` TEXT)",
+            )
+            connection.execSQL(
+                "CREATE TABLE IF NOT EXISTS `watering_events` (`id` TEXT NOT NULL, `plant_id` INTEGER NOT NULL, " +
+                    "`occurred_at_epoch_ms` INTEGER NOT NULL, `kind` TEXT NOT NULL DEFAULT 'completed', " +
+                    "`recorded_epoch_day` INTEGER, `recorded_zone_id` TEXT, PRIMARY KEY(`id`), " +
+                    "FOREIGN KEY(`plant_id`) REFERENCES `plants`(`id`) ON UPDATE NO ACTION ON DELETE NO ACTION )",
+            )
+            connection.execSQL("CREATE INDEX IF NOT EXISTS `index_watering_events_plant_id` ON `watering_events` (`plant_id`)")
+            connection.execSQL(
+                "CREATE TABLE IF NOT EXISTS `watering_schedules` (`plant_id` INTEGER NOT NULL, `interval_days` INTEGER NOT NULL, " +
+                    "`next_due_epoch_day` INTEGER NOT NULL, PRIMARY KEY(`plant_id`), " +
+                    "FOREIGN KEY(`plant_id`) REFERENCES `plants`(`id`) ON UPDATE NO ACTION ON DELETE NO ACTION )",
+            )
+            connection.execSQL("CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)")
+            connection.execSQL(
+                "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'db8c1da45136f5907339c70db2edbbdb')",
+            )
+            connection.execSQL("INSERT INTO plants (name, location) VALUES ('몬스테라', '거실')")
+            connection.execSQL("INSERT INTO plants (name, location) VALUES ('삭제될 식물', NULL)")
+            connection.execSQL("INSERT INTO plants (name, location) VALUES ('스투키', NULL)")
+            connection.execSQL("DELETE FROM plants WHERE name = '삭제될 식물'")
+            connection.execSQL("INSERT INTO watering_events VALUES ('e1', 1, 1797300000000, 'completed', NULL, NULL)")
+            connection.execSQL("INSERT INTO watering_events VALUES ('e2', 1, 1799622000000, 'snoozed', 20829, 'Asia/Seoul')")
+            connection.execSQL("INSERT INTO watering_events VALUES ('e3', 3, 1799708400000, 'skipped', 20830, 'Asia/Seoul')")
+            connection.execSQL("INSERT INTO watering_schedules VALUES (1, 3, 20830)")
+            connection.execSQL("PRAGMA user_version = 6")
+        }
+        return Triple(readPlantsRaw(), readStoredEventsRaw(), readSchedulesRaw())
+    }
+
+    @Test
+    fun v6RecordsAreKeptUnchangedAndOldEventsAreNotEditableAfterMigratingToV7() = runBlocking {
+        val (plants, events, schedules) = seedV6()
+        assertEquals(listOf(1L, 3L), plants.map { it.id })
+        assertEquals(3, events.size)
+
+        val v7 = openLatest()
+        assertEquals(listOf(Plant(1, "몬스테라", "거실"), Plant(3, "스투키")), PlantRepository(v7).getAll())
+        assertEquals(schedules, WateringScheduleRepository(v7).getAll())
+        val watering = WateringRepository(v7)
+        assertEquals(
+            listOf(
+                WateringEvent("e1", 1, COMPLETED, 1_797_300_000_000, RecordedDate.Legacy),
+                WateringEvent("e2", 1, SNOOZED, 1_799_622_000_000, RecordedDate.Fixed(20829, "Asia/Seoul")),
+            ),
+            watering.historyFor(1),
+        )
+        // Which due date an old row closed is unknown, so it cannot be corrected or canceled.
+        assertNull(watering.editableEvent(1))
+        assertEquals(EditResult.Refused(EditRefusal.UNKNOWN_CLOSED_DUE), watering.cancel("e2", 1))
+        assertEquals(EditResult.Refused(EditRefusal.UNKNOWN_CLOSED_DUE), watering.correct("e3", COMPLETED, 1))
+        v7.close()
+
+        assertEquals(8L, userVersion())
+        assertEquals(plants, readPlantsRaw())
+        assertEquals(events, readStoredEventsRaw())
+        assertEquals(schedules, readSchedulesRaw())
+        assertEquals(List(3) { listOf<Long?>(null, null, null, null) }, readV7ColumnsRaw())
+    }
+
+    @Test
+    fun wateringClosedAfterV7MigrationIsEditableAndOldRowsStayUntouched() = runBlocking {
+        val (_, events, _) = seedV6()
+        val seoul = TimeZone.of("Asia/Seoul")
+        val tap = 1_799_708_400_000 // 2027-01-12 08:00 in Seoul
+
+        val first = openLatest()
+        val closed = WateringRepository(first).close(1, 20830, COMPLETED, "e9", tap, seoul)
+        assertEquals(20833L, (closed as CloseResult.Closed).nextDueEpochDay)
+        assertEquals("e9", WateringRepository(first).editableEvent(1)?.id)
+        assertEquals(EditResult.Done(20830), WateringRepository(first).cancel("e9", tap + 1))
+        first.close()
+
+        val reopened = openLatest()
+        assertEquals(listOf("e1", "e2", "e9"), WateringRepository(reopened).historyFor(1).map { it.id })
+        assertEquals(20830L, WateringScheduleRepository(reopened).scheduleFor(1)?.nextDueEpochDay)
+        reopened.close()
+        assertEquals(events, readStoredEventsRaw().filter { it.id != "e9" })
+        assertEquals(listOf<Long?>(20830, 20833, tap + 1, null), readV7ColumnsRaw().last())
+    }
+
+    @Test
+    fun missingV6ToV7MigrationFailsWithoutTouchingV6Records() = runBlocking {
+        val (plants, events, schedules) = seedV6()
+
+        val withoutMigration = Room.databaseBuilder<LeafdamDatabase>(context, dbFile.absolutePath)
+            .setDriver(BundledSQLiteDriver())
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+            .build()
+        assertFailsWith<IllegalStateException> { PlantRepository(withoutMigration).getAll() }
+        withoutMigration.close()
+
+        assertEquals(plants, readPlantsRaw())
+        assertEquals(events, readStoredEventsRaw())
+        assertEquals(schedules, readSchedulesRaw())
+        assertEquals(6L, userVersion())
+    }
+
+    /**
+     * A V7 file: plants with an id gap, legacy, fixed and closed (V7 columns set, one canceled)
+     * history and a schedule. SQL from schemas/.../7.json.
+     */
+    private fun seedV7(): Triple<List<Plant>, List<StoredEvent>, List<WateringSchedule>> {
+        withRawConnection { connection ->
+            connection.execSQL(
+                "CREATE TABLE IF NOT EXISTS `plants` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `location` TEXT)",
+            )
+            connection.execSQL(
+                "CREATE TABLE IF NOT EXISTS `watering_events` (`id` TEXT NOT NULL, `plant_id` INTEGER NOT NULL, " +
+                    "`occurred_at_epoch_ms` INTEGER NOT NULL, `kind` TEXT NOT NULL DEFAULT 'completed', " +
+                    "`recorded_epoch_day` INTEGER, `recorded_zone_id` TEXT, `closed_due_epoch_day` INTEGER, " +
+                    "`due_after_epoch_day` INTEGER, `canceled_at_epoch_ms` INTEGER, `corrected_at_epoch_ms` INTEGER, " +
+                    "PRIMARY KEY(`id`), FOREIGN KEY(`plant_id`) REFERENCES `plants`(`id`) ON UPDATE NO ACTION ON DELETE NO ACTION )",
+            )
+            connection.execSQL("CREATE INDEX IF NOT EXISTS `index_watering_events_plant_id` ON `watering_events` (`plant_id`)")
+            connection.execSQL(
+                "CREATE TABLE IF NOT EXISTS `watering_schedules` (`plant_id` INTEGER NOT NULL, `interval_days` INTEGER NOT NULL, " +
+                    "`next_due_epoch_day` INTEGER NOT NULL, PRIMARY KEY(`plant_id`), " +
+                    "FOREIGN KEY(`plant_id`) REFERENCES `plants`(`id`) ON UPDATE NO ACTION ON DELETE NO ACTION )",
+            )
+            connection.execSQL("CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)")
+            connection.execSQL(
+                "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '7864c6b472b7f80cb36ef15eb3dbb3c4')",
+            )
+            connection.execSQL("INSERT INTO plants (name, location) VALUES ('몬스테라', '거실')")
+            connection.execSQL("INSERT INTO plants (name, location) VALUES ('삭제될 식물', NULL)")
+            connection.execSQL("INSERT INTO plants (name, location) VALUES ('스투키', NULL)")
+            connection.execSQL("DELETE FROM plants WHERE name = '삭제될 식물'")
+            connection.execSQL("INSERT INTO watering_events VALUES ('e1', 1, 1797300000000, 'completed', NULL, NULL, NULL, NULL, NULL, NULL)")
+            connection.execSQL(
+                "INSERT INTO watering_events VALUES ('e2', 1, 1799708400000, 'snoozed', 20830, 'Asia/Seoul', 20830, 20831, NULL, 1799708500000)",
+            )
+            connection.execSQL(
+                "INSERT INTO watering_events VALUES ('e3', 3, 1799708400000, 'completed', 20830, 'Asia/Seoul', 20830, 20833, 1799708600000, NULL)",
+            )
+            connection.execSQL("INSERT INTO watering_schedules VALUES (1, 3, 20831)")
+            connection.execSQL("INSERT INTO watering_schedules VALUES (3, 3, 20830)")
+            connection.execSQL("PRAGMA user_version = 7")
+        }
+        return Triple(readPlantsRaw(), readStoredEventsRaw(), readSchedulesRaw())
+    }
+
+    private fun countRows(table: String): Long = withRawConnection { connection ->
+        connection.prepare("SELECT COUNT(*) FROM `$table`").use { it.step(); it.getLong(0) }
+    }
+
+    @Test
+    fun v7RecordsAreKeptUnchangedAndGrowthTablesStartEmptyAfterMigratingToV8() = runBlocking {
+        val (plants, events, schedules) = seedV7()
+        val v7Columns = readV7ColumnsRaw()
+        assertEquals(listOf(1L, 3L), plants.map { it.id })
+
+        val v8 = openLatest()
+        assertEquals(listOf(Plant(1, "몬스테라", "거실"), Plant(3, "스투키")), PlantRepository(v8).getAll())
+        assertEquals(schedules, WateringScheduleRepository(v8).getAll())
+        val watering = WateringRepository(v8)
+        assertEquals(listOf("e1", "e2"), watering.historyFor(1).map { it.id })
+        assertEquals("e2", watering.editableEvent(1)?.id, "a V7 event stays editable after V8")
+        assertEquals(emptyList(), GrowthRepository(v8).recordsFor(1))
+        assertEquals(emptyList(), GrowthRepository(v8).recordsFor(3))
+        v8.close()
+
+        assertEquals(8L, userVersion())
+        assertEquals(plants, readPlantsRaw())
+        assertEquals(events, readStoredEventsRaw())
+        assertEquals(v7Columns, readV7ColumnsRaw())
+        assertEquals(schedules, readSchedulesRaw())
+        assertEquals(0L, countRows("growth_records"))
+        assertEquals(0L, countRows("growth_photos"))
+    }
+
+    @Test
+    fun growthRecordsAddedAfterV8MigrationStayPerPlantAcrossReopeningAndWateringIsUntouched() = runBlocking {
+        val (plants, events, schedules) = seedV7()
+
+        val first = openLatest()
+        val growth = GrowthRepository(first)
+        growth.save("g-1", 1, 20830, "새 잎 2장", GrowthPhoto("p-1", "content://media/picker/0/1", "image/jpeg", 2048, 5), 10)
+        growth.save("g-2", 3, 20829, "스투키 분갈이", null, 20)
+        first.close()
+
+        val reopened = openLatest()
+        assertEquals(
+            listOf(GrowthRecord("g-1", 1, 20830, "새 잎 2장", GrowthPhoto("p-1", "content://media/picker/0/1", "image/jpeg", 2048, 5), 10)),
+            GrowthRepository(reopened).recordsFor(1),
+        )
+        assertEquals(listOf("g-2"), GrowthRepository(reopened).recordsFor(3).map { it.id })
+        reopened.close()
+        assertEquals(plants, readPlantsRaw())
+        assertEquals(events, readStoredEventsRaw())
+        assertEquals(schedules, readSchedulesRaw())
+        assertEquals(1L, countRows("growth_photos"))
+    }
+
+    @Test
+    fun missingV7ToV8MigrationFailsWithoutTouchingV7Records() = runBlocking {
+        val (plants, events, schedules) = seedV7()
+        val v7Columns = readV7ColumnsRaw()
+
+        val withoutMigration = Room.databaseBuilder<LeafdamDatabase>(context, dbFile.absolutePath)
+            .setDriver(BundledSQLiteDriver())
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+            .build()
+        assertFailsWith<IllegalStateException> { PlantRepository(withoutMigration).getAll() }
+        withoutMigration.close()
+
+        assertEquals(plants, readPlantsRaw())
+        assertEquals(events, readStoredEventsRaw())
+        assertEquals(v7Columns, readV7ColumnsRaw())
+        assertEquals(schedules, readSchedulesRaw())
+        assertEquals(7L, userVersion())
     }
 }

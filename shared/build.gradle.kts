@@ -47,9 +47,15 @@ kotlin {
             implementation(libs.compose.runtime)
             implementation(libs.compose.foundation)
             implementation(libs.compose.ui)
-            implementation(libs.room.runtime)
+            // api: LeafdamDatabase is a public RoomDatabase that androidApp opens and closes.
+            api(libs.room.runtime)
             implementation(libs.sqlite.bundled)
             implementation(libs.kotlinx.coroutines.core)
+            api(libs.kotlinx.datetime)
+        }
+        androidMain.dependencies {
+            // Photo Picker launcher (ActivityResultContracts.PickVisualMedia) for growth photos.
+            implementation(libs.androidx.activity.compose)
         }
         commonTest.dependencies {
             implementation(kotlin("test"))
