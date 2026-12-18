@@ -1,5 +1,12 @@
 package app.leafdam
 
+import android.app.Activity
+import android.app.Instrumentation
+import android.content.ContentValues
+import android.content.Intent
+import android.graphics.Bitmap
+import android.net.Uri
+import android.provider.MediaStore
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
@@ -23,13 +30,21 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import app.leafdam.data.LEAFDAM_DATABASE_FILE
 import app.leafdam.ui.ERROR_BLANK_NAME
+import app.leafdam.ui.ERROR_GROWTH_EMPTY
+import app.leafdam.ui.ERROR_GROWTH_FUTURE
 import app.leafdam.ui.ERROR_INTERVAL
 import app.leafdam.ui.ERROR_NEXT_IN
+import app.leafdam.ui.MESSAGE_PHOTO_DENIED
+import app.leafdam.ui.MESSAGE_PHOTO_MISSING
+import app.leafdam.ui.MESSAGE_PHOTO_UNREADABLE
+import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.time.Instant
 import kotlinx.datetime.TimeZone
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -358,5 +373,216 @@ class MainActivityTest {
         text("history-0").assertTextEquals("2027-01-12 · 건너뛰기")
         text("history-1").assertTextEquals("2027-01-12 · 미루기 · 정정됨 · 취소됨")
         text("detail-next-due").assertTextEquals("다음 물주기: 2027-01-15 (3일 후)")
+    }
+
+    // --- Growth records (docs/growth-records.md) ----------------------------------------------
+
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val insertedImages = mutableListOf<Uri>()
+
+    /**
+     * Stands in for the system photo picker: the app's real PickVisualMedia launch is caught here
+     * and answered with [answer], as the picker would answer. Nothing else is intercepted.
+     */
+    private class PickerStub : Instrumentation.ActivityMonitor() {
+        @Volatile
+        var answer: Instrumentation.ActivityResult? = null
+        val launches = AtomicInteger()
+
+        override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
+            val pickerActions = setOf(MediaStore.ACTION_PICK_IMAGES, Intent.ACTION_OPEN_DOCUMENT, Intent.ACTION_GET_CONTENT)
+            if (intent.action !in pickerActions) return null
+            launches.incrementAndGet()
+            return checkNotNull(answer) { "No picker answer set" }
+        }
+    }
+
+    private val picker = PickerStub()
+
+    @Before
+    fun installPicker() {
+        instrumentation.addMonitor(picker)
+        File(context.filesDir, "growth-photos").deleteRecursively()
+        File(context.cacheDir, "growth-photo-staging").deleteRecursively()
+    }
+
+    @After
+    fun removePicker() {
+        instrumentation.removeMonitor(picker)
+        insertedImages.forEach { context.contentResolver.delete(it, null, null) }
+        File(context.filesDir, "growth-photos").deleteRecursively()
+        File(context.cacheDir, "growth-photo-staging").deleteRecursively()
+    }
+
+    private fun insertImage(): Uri {
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, "leafdam-ui-${System.nanoTime()}.png")
+            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+        }
+        val uri = checkNotNull(context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values))
+        insertedImages += uri
+        val bitmap = Bitmap.createBitmap(64, 48, Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.GREEN) }
+        checkNotNull(context.contentResolver.openOutputStream(uri)).use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        return uri
+    }
+
+    private fun answerPicked(uri: Uri) {
+        picker.answer = Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().setData(uri))
+    }
+
+    private fun answerCanceled() {
+        picker.answer = Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
+    }
+
+    private fun waitForTag(tag: String) {
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    private fun keptPhotoFiles(): List<File> = File(context.filesDir, "growth-photos").listFiles()?.toList().orEmpty()
+
+    @Test
+    fun growthPhotoPickSurvivesCancelDenialUnreadableItemRecreateAndRestart() {
+        launch()
+        addPlant("몬스테라", "")
+        setSchedule(1, "3", "0")
+        tap("done-1")
+        waitForGone("today-item-1")
+
+        tap("plant-item-1")
+        text("growth-empty").assertIsDisplayed()
+        tap("add-growth")
+        text("growth-date").assertTextEquals("2027-01-12")
+        type("growth-memo", "새 잎 2장")
+
+        // Canceled picker: nothing changes, no message.
+        answerCanceled()
+        tap("pick-photo")
+        compose.waitUntil(5_000) { picker.launches.get() == 1 }
+        compose.waitForIdle()
+        text("growth-no-photo").assertIsDisplayed()
+        compose.onNodeWithTag("growth-message").assertDoesNotExist()
+        text("growth-memo").assertTextEquals("새 잎 2장")
+
+        // Access denied (READ_CONTACTS never granted): message, memo kept, no photo.
+        answerPicked(Uri.parse("content://com.android.contacts/contacts/1/photo"))
+        tap("pick-photo")
+        waitForText("growth-message", MESSAGE_PHOTO_DENIED)
+        text("growth-no-photo").assertIsDisplayed()
+        text("growth-memo").assertTextEquals("새 잎 2장")
+
+        // Picked item gone before it could be read.
+        val gone = insertImage()
+        context.contentResolver.delete(gone, null, null)
+        insertedImages.remove(gone)
+        answerPicked(gone)
+        tap("pick-photo")
+        waitForText("growth-message", MESSAGE_PHOTO_UNREADABLE)
+        text("growth-no-photo").assertIsDisplayed()
+        text("growth-memo").assertTextEquals("새 잎 2장")
+
+        // A readable photo is copied at once and shown.
+        val source = insertImage()
+        answerPicked(source)
+        tap("pick-photo")
+        waitForTag("growth-form-photo")
+        compose.onNodeWithTag("growth-message").assertDoesNotExist()
+        assertEquals(4, picker.launches.get())
+
+        // Recreating the activity (rotation, process restore) keeps memo, date and the picked photo.
+        scenario!!.recreate()
+        text("growth-memo").assertTextEquals("새 잎 2장")
+        text("growth-date").assertTextEquals("2027-01-12")
+        waitForTag("growth-form-photo")
+
+        tap("save")
+        waitForText("growth-0", "새 잎 2장")
+        text("growth-0").assertTextContains("2027-01-12 · 사진 1장").assertTextContains("새 잎 2장")
+        waitForTag("growth-photo-0")
+        assertEquals(1, keptPhotoFiles().size)
+
+        // The original disappears and the app restarts: the copy, the memo and watering remain.
+        context.contentResolver.delete(source, null, null)
+        insertedImages.remove(source)
+        restart()
+        tap("plant-item-1")
+        text("growth-0").assertTextContains("2027-01-12 · 사진 1장").assertTextContains("새 잎 2장")
+        waitForTag("growth-photo-0")
+        text("history-0").assertTextEquals("2027-01-12 · 완료")
+        text("detail-next-due").assertTextEquals("다음 물주기: 2027-01-15 (3일 후)")
+
+        // The copy itself is lost: the record and watering stay, the photo says it cannot be opened.
+        keptPhotoFiles().forEach { it.delete() }
+        restart()
+        tap("plant-item-1")
+        waitForTag("growth-photo-0-missing")
+        text("growth-0").assertTextContains("새 잎 2장").assertTextContains(MESSAGE_PHOTO_MISSING)
+        text("history-0").assertTextEquals("2027-01-12 · 완료")
+    }
+
+    @Test
+    fun growthRecordsAreValidatedEditedAndKeptPerPlant() {
+        launch()
+        addPlant("몬스테라", "")
+        addPlant("스투키", "")
+
+        tap("plant-item-1")
+        tap("add-growth")
+        type("growth-memo", "   ")
+        tap("save")
+        text("growth-memo-error").assertTextEquals(ERROR_GROWTH_EMPTY)
+        type("growth-date", "2027-01-13")
+        type("growth-memo", "물 300ml")
+        tap("save")
+        text("growth-date-error").assertTextEquals(ERROR_GROWTH_FUTURE)
+        type("growth-date", "2027-01-10")
+        tap("save")
+        waitForText("growth-0", "물 300ml")
+        text("growth-0").assertTextEquals("2027-01-10", "물 300ml")
+        tap("back")
+
+        // The other plant has none of it.
+        tap("plant-item-2")
+        text("growth-empty").assertIsDisplayed()
+        tap("back")
+
+        // Edit: change the memo and attach a photo.
+        tap("plant-item-1")
+        tap("growth-0")
+        text("growth-memo").assertTextEquals("물 300ml")
+        type("growth-memo", "물 300ml, 새 잎")
+        answerPicked(insertImage())
+        tap("pick-photo")
+        waitForTag("growth-form-photo")
+        tap("save")
+        waitForText("growth-0", "수정됨")
+        text("growth-0").assertTextContains("2027-01-10 · 사진 1장 · 수정됨").assertTextContains("물 300ml, 새 잎")
+        assertEquals(1, keptPhotoFiles().size)
+
+        // Replace the photo, then cancel: the saved photo stays and the unsaved pick is dropped.
+        tap("growth-0")
+        answerPicked(insertImage())
+        tap("pick-photo")
+        compose.waitUntil(5_000) { picker.launches.get() == 2 }
+        waitForTag("growth-form-photo")
+        tap("cancel")
+        waitForTag("growth-photo-0")
+        assertEquals(1, keptPhotoFiles().size)
+        assertEquals(emptyList<String>(), File(context.cacheDir, "growth-photo-staging").list()?.toList().orEmpty())
+
+        // Remove the photo: the memo stays and the copy is deleted.
+        tap("growth-0")
+        tap("remove-photo")
+        text("growth-no-photo").assertIsDisplayed()
+        tap("save")
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("growth-photo-0", useUnmergedTree = true).fetchSemanticsNodes().isEmpty() }
+        text("growth-0").assertTextEquals("2027-01-10 · 수정됨", "물 300ml, 새 잎")
+        assertEquals(emptyList<File>(), keptPhotoFiles())
+
+        restart()
+        tap("plant-item-1")
+        text("growth-0").assertTextEquals("2027-01-10 · 수정됨", "물 300ml, 새 잎")
+        tap("back")
+        tap("plant-item-2")
+        text("growth-empty").assertIsDisplayed()
     }
 }

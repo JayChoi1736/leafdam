@@ -10,6 +10,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import app.leafdam.data.AndroidGrowthPhotos
 import app.leafdam.data.LeafdamDatabase
 import app.leafdam.data.buildLeafdamDatabase
 import app.leafdam.data.leafdamDatabaseBuilder
@@ -40,10 +41,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val database = LeafdamEnvironment.database(this)
+        val photos = AndroidGrowthPhotos(this)
         setContent {
             val navigator = rememberSaveable(saver = Navigator.Saver) { Navigator() }
             BackHandler(enabled = navigator.canGoBack) { navigator.back() }
-            App(database, navigator, LeafdamEnvironment.clock, resumeCount)
+            App(database, photos, navigator, LeafdamEnvironment.clock, resumeCount)
         }
     }
 

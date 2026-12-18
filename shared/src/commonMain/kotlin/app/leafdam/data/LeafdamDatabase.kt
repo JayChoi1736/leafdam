@@ -137,6 +137,77 @@ internal interface WateringScheduleDao {
     suspend fun getAll(): List<WateringScheduleEntity>
 }
 
+/**
+ * One growth note of a plant (V8, docs/growth-records.md): the calendar date the user chose
+ * ([epochDay], days since 1970-01-01, no zone) and a [memo] that is blank only when a photo is
+ * attached. [id] is made on the device when the form opens, so saving the same form twice
+ * leaves one row. No cascade, for the same reason as [WateringEventEntity].
+ */
+@Entity(
+    tableName = "growth_records",
+    foreignKeys = [ForeignKey(entity = PlantEntity::class, parentColumns = ["id"], childColumns = ["plant_id"])],
+    indices = [Index("plant_id")],
+)
+internal data class GrowthRecordEntity(
+    @PrimaryKey val id: String,
+    @ColumnInfo(name = "plant_id") val plantId: Long,
+    @ColumnInfo(name = "epoch_day") val epochDay: Long,
+    val memo: String,
+    @ColumnInfo(name = "created_at_epoch_ms") val createdAtEpochMillis: Long,
+    @ColumnInfo(name = "updated_at_epoch_ms") val updatedAtEpochMillis: Long?,
+)
+
+/**
+ * Metadata of the photo attached to a growth record, at most one per record (V8). The image
+ * bytes are never stored here: they are a copy in the app's private files named by [id]
+ * (GrowthPhotos). [sourceUri] is the Photo Picker URI the copy was made from, kept only to say
+ * where it came from; the app never reads it again.
+ */
+@Entity(
+    tableName = "growth_photos",
+    foreignKeys = [ForeignKey(entity = GrowthRecordEntity::class, parentColumns = ["id"], childColumns = ["record_id"])],
+    indices = [Index("record_id", unique = true)],
+)
+internal data class GrowthPhotoEntity(
+    @PrimaryKey val id: String,
+    @ColumnInfo(name = "record_id") val recordId: String,
+    @ColumnInfo(name = "source_uri") val sourceUri: String,
+    @ColumnInfo(name = "mime_type") val mimeType: String?,
+    @ColumnInfo(name = "byte_size") val byteSize: Long,
+    @ColumnInfo(name = "added_at_epoch_ms") val addedAtEpochMillis: Long,
+)
+
+@Dao
+internal interface GrowthDao {
+    @Insert
+    suspend fun insertRecord(record: GrowthRecordEntity)
+
+    @Query("UPDATE growth_records SET epoch_day = :epochDay, memo = :memo, updated_at_epoch_ms = :at WHERE id = :id")
+    suspend fun updateRecord(id: String, epochDay: Long, memo: String, at: Long): Int
+
+    @Query("SELECT * FROM growth_records WHERE id = :id")
+    suspend fun getRecord(id: String): GrowthRecordEntity?
+
+    /** Newest date first; on the same date the later written first. */
+    @Query("SELECT * FROM growth_records WHERE plant_id = :plantId ORDER BY epoch_day DESC, created_at_epoch_ms DESC, id DESC")
+    suspend fun recordsForPlant(plantId: Long): List<GrowthRecordEntity>
+
+    @Insert
+    suspend fun insertPhoto(photo: GrowthPhotoEntity)
+
+    @Query("SELECT * FROM growth_photos WHERE record_id = :recordId")
+    suspend fun photoForRecord(recordId: String): GrowthPhotoEntity?
+
+    @Query(
+        "SELECT growth_photos.* FROM growth_photos JOIN growth_records ON growth_records.id = growth_photos.record_id " +
+            "WHERE growth_records.plant_id = :plantId",
+    )
+    suspend fun photosForPlant(plantId: Long): List<GrowthPhotoEntity>
+
+    @Query("DELETE FROM growth_photos WHERE id = :id")
+    suspend fun deletePhoto(id: String): Int
+}
+
 /** V1 -> V2 adds watering history and leaves plants untouched. SQL copied from schemas/.../2.json. */
 val MIGRATION_1_2 = object : Migration(1, 2) {
     override fun migrate(connection: SQLiteConnection) {
@@ -211,16 +282,46 @@ val MIGRATION_6_7 = object : Migration(6, 7) {
 }
 
 /**
+ * V7 -> V8 adds growth records and their photo metadata (docs/growth-records.md). Existing
+ * tables are untouched. SQL copied from schemas/.../8.json.
+ */
+val MIGRATION_7_8 = object : Migration(7, 8) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL(
+            "CREATE TABLE IF NOT EXISTS `growth_records` (`id` TEXT NOT NULL, `plant_id` INTEGER NOT NULL, " +
+                "`epoch_day` INTEGER NOT NULL, `memo` TEXT NOT NULL, `created_at_epoch_ms` INTEGER NOT NULL, " +
+                "`updated_at_epoch_ms` INTEGER, PRIMARY KEY(`id`), " +
+                "FOREIGN KEY(`plant_id`) REFERENCES `plants`(`id`) ON UPDATE NO ACTION ON DELETE NO ACTION )",
+        )
+        connection.execSQL("CREATE INDEX IF NOT EXISTS `index_growth_records_plant_id` ON `growth_records` (`plant_id`)")
+        connection.execSQL(
+            "CREATE TABLE IF NOT EXISTS `growth_photos` (`id` TEXT NOT NULL, `record_id` TEXT NOT NULL, " +
+                "`source_uri` TEXT NOT NULL, `mime_type` TEXT, `byte_size` INTEGER NOT NULL, " +
+                "`added_at_epoch_ms` INTEGER NOT NULL, PRIMARY KEY(`id`), " +
+                "FOREIGN KEY(`record_id`) REFERENCES `growth_records`(`id`) ON UPDATE NO ACTION ON DELETE NO ACTION )",
+        )
+        connection.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_growth_photos_record_id` ON `growth_photos` (`record_id`)")
+    }
+}
+
+/**
  * Local store. Schema history lives in shared/schemas; bump [version] only together with a
  * Migration and a migration test. No destructive fallback: a missing migration must fail loudly
  * instead of wiping records (docs/local-schema-migration-recovery.md M-4, MF-04).
  */
-@Database(entities = [PlantEntity::class, WateringEventEntity::class, WateringScheduleEntity::class], version = 7)
+@Database(
+    entities = [
+        PlantEntity::class, WateringEventEntity::class, WateringScheduleEntity::class,
+        GrowthRecordEntity::class, GrowthPhotoEntity::class,
+    ],
+    version = 8,
+)
 @ConstructedBy(LeafdamDatabaseConstructor::class)
 abstract class LeafdamDatabase : RoomDatabase() {
     internal abstract fun plantDao(): PlantDao
     internal abstract fun wateringEventDao(): WateringEventDao
     internal abstract fun wateringScheduleDao(): WateringScheduleDao
+    internal abstract fun growthDao(): GrowthDao
 }
 
 @Suppress("KotlinNoActualForExpect")
@@ -231,5 +332,5 @@ expect object LeafdamDatabaseConstructor : RoomDatabaseConstructor<LeafdamDataba
 fun RoomDatabase.Builder<LeafdamDatabase>.buildLeafdamDatabase(): LeafdamDatabase =
     setDriver(BundledSQLiteDriver())
         .setQueryCoroutineContext(Dispatchers.IO)
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
         .build()

@@ -53,6 +53,10 @@ kotlin {
             implementation(libs.kotlinx.coroutines.core)
             api(libs.kotlinx.datetime)
         }
+        androidMain.dependencies {
+            // Photo Picker launcher (ActivityResultContracts.PickVisualMedia) for growth photos.
+            implementation(libs.androidx.activity.compose)
+        }
         commonTest.dependencies {
             implementation(kotlin("test"))
         }

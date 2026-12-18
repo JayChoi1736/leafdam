@@ -1,5 +1,6 @@
 package app.leafdam
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -36,6 +38,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -48,7 +52,13 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.leafdam.data.GrowthPhoto
+import app.leafdam.data.GrowthPhotos
+import app.leafdam.data.GrowthRecord
+import app.leafdam.data.GrowthRepository
+import app.leafdam.data.GrowthSaveResult
 import app.leafdam.data.LeafdamDatabase
+import app.leafdam.data.PhotoPick
 import app.leafdam.data.Plant
 import app.leafdam.data.PlantRepository
 import app.leafdam.data.WateringEvent
@@ -68,16 +78,21 @@ import app.leafdam.schedule.todayTasks
 import app.leafdam.ui.ERROR_BLANK_NAME
 import app.leafdam.ui.EventEdit
 import app.leafdam.ui.MESSAGE_EDIT_REFUSED
+import app.leafdam.ui.MESSAGE_PHOTO_LOST
+import app.leafdam.ui.MESSAGE_PHOTO_MISSING
 import app.leafdam.ui.MESSAGE_SAVE_FAILED
 import app.leafdam.ui.PlantInput
 import app.leafdam.ui.closeMessage
 import app.leafdam.ui.editConfirmation
 import app.leafdam.ui.editMessage
 import app.leafdam.ui.formatEpochDay
+import app.leafdam.ui.growthSummary
 import app.leafdam.ui.historyLine
 import app.leafdam.ui.kindLabel
+import app.leafdam.ui.parseGrowthInput
 import app.leafdam.ui.parsePlantInput
 import app.leafdam.ui.parseScheduleInput
+import app.leafdam.ui.pickMessage
 import app.leafdam.ui.relativeDueLabel
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.random.Random
@@ -109,6 +124,9 @@ sealed interface Screen {
 
     /** Correct or cancel the plant's latest editable watering event. */
     data class EditEvent(val plantId: Long) : Screen
+
+    /** Write a growth record of the plant, or edit its record [recordId]. */
+    data class EditGrowth(val plantId: Long, val recordId: String?) : Screen
 }
 
 /** Back stack of screens. Survives configuration changes (font scale, rotation) through [Saver]. */
@@ -141,9 +159,15 @@ class Navigator(initial: List<Screen> = listOf(Screen.Home)) {
             is Screen.EditPlant -> "edit:${screen.plantId}"
             is Screen.EditSchedule -> "schedule:${screen.plantId}"
             is Screen.EditEvent -> "event:${screen.plantId}"
+            is Screen.EditGrowth -> "growth:${screen.plantId}" + (screen.recordId?.let { ":$it" } ?: "")
         }
 
         private fun decode(value: String): Screen {
+            if (value.startsWith("growth:")) {
+                val parts = value.split(':', limit = 3)
+                val plantId = parts[1].toLongOrNull() ?: return Screen.Home
+                return Screen.EditGrowth(plantId, parts.getOrNull(2)?.takeIf { it.isNotBlank() })
+            }
             val id = value.substringAfter(':', "").toLongOrNull()
             return when {
                 value == "add" -> Screen.AddPlant
@@ -172,16 +196,18 @@ private val ErrorStyle = TextStyle(fontSize = 15.sp, color = ErrorColor)
 
 /**
  * The local plant screens: today's list with complete/snooze/skip, plants, plant add/edit, plant
- * detail with watering history, schedule edit, and correcting or canceling the latest record.
+ * detail with watering history and growth records, schedule edit, correcting or canceling the
+ * latest record, and the growth record form with a photo from the system picker ([photos]).
  * Every screen reloads from [database] when it opens and whenever [refreshKey] changes (the
  * activity bumps it on each resume), so "today" follows the current zone after returning to
  * the app. Recomputing while the screen stays open (WD-7) is not decided and not done here.
  */
 @Composable
-fun App(database: LeafdamDatabase, navigator: Navigator, clock: AppClock, refreshKey: Int) {
+fun App(database: LeafdamDatabase, photos: GrowthPhotos, navigator: Navigator, clock: AppClock, refreshKey: Int) {
     val plants = remember(database) { PlantRepository(database) }
     val schedules = remember(database) { WateringScheduleRepository(database) }
     val watering = remember(database) { WateringRepository(database) }
+    val growth = remember(database) { GrowthRepository(database) }
     Box(
         modifier = Modifier.fillMaxSize().background(Color.White).windowInsetsPadding(WindowInsets.safeDrawing)
             .testTag(APP_ROOT_TAG),
@@ -194,7 +220,8 @@ fun App(database: LeafdamDatabase, navigator: Navigator, clock: AppClock, refres
                 onSave = { plants.add(it.name, it.location) },
                 navigator = navigator,
             )
-            is Screen.PlantDetail -> PlantDetailScreen(screen.plantId, plants, schedules, watering, clock, refreshKey, navigator)
+            is Screen.PlantDetail ->
+                PlantDetailScreen(screen.plantId, plants, schedules, watering, growth, photos, clock, refreshKey, navigator)
             is Screen.EditPlant -> {
                 val plant = produceState<Plant?>(null, screen.plantId) { value = plants.get(screen.plantId) }.value
                 if (plant != null) {
@@ -208,6 +235,7 @@ fun App(database: LeafdamDatabase, navigator: Navigator, clock: AppClock, refres
             }
             is Screen.EditSchedule -> ScheduleForm(screen.plantId, plants, schedules, clock, navigator)
             is Screen.EditEvent -> EditEventScreen(screen.plantId, plants, schedules, watering, clock, navigator)
+            is Screen.EditGrowth -> GrowthForm(screen.plantId, screen.recordId, plants, growth, photos, clock, navigator)
         }
     }
 }
@@ -322,6 +350,7 @@ private data class DetailData(
     val schedule: WateringSchedule?,
     val history: List<WateringEvent>,
     val editable: WateringEvent?,
+    val growth: List<GrowthRecord>,
 )
 
 @Composable
@@ -330,6 +359,8 @@ private fun PlantDetailScreen(
     plants: PlantRepository,
     schedules: WateringScheduleRepository,
     watering: WateringRepository,
+    growth: GrowthRepository,
+    photos: GrowthPhotos,
     clock: AppClock,
     refreshKey: Int,
     navigator: Navigator,
@@ -341,6 +372,7 @@ private fun PlantDetailScreen(
             schedules.scheduleFor(plantId),
             watering.historyFor(plantId).asReversed(),
             watering.editableEvent(plantId),
+            growth.recordsFor(plantId),
         )
     }.value
     ScreenColumn {
@@ -386,6 +418,20 @@ private fun PlantDetailScreen(
                     navigator.open(Screen.EditEvent(plantId))
                 }
             }
+            Section("성장 기록")
+            if (data.growth.isEmpty()) {
+                BasicText("아직 성장 기록이 없어요.", Modifier.testTag("growth-empty"), style = SecondaryStyle)
+            }
+            data.growth.forEachIndexed { index, record ->
+                Card("growth-$index", onClick = { navigator.open(Screen.EditGrowth(plantId, record.id)) }, "수정하기") {
+                    BasicText(growthSummary(record), style = BodyStyle.copy(fontWeight = FontWeight.Bold))
+                    if (record.memo.isNotEmpty()) BasicText(record.memo, style = BodyStyle)
+                    record.photo?.let {
+                        PhotoView(photos, it.id, "성장 사진 ${formatEpochDay(record.epochDay)}", "growth-photo-$index")
+                    }
+                }
+            }
+            ActionButton("성장 기록 쓰기", "add-growth") { navigator.open(Screen.EditGrowth(plantId, null)) }
         }
         ActionButton("목록으로", "back") { navigator.back() }
     }
@@ -588,6 +634,172 @@ private fun EditEventScreen(
     }
 }
 
+private data class GrowthFormData(val today: Long, val plant: Plant?, val record: GrowthRecord?)
+
+/** The form's photo as one saveable string, so a pick survives rotation and process death. */
+private fun encodePhoto(photo: GrowthPhoto?): String =
+    photo?.let { listOf(it.id, it.sourceUri, it.mimeType ?: "", it.byteSize, it.addedAtEpochMillis).joinToString("\n") } ?: ""
+
+private fun decodePhoto(value: String): GrowthPhoto? {
+    val parts = value.split('\n')
+    if (parts.size != 5) return null
+    return GrowthPhoto(parts[0], parts[1], parts[2].ifEmpty { null }, parts[3].toLong(), parts[4].toLong())
+}
+
+/**
+ * Write or edit a growth record: date (today by default), memo and at most one photo from the
+ * system photo picker. Picking copies the photo at once (GrowthPhotos.stage); a canceled or
+ * failed pick leaves date, memo and the current photo as they were. Saving keeps the copy,
+ * stores record and photo metadata in one transaction, then deletes the photo the record dropped.
+ */
+@Composable
+private fun GrowthForm(
+    plantId: Long,
+    recordId: String?,
+    plants: PlantRepository,
+    growth: GrowthRepository,
+    photos: GrowthPhotos,
+    clock: AppClock,
+    navigator: Navigator,
+) {
+    val data = produceState<GrowthFormData?>(null, plantId, recordId) {
+        value = GrowthFormData(clock.todayEpochDay(), plants.get(plantId), recordId?.let { growth.get(plantId, it) })
+    }.value ?: return
+    val saved = data.record
+    if (data.plant == null || (recordId != null && saved == null)) {
+        ScreenColumn {
+            Title("성장 기록을 찾을 수 없어요")
+            ActionButton("돌아가기", "dismiss") { navigator.back() }
+        }
+        return
+    }
+    val id by rememberSaveable { mutableStateOf(recordId ?: newId("g", clock)) }
+    var date by rememberSaveable { mutableStateOf(formatEpochDay(saved?.epochDay ?: data.today)) }
+    var memo by rememberSaveable { mutableStateOf(saved?.memo ?: "") }
+    var photoValue by rememberSaveable { mutableStateOf(encodePhoto(saved?.photo)) }
+    val photo = decodePhoto(photoValue)
+    var dateError by rememberSaveable { mutableStateOf<String?>(null) }
+    var memoError by rememberSaveable { mutableStateOf<String?>(null) }
+    var message by rememberSaveable { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    /** Deletes the staged copy of [old] unless it is the photo the saved record already has. */
+    suspend fun discardIfUnsaved(old: GrowthPhoto?) {
+        if (old != null && old.id != saved?.photo?.id) photos.discardStaged(old.id)
+    }
+
+    val pick = photos.rememberPicker { uri ->
+        if (uri == null) return@rememberPicker // canceled: nothing changes
+        busy = true
+        scope.launch {
+            val result = photos.stage(uri, newId("p", clock), clock.nowMillis())
+            message = pickMessage(result)
+            if (result is PhotoPick.Staged) {
+                discardIfUnsaved(decodePhoto(photoValue))
+                photoValue = encodePhoto(result.photo)
+                memoError = null
+            }
+            busy = false
+        }
+    }
+
+    ScreenColumn {
+        Title(if (saved == null) "성장 기록 쓰기" else "성장 기록 수정")
+        BasicText(data.plant.name, Modifier.testTag("growth-plant"), style = BodyStyle)
+        LabeledField("날짜 (연-월-일)", date, "growth-date", dateError) {
+            date = it
+            dateError = null
+        }
+        LabeledField("메모", memo, "growth-memo", memoError, singleLine = false) {
+            memo = it
+            memoError = null
+        }
+        Section("사진")
+        if (photo == null) {
+            BasicText("사진 없음", Modifier.testTag("growth-no-photo"), style = SecondaryStyle)
+        } else {
+            PhotoView(photos, photo.id, "고른 사진", "growth-form-photo")
+        }
+        message?.let { BasicText(it, Modifier.testTag("growth-message"), style = ErrorStyle) }
+        ActionButton(if (photo == null) "사진 고르기" else "사진 바꾸기", "pick-photo", enabled = !busy) {
+            if (busy) return@ActionButton
+            message = null
+            pick()
+        }
+        if (photo != null) {
+            ActionButton("사진 빼기", "remove-photo", enabled = !busy) {
+                if (busy) return@ActionButton
+                photoValue = ""
+                message = null
+                scope.launch { discardIfUnsaved(photo) }
+            }
+        }
+        ActionButton("저장", "save", enabled = !busy, primary = true) {
+            if (busy) return@ActionButton // a second tap before recomposition must not save twice
+            val result = parseGrowthInput(date, memo, hasPhoto = photo != null, todayEpochDay = clock.todayEpochDay())
+            dateError = result.dateError
+            memoError = result.memoError
+            val input = result.input ?: return@ActionButton
+            busy = true
+            scope.launch {
+                try {
+                    if (photo != null && !photos.keep(photo.id)) {
+                        message = MESSAGE_PHOTO_LOST
+                    } else {
+                        when (val stored = growth.save(id, plantId, input.epochDay, input.memo, photo, clock.nowMillis())) {
+                            is GrowthSaveResult.Saved -> {
+                                stored.droppedPhotoId?.let { photos.delete(it) }
+                                navigator.back()
+                            }
+                            GrowthSaveResult.OtherPlant -> message = MESSAGE_SAVE_FAILED
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    message = MESSAGE_SAVE_FAILED
+                }
+                busy = false
+            }
+        }
+        ActionButton("취소", "cancel", enabled = !busy) {
+            if (busy) return@ActionButton
+            busy = true
+            scope.launch {
+                discardIfUnsaved(photo)
+                navigator.back()
+            }
+        }
+    }
+}
+
+/** Device-made id: [prefix], the instant and a random part. Letters, digits and '-' only, since photo ids name files. */
+private fun newId(prefix: String, clock: AppClock): String =
+    "$prefix-${clock.nowMillis()}-${Random.nextLong().toULong().toString(16)}"
+
+private class LoadedPhoto(val bitmap: ImageBitmap?)
+
+/** Photo [photoId], or a note that its file cannot be opened while the record stays. */
+@Composable
+private fun PhotoView(photos: GrowthPhotos, photoId: String, description: String, tag: String) {
+    val loaded = produceState<LoadedPhoto?>(null, photoId) {
+        value = try {
+            LoadedPhoto(photos.load(photoId))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            LoadedPhoto(null)
+        }
+    }.value ?: return
+    val bitmap = loaded.bitmap
+    if (bitmap == null) {
+        BasicText(MESSAGE_PHOTO_MISSING, Modifier.testTag("$tag-missing"), style = ErrorStyle)
+    } else {
+        Image(bitmap, description, Modifier.size(160.dp).testTag(tag), contentScale = ContentScale.Crop)
+    }
+}
+
 private fun EventEdit.key(): String = when (this) {
     is EventEdit.ChangeKind -> kind.name.lowercase()
     EventEdit.Cancel -> "cancel"
@@ -613,10 +825,15 @@ private fun Section(text: String) {
 }
 
 @Composable
-private fun Card(tag: String, onClick: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+private fun Card(
+    tag: String,
+    onClick: () -> Unit,
+    clickLabel: String = "상세 보기",
+    content: @Composable ColumnScope.() -> Unit,
+) {
     Column(
         modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).border(1.dp, Outline, Shape)
-            .clickable(role = Role.Button, onClickLabel = "상세 보기", onClick = onClick)
+            .clickable(role = Role.Button, onClickLabel = clickLabel, onClick = onClick)
             .padding(12.dp).testTag(tag),
         verticalArrangement = Arrangement.spacedBy(4.dp),
         content = content,
@@ -660,6 +877,7 @@ private fun LabeledField(
     tag: String,
     error: String?,
     keyboardType: KeyboardType = KeyboardType.Text,
+    singleLine: Boolean = true,
     onValueChange: (String) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -676,7 +894,7 @@ private fun LabeledField(
                 }
                 .testTag(tag),
             textStyle = BodyStyle,
-            singleLine = true,
+            singleLine = singleLine,
             keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
         )
         error?.let { BasicText(it, Modifier.testTag("$tag-error"), style = ErrorStyle) }
