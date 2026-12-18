@@ -8,6 +8,8 @@
 | Shared unit tests | `./gradlew :shared:testAndroidHostTest` |
 | Android lint | `./gradlew :androidApp:lintDebug` |
 
+`dev`와 `main` ruleset은 이 세 job을 필수 검사로 요구한다. 그래서 job 이름을 바꾸면 ruleset도 같이 바꿔야 한다. 브랜치와 출시 workflow(`release-rc.yml`, `release-promote.yml`)는 [release.md](release.md)에 정리했다.
+
 세 job 모두 `ubuntu-latest`, Temurin JDK 21, 러너에 설치된 Android SDK로 실행한다. 로컬에서는 JDK 17 이상과 Android SDK(`ANDROID_HOME` 또는 `local.properties`의 `sdk.dir`)가 필요하다.
 
 ## 참고
