@@ -2,6 +2,8 @@
 
 모든 pull request에서 `.github/workflows/android-ci.yml`이 실행된다. 검사마다 별도 job이라 PR 검사 목록에서 각각의 성공·실패를 볼 수 있다.
 
+`dev`에 push(머지)될 때도 같은 workflow가 실행된다. `gradle/actions/setup-gradle`은 기본 브랜치(`dev`) 실행에서만 Gradle 캐시를 저장하고, PR 실행은 그 캐시를 읽기만 한다. 그래서 `dev` 실행이 플러그인·의존성을 캐시에 남겨야 PR이 매번 전부 내려받지 않는다. PR에서는 새 push가 이전 실행을 취소하고, `dev` 실행은 캐시 저장까지 끝나도록 취소하지 않는다.
+
 | Job | 명령 |
 |-----|------|
 | Android build | `./gradlew :androidApp:assembleDebug` |
