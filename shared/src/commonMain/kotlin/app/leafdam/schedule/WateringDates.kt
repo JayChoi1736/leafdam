@@ -2,6 +2,7 @@ package app.leafdam.schedule
 
 import app.leafdam.data.RecordedDate
 import app.leafdam.data.WateringEvent
+import app.leafdam.data.WateringEventKind
 import app.leafdam.data.WateringSchedule
 import kotlin.time.Instant
 import kotlinx.datetime.TimeZone
@@ -74,4 +75,11 @@ fun WateringSchedule.nextDueAfterSkip(skipDayEpochDay: Long): Long {
     val next = nextDueEpochDay + intervalDays
     if (next > skipDayEpochDay) return next
     return next + ((skipDayEpochDay - next) / intervalDays + 1) * intervalDays
+}
+
+/** Next due date after closing this schedule's open watering as [kind] on [actionDayEpochDay] (WD-3, WD-4, WD-5). */
+fun WateringSchedule.nextDueAfter(kind: WateringEventKind, actionDayEpochDay: Long): Long = when (kind) {
+    WateringEventKind.COMPLETED -> nextDueAfterCompletion(actionDayEpochDay)
+    WateringEventKind.SNOOZED -> nextDueAfterSnooze(actionDayEpochDay)
+    WateringEventKind.SKIPPED -> nextDueAfterSkip(actionDayEpochDay)
 }

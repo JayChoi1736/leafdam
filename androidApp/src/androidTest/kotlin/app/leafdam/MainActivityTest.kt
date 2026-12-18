@@ -1,12 +1,15 @@
 package app.leafdam
 
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -14,6 +17,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
@@ -228,5 +232,131 @@ class MainActivityTest {
         // Survives a restart unchanged.
         restart()
         text("today-item-1").assertTextContains("물주기 연체 · 2027-01-12 (2일 지남)")
+    }
+
+    /** Waits for Room work started by a tap: until the node [tag] shows [value]. */
+    private fun waitForText(tag: String, value: String) {
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithTag(tag).fetchSemanticsNodes().any { node ->
+                node.config.getOrNull(SemanticsProperties.Text)?.any { it.text.contains(value) } == true
+            }
+        }
+    }
+
+    private fun waitForGone(tag: String) {
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isEmpty() }
+    }
+
+    @Test
+    fun completeSnoozeAndSkipFromTodayListAreKeptInHistoryAcrossRestart() {
+        launch()
+        addPlant("몬스테라", "")
+        addPlant("스투키", "")
+        addPlant("고무나무", "")
+        for (id in 1L..3L) setSchedule(id, "3", "0") // all due 2027-01-12, today in Seoul
+
+        tap("done-1")
+        waitForText("action-message", "몬스테라: 완료로 기록했어요. 다음 물주기 2027-01-15.")
+        waitForGone("today-item-1")
+        tap("snooze-2")
+        waitForText("action-message", "스투키: 미루기로 기록했어요. 다음 물주기 2027-01-13.")
+        tap("skip-3")
+        waitForText("action-message", "고무나무: 건너뛰기로 기록했어요. 다음 물주기 2027-01-15.")
+        waitForGone("today-item-3")
+        text("today-empty").assertIsDisplayed()
+        text("plant-item-1").assertTextContains("다음 물주기 2027-01-15 (3일 후)")
+        text("plant-item-2").assertTextContains("다음 물주기 2027-01-13 (내일)")
+        text("plant-item-3").assertTextContains("다음 물주기 2027-01-15 (3일 후)")
+
+        restart()
+        text("today-empty").assertIsDisplayed()
+        val expected = mapOf(1L to "2027-01-12 · 완료", 2L to "2027-01-12 · 미루기", 3L to "2027-01-12 · 건너뛰기")
+        for ((id, line) in expected) {
+            tap("plant-item-$id")
+            text("history-0").assertTextEquals(line)
+            compose.onNodeWithTag("history-1").assertDoesNotExist()
+            tap("back")
+        }
+
+        // The snoozed one is due the next day in Seoul.
+        now.set(ms("2027-01-12T23:00:00Z"))
+        leaveAndReturn()
+        text("today-item-2").assertTextContains("물주기 오늘 · 2027-01-13 (오늘)")
+    }
+
+    @Test
+    fun doubleTapOnOneWateringStoresOneEvent() {
+        launch()
+        addPlant("몬스테라", "")
+        setSchedule(1, "3", "0")
+
+        // Two taps delivered before the screen can recompose.
+        compose.onNodeWithTag("done-1").performScrollTo().performTouchInput {
+            click()
+            click()
+        }
+        waitForGone("today-item-1")
+        tap("plant-item-1")
+        text("history-0").assertTextEquals("2027-01-12 · 완료")
+        compose.onNodeWithTag("history-1").assertDoesNotExist()
+        text("detail-next-due").assertTextEquals("다음 물주기: 2027-01-15 (3일 후)")
+    }
+
+    @Test
+    fun correctionAndCancelAskFirstThenRecomputeTodayAndNextDue() {
+        launch()
+        addPlant("몬스테라", "")
+        setSchedule(1, "3", "0")
+        tap("done-1")
+        waitForGone("today-item-1")
+
+        tap("plant-item-1")
+        text("history-0").assertTextEquals("2027-01-12 · 완료")
+        tap("edit-event")
+        text("edit-target").assertTextEquals("고칠 기록: 2027-01-12 · 완료")
+        text("edit-current-due").assertTextEquals("현재 다음 물주기: 2027-01-15")
+
+        // Picking a change only asks; backing out writes nothing.
+        tap("choose-skipped")
+        text("confirm-question").assertTextEquals(
+            "'완료' 기록을 '건너뛰기'로 정정할까요? 기록 날짜는 그대로예요. 다음 물주기: 2027-01-15 → 2027-01-15",
+        )
+        tap("dismiss")
+        compose.onNodeWithTag("confirm-question").assertDoesNotExist()
+        tap("dismiss")
+        text("history-0").assertTextEquals("2027-01-12 · 완료")
+        text("detail-next-due").assertTextEquals("다음 물주기: 2027-01-15 (3일 후)")
+
+        // Correct to snooze: action day 2027-01-12 + 1.
+        tap("edit-event")
+        tap("choose-snoozed")
+        text("confirm-question").assertTextContains("다음 물주기: 2027-01-15 → 2027-01-13", substring = true)
+        tap("confirm")
+        waitForText("history-0", "정정됨")
+        text("history-0").assertTextEquals("2027-01-12 · 미루기 · 정정됨")
+        text("detail-next-due").assertTextEquals("다음 물주기: 2027-01-13 (내일)")
+
+        // Cancel: the watering of the 12th opens again and is back in today's list.
+        tap("edit-event")
+        tap("choose-cancel")
+        text("confirm-question").assertTextContains("2027-01-12 회차가 다시 열려요.", substring = true)
+        tap("confirm")
+        waitForText("history-0", "취소됨")
+        text("history-0").assertTextEquals("2027-01-12 · 미루기 · 정정됨 · 취소됨")
+        text("detail-next-due").assertTextEquals("다음 물주기: 2027-01-12 (오늘)")
+        compose.onNodeWithTag("edit-event").assertDoesNotExist()
+        tap("back")
+        text("today-item-1").assertTextContains("물주기 오늘 · 2027-01-12 (오늘)")
+
+        // Kept after restart; the reopened watering can be recorded again a minute later.
+        restart()
+        text("today-item-1").assertTextContains("물주기 오늘 · 2027-01-12 (오늘)")
+        now.addAndGet(60_000)
+        tap("skip-1")
+        waitForGone("today-item-1")
+        tap("plant-item-1")
+        text("history-0").assertTextEquals("2027-01-12 · 건너뛰기")
+        text("history-1").assertTextEquals("2027-01-12 · 미루기 · 정정됨 · 취소됨")
+        text("detail-next-due").assertTextEquals("다음 물주기: 2027-01-15 (3일 후)")
     }
 }
