@@ -23,16 +23,25 @@ import kotlinx.coroutines.IO
 
 const val LEAFDAM_DATABASE_FILE = "leafdam.db"
 
+/** [location] (V6) is where the plant stands, free text; null when not given. */
 @Entity(tableName = "plants")
 internal data class PlantEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
+    val location: String? = null,
 )
 
 @Dao
 internal interface PlantDao {
     @Insert
     suspend fun insert(plant: PlantEntity): Long
+
+    /** Returns the number of rows changed: 0 when no plant has [id]. */
+    @Query("UPDATE plants SET name = :name, location = :location WHERE id = :id")
+    suspend fun update(id: Long, name: String, location: String?): Int
+
+    @Query("SELECT * FROM plants WHERE id = :id")
+    suspend fun getById(id: Long): PlantEntity?
 
     @Query("SELECT * FROM plants ORDER BY id")
     suspend fun getAll(): List<PlantEntity>
@@ -42,8 +51,17 @@ internal interface PlantDao {
  * One watering decision: completed, snoozed or skipped ([kind] holds [WateringEventKind.stored]).
  * [id] is chosen by the caller and stays the same across retries, so saving the same event twice
  * leaves one row. No cascade: a plant with watering history cannot be deleted, because records
- * must not disappear silently (local-schema-migration-recovery M-4). [kind] is the last column
- * so a fresh V4 table has the same layout as a migrated one.
+ * must not disappear silently (local-schema-migration-recovery M-4). New columns go last so a
+ * fresh table has the same layout as a migrated one.
+ *
+ * [recordedEpochDay] and [recordedZoneId] (V5, WD-2) are the device's local date and zone at the
+ * moment of recording. Both are null exactly for rows recorded before V5, whose zone is unknown.
+ *
+ * V7 (docs/watering-actions.md): [closedDueEpochDay] is the due date of the watering this event
+ * closed and [dueAfterEpochDay] the schedule's due date it set; both null for rows recorded
+ * before V7 or through WateringRepository.record, which can therefore not be corrected or
+ * canceled. [canceledAtEpochMillis] and [correctedAtEpochMillis] are when the user canceled the
+ * event or changed its kind; a canceled row stays in history.
  */
 @Entity(
     tableName = "watering_events",
@@ -55,6 +73,12 @@ internal data class WateringEventEntity(
     @ColumnInfo(name = "plant_id") val plantId: Long,
     @ColumnInfo(name = "occurred_at_epoch_ms") val occurredAtEpochMillis: Long,
     @ColumnInfo(name = "kind", defaultValue = "'completed'") val kind: String,
+    @ColumnInfo(name = "recorded_epoch_day") val recordedEpochDay: Long?,
+    @ColumnInfo(name = "recorded_zone_id") val recordedZoneId: String?,
+    @ColumnInfo(name = "closed_due_epoch_day") val closedDueEpochDay: Long? = null,
+    @ColumnInfo(name = "due_after_epoch_day") val dueAfterEpochDay: Long? = null,
+    @ColumnInfo(name = "canceled_at_epoch_ms") val canceledAtEpochMillis: Long? = null,
+    @ColumnInfo(name = "corrected_at_epoch_ms") val correctedAtEpochMillis: Long? = null,
 )
 
 @Dao
@@ -65,6 +89,25 @@ internal interface WateringEventDao {
 
     @Query("SELECT * FROM watering_events WHERE plant_id = :plantId ORDER BY occurred_at_epoch_ms, id")
     suspend fun getForPlant(plantId: Long): List<WateringEventEntity>
+
+    @Query("SELECT * FROM watering_events WHERE id = :id")
+    suspend fun getById(id: String): WateringEventEntity?
+
+    /** The plant's most recent event that is not canceled, by the same order as [getForPlant]. */
+    @Query(
+        "SELECT * FROM watering_events WHERE plant_id = :plantId AND canceled_at_epoch_ms IS NULL " +
+            "ORDER BY occurred_at_epoch_ms DESC, id DESC LIMIT 1",
+    )
+    suspend fun latestActiveForPlant(plantId: Long): WateringEventEntity?
+
+    @Query("UPDATE watering_events SET canceled_at_epoch_ms = :at WHERE id = :id AND canceled_at_epoch_ms IS NULL")
+    suspend fun cancel(id: String, at: Long): Int
+
+    @Query(
+        "UPDATE watering_events SET kind = :kind, due_after_epoch_day = :dueAfter, corrected_at_epoch_ms = :at " +
+            "WHERE id = :id AND canceled_at_epoch_ms IS NULL",
+    )
+    suspend fun correct(id: String, kind: String, dueAfter: Long, at: Long): Int
 }
 
 /**
@@ -89,6 +132,9 @@ internal interface WateringScheduleDao {
 
     @Query("SELECT * FROM watering_schedules WHERE plant_id = :plantId")
     suspend fun getForPlant(plantId: Long): WateringScheduleEntity?
+
+    @Query("SELECT * FROM watering_schedules ORDER BY plant_id")
+    suspend fun getAll(): List<WateringScheduleEntity>
 }
 
 /** V1 -> V2 adds watering history and leaves plants untouched. SQL copied from schemas/.../2.json. */
@@ -127,11 +173,49 @@ val MIGRATION_3_4 = object : Migration(3, 4) {
 }
 
 /**
+ * V4 -> V5 adds the recorded date (WD-2). Old rows kept only the instant, and the zone they were
+ * recorded in cannot be recovered from it, so both new columns stay NULL for them (legacy, date
+ * not fixed) instead of a guessed value. Existing values are untouched. Result matches
+ * schemas/.../5.json.
+ */
+val MIGRATION_4_5 = object : Migration(4, 5) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL("ALTER TABLE `watering_events` ADD COLUMN `recorded_epoch_day` INTEGER")
+        connection.execSQL("ALTER TABLE `watering_events` ADD COLUMN `recorded_zone_id` TEXT")
+    }
+}
+
+/**
+ * V5 -> V6 adds the plant's location. Existing plants get NULL (no location given), names and
+ * ids untouched. Result matches schemas/.../6.json.
+ */
+val MIGRATION_5_6 = object : Migration(5, 6) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL("ALTER TABLE `plants` ADD COLUMN `location` TEXT")
+    }
+}
+
+/**
+ * V6 -> V7 links watering events to the watering they closed so the latest one can be corrected
+ * or canceled (docs/watering-actions.md). Which due date an old row closed was never stored and
+ * is not guessed: the four new columns stay NULL, so those rows show as before and cannot be
+ * edited. Existing values are untouched. Result matches schemas/.../7.json.
+ */
+val MIGRATION_6_7 = object : Migration(6, 7) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL("ALTER TABLE `watering_events` ADD COLUMN `closed_due_epoch_day` INTEGER")
+        connection.execSQL("ALTER TABLE `watering_events` ADD COLUMN `due_after_epoch_day` INTEGER")
+        connection.execSQL("ALTER TABLE `watering_events` ADD COLUMN `canceled_at_epoch_ms` INTEGER")
+        connection.execSQL("ALTER TABLE `watering_events` ADD COLUMN `corrected_at_epoch_ms` INTEGER")
+    }
+}
+
+/**
  * Local store. Schema history lives in shared/schemas; bump [version] only together with a
  * Migration and a migration test. No destructive fallback: a missing migration must fail loudly
  * instead of wiping records (docs/local-schema-migration-recovery.md M-4, MF-04).
  */
-@Database(entities = [PlantEntity::class, WateringEventEntity::class, WateringScheduleEntity::class], version = 4)
+@Database(entities = [PlantEntity::class, WateringEventEntity::class, WateringScheduleEntity::class], version = 7)
 @ConstructedBy(LeafdamDatabaseConstructor::class)
 abstract class LeafdamDatabase : RoomDatabase() {
     internal abstract fun plantDao(): PlantDao
@@ -147,5 +231,5 @@ expect object LeafdamDatabaseConstructor : RoomDatabaseConstructor<LeafdamDataba
 fun RoomDatabase.Builder<LeafdamDatabase>.buildLeafdamDatabase(): LeafdamDatabase =
     setDriver(BundledSQLiteDriver())
         .setQueryCoroutineContext(Dispatchers.IO)
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
         .build()

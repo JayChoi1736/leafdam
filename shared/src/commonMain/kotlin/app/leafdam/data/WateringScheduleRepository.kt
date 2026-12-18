@@ -22,4 +22,8 @@ class WateringScheduleRepository(database: LeafdamDatabase) {
     /** The schedule of [plantId], or null when none is saved. */
     suspend fun scheduleFor(plantId: Long): WateringSchedule? =
         dao.getForPlant(plantId)?.let { WateringSchedule(it.plantId, it.intervalDays, it.nextDueEpochDay) }
+
+    /** Every saved schedule, by plant id. */
+    suspend fun getAll(): List<WateringSchedule> =
+        dao.getAll().map { WateringSchedule(it.plantId, it.intervalDays, it.nextDueEpochDay) }
 }
