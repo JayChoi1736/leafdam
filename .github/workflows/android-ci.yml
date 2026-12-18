@@ -2,13 +2,18 @@ name: Android CI
 
 on:
   pull_request:
+  # Runs on dev (the default branch) are the only ones setup-gradle saves its
+  # Gradle cache from; PR runs restore it read-only. See docs/ci.md.
+  push:
+    branches: [dev]
 
 permissions:
   contents: read
 
+# PRs: a new push cancels the older run. dev: every run finishes so its cache is saved.
 concurrency:
-  group: android-ci-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: android-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Each check is its own job so the PR shows a separate pass/fail for each.
 # Commands are documented in docs/ci.md; keep the two in sync.
