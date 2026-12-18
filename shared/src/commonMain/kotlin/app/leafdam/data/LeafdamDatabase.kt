@@ -23,16 +23,25 @@ import kotlinx.coroutines.IO
 
 const val LEAFDAM_DATABASE_FILE = "leafdam.db"
 
+/** [location] (V6) is where the plant stands, free text; null when not given. */
 @Entity(tableName = "plants")
 internal data class PlantEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
+    val location: String? = null,
 )
 
 @Dao
 internal interface PlantDao {
     @Insert
     suspend fun insert(plant: PlantEntity): Long
+
+    /** Returns the number of rows changed: 0 when no plant has [id]. */
+    @Query("UPDATE plants SET name = :name, location = :location WHERE id = :id")
+    suspend fun update(id: Long, name: String, location: String?): Int
+
+    @Query("SELECT * FROM plants WHERE id = :id")
+    suspend fun getById(id: Long): PlantEntity?
 
     @Query("SELECT * FROM plants ORDER BY id")
     suspend fun getAll(): List<PlantEntity>
@@ -94,6 +103,9 @@ internal interface WateringScheduleDao {
 
     @Query("SELECT * FROM watering_schedules WHERE plant_id = :plantId")
     suspend fun getForPlant(plantId: Long): WateringScheduleEntity?
+
+    @Query("SELECT * FROM watering_schedules ORDER BY plant_id")
+    suspend fun getAll(): List<WateringScheduleEntity>
 }
 
 /** V1 -> V2 adds watering history and leaves plants untouched. SQL copied from schemas/.../2.json. */
@@ -145,11 +157,21 @@ val MIGRATION_4_5 = object : Migration(4, 5) {
 }
 
 /**
+ * V5 -> V6 adds the plant's location. Existing plants get NULL (no location given), names and
+ * ids untouched. Result matches schemas/.../6.json.
+ */
+val MIGRATION_5_6 = object : Migration(5, 6) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL("ALTER TABLE `plants` ADD COLUMN `location` TEXT")
+    }
+}
+
+/**
  * Local store. Schema history lives in shared/schemas; bump [version] only together with a
  * Migration and a migration test. No destructive fallback: a missing migration must fail loudly
  * instead of wiping records (docs/local-schema-migration-recovery.md M-4, MF-04).
  */
-@Database(entities = [PlantEntity::class, WateringEventEntity::class, WateringScheduleEntity::class], version = 5)
+@Database(entities = [PlantEntity::class, WateringEventEntity::class, WateringScheduleEntity::class], version = 6)
 @ConstructedBy(LeafdamDatabaseConstructor::class)
 abstract class LeafdamDatabase : RoomDatabase() {
     internal abstract fun plantDao(): PlantDao
@@ -165,5 +187,5 @@ expect object LeafdamDatabaseConstructor : RoomDatabaseConstructor<LeafdamDataba
 fun RoomDatabase.Builder<LeafdamDatabase>.buildLeafdamDatabase(): LeafdamDatabase =
     setDriver(BundledSQLiteDriver())
         .setQueryCoroutineContext(Dispatchers.IO)
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
         .build()
