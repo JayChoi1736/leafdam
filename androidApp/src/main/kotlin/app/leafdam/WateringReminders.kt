@@ -120,9 +120,15 @@ object WateringReminders {
         }
         val scheduled = schedules.map { it.plantId }.toSet()
         previousAlarms.filterNot { it in scheduled }.forEach { cancelAlarm(app, it) }
-        // Shown reminders of plants outside the active partition (another account's, after a switch) are taken back (ACC-03, ACC-05).
+        // Shown reminders of plants outside the active partition (another account's, after a switch) are taken back
+        // (ACC-03, ACC-05), however old. What is on screen comes from the system: a notified record is dropped
+        // KEEP_NOTIFIED_DAYS after its due day while its notification stays until dismissed. The records still
+        // count, because a post is listed only once the system has handled it.
         val manager = app.getSystemService(NotificationManager::class.java)
-        notified.map { it.plantId }.filterNot { it in scheduled }.toSet().forEach { manager.cancel(it.hashCode()) }
+        val keep = scheduled.map { it.hashCode() }.toSet()
+        val shown = manager.activeNotifications.filter { it.notification.channelId == CHANNEL_ID }.map { it.id } +
+            notified.map { it.plantId.hashCode() }
+        shown.toSet().filterNot { it in keep }.forEach { manager.cancel(it) }
 
         val oldest = epochDayAt(now, zone) - KEEP_NOTIFIED_DAYS
         notified.removeAll { it.dueEpochDay < oldest }
