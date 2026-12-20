@@ -1,6 +1,6 @@
 # 계정별 로컬 구획
 
-한 기기에서 계정 A와 B가 번갈아 로그인해도 서로의 식물, 일정, 물주기 이력, 성장 기록, 알림이 보이지 않게 기기 저장소를 계정별로 나눈다. 인수 기준은 [account-data-boundary.md](account-data-boundary.md)의 ACC-03~06과 I-1, 충돌 정책 CF-5다. 서버 동기화(변경 큐와 전송)는 후속 카드 범위이고 여기서는 그 연결 지점만 만든다.
+한 기기에서 계정 A와 B가 번갈아 로그인해도 서로의 식물, 일정, 물주기 이력, 성장 기록, 알림이 보이지 않게 기기 저장소를 계정별로 나눈다. 인수 기준은 [account-data-boundary.md](account-data-boundary.md)의 ACC-03~06과 I-1, 충돌 정책 CF-5다. 서버로 보내는 변경 큐는 [sync-push.md](sync-push.md)에 있다.
 
 ## 저장 구조 (Room V9)
 
@@ -41,7 +41,7 @@
   - 그래도 로그아웃: 바로 로그아웃한다. 미전송 항목은 그 계정 구획에 남고, 같은 계정으로 다시 로그인하면 보낸다. 다른 계정으로는 보내지 않는다.
 - 로그인(인터넷 연결 상태)할 때마다 `followAccounts`가 그 계정의 `send`를 부른다. 그 계정 세션이 활성일 때 그 계정 것만 묻는다.
 
-`UnsentChanges`는 변경 큐(후속 카드 "계정별 오프라인 변경 큐와 재연결 전송")가 구현한다. 그 전까지 앱은 `UnsentChanges.None`(항상 0건)을 쓰므로 실제 앱에서는 질문 화면이 나오지 않는다. 구현할 때 지킬 것은 두 가지다. 큐 항목의 소유자는 만든 시점의 활성 계정으로 고정하고, `send(userId)`는 세션 계정이 `userId`일 때만 보낸다(I-2).
+`UnsentChanges`는 변경 큐(`ChangeQueue`, [sync-push.md](sync-push.md))가 구현한다. 건수는 서버가 확인하지 않은 그 계정의 기록 행 수(충돌 포함)다. 큐 항목의 소유자는 만든 시점의 활성 계정으로 고정되고, `send(userId)`는 세션 계정이 `userId`일 때만 보낸다(I-2). 서버 설정이 없으면 `UnsentChanges.None`(항상 0건)을 쓴다.
 
 ## 테스트
 
@@ -51,4 +51,4 @@
 | `LeafdamMigrationTest` V8→V9 3개 | 같음 | V8 파일의 모든 행 값 보존(식물은 소유자만 추가), 첫 로그인 계정이 전부 가져가고 다음 계정은 못 봄, 마이그레이션 누락 시 V8 파일 그대로 |
 | `AccountSwitchTest` (app, 기기) | `./gradlew :androidApp:api34DebugAndroidTest` | 가짜 인증 서버로 A→B→A: 홈·오늘 할 일·이력에 다른 계정 기록 없음, 재시작 뒤 A. CF-5 질문 순서와 건수, 오프라인 동기화 실패 시 로그인 유지, 그래도 로그아웃 뒤 보존, A 재로그인 때 A 세션으로만 전송 |
 | `WateringRemindersTest` 전환 4개 | 같음 | 전환하면 다른 계정 알람 취소·떠 있는 알림 회수, 돌아오면 알람 복구·중복 알림 없음. 당일 알림과 3일 지난 알림(기록 만료 뒤)이 로그아웃·다른 계정 로그인 때 모두 회수됨 |
-| `AuthLocalSupabaseTest` | `scripts/auth_e2e_local.sh` | 로컬 Supabase의 실제 두 계정으로 A/B 전환, 로그아웃 뒤 숨김과 재로그인 뒤 복원 |
+| `AuthLocalSupabaseTest` | `scripts/e2e_local.sh` (이 클래스만: `scripts/auth_e2e_local.sh`) | 로컬 Supabase의 실제 두 계정으로 A/B 전환, 로그아웃 뒤 숨김과 재로그인 뒤 복원 |

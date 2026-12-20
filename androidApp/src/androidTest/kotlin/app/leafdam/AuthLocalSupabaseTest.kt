@@ -12,6 +12,10 @@ import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
+import app.leafdam.LocalSupabase.anonKey
+import app.leafdam.LocalSupabase.api
+import app.leafdam.LocalSupabase.confirmFromMail
+import app.leafdam.LocalSupabase.http
 import app.leafdam.auth.AuthProblem
 import app.leafdam.auth.KeystoreSecretStore
 import app.leafdam.auth.ReauthAccount
@@ -27,9 +31,6 @@ import app.leafdam.ui.reauthMessage
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.postgrest
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
-import java.net.URLEncoder
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
@@ -47,24 +48,21 @@ import org.junit.Test
  * The real app against the local Supabase (docs/auth-client.md): sign-up, confirming the address from
  * the local Mailpit inbox, sign-in, restoring the session after a restart, sign-out, and signing in
  * again after the server revoked the session (another account is refused there first). Needs server
- * settings in the build; without them it is skipped. scripts/auth_e2e_local.sh builds with the running
- * stack's settings, runs only this class and fails if it was skipped.
+ * settings in the build; without them it is skipped. scripts/e2e_local.sh builds with the running
+ * stack's settings, runs the local-server classes and fails if one was skipped.
  */
 class AuthLocalSupabaseTest {
     @get:Rule
     val compose = createEmptyComposeRule()
 
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
-    private val api = BuildConfig.SUPABASE_URL.trimEnd('/')
-    private val anonKey = BuildConfig.SUPABASE_ANON_KEY
-    private val mailpit = (InstrumentationRegistry.getArguments().getString("mailpitUrl") ?: "http://10.0.2.2:54324").trimEnd('/')
     private val password = "local-only-${UUID.randomUUID().toString().take(8)}"
     private var scenario: ActivityScenario<MainActivity>? = null
     private val savedConfig = LeafdamEnvironment.serverConfig
 
     @Before
     fun freshInstallWithServer() {
-        assumeTrue("build has no local Supabase settings (scripts/auth_e2e_local.sh)", api.isNotBlank() && anonKey.isNotBlank())
+        assumeTrue("build has no local Supabase settings (scripts/e2e_local.sh)", LocalSupabase.configured)
         InstrumentationRegistry.getInstrumentation().uiAutomation
             .grantRuntimePermission(context.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
         LeafdamEnvironment.serverConfig = ServerConfig(api, anonKey) // no Google client: email only
@@ -124,43 +122,6 @@ class AuthLocalSupabaseTest {
 
     private fun awaitTextOrTag(tag: String) {
         compose.waitUntil(20_000) { compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
-    }
-
-    private fun http(method: String, url: String, body: String? = null, bearer: String? = null): Pair<Int, String> {
-        val connection = URL(url).openConnection() as HttpURLConnection
-        connection.requestMethod = method
-        connection.instanceFollowRedirects = false
-        connection.setRequestProperty("apikey", anonKey)
-        bearer?.let { connection.setRequestProperty("Authorization", "Bearer $it") }
-        if (body != null) {
-            connection.doOutput = true
-            connection.setRequestProperty("Content-Type", "application/json")
-            connection.outputStream.use { it.write(body.toByteArray()) }
-        }
-        val status = connection.responseCode
-        val text = (if (status < 400) connection.inputStream else connection.errorStream)?.use { it.readBytes().decodeToString() }.orEmpty()
-        connection.disconnect()
-        return status to text
-    }
-
-    /** Opens the confirmation link from the local Mailpit inbox, as the user would from their mail app. */
-    private fun confirmFromMail(email: String) {
-        val query = URLEncoder.encode("to:$email", "UTF-8")
-        var link: String? = null
-        repeat(80) {
-            if (link != null) return@repeat
-            val messages = JSONObject(http("GET", "$mailpit/api/v1/search?query=$query").second).getJSONArray("messages")
-            if (messages.length() > 0) {
-                val text = JSONObject(http("GET", "$mailpit/api/v1/message/${messages.getJSONObject(0).getString("ID")}").second).getString("Text")
-                link = Regex("https?://\\S+?(/auth/v1/verify\\?\\S+)").find(text)?.groupValues?.get(1)
-            } else {
-                Thread.sleep(250)
-            }
-        }
-        val path = requireNotNull(link) { "no confirmation mail for $email in Mailpit" }
-        // The mail links to the host's 127.0.0.1; the emulator reaches the same server at the build's address.
-        val (status, _) = http("GET", api + path)
-        assertTrue("confirmation link answered $status", status in 300..399)
     }
 
     private fun storedSession(): JSONObject? = runBlocking { KeystoreSecretStore(context).read("session") }?.let(::JSONObject)
