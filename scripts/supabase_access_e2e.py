@@ -362,9 +362,10 @@ check("SYNC-03a the resend made no second row and no new version", version_of("p
       str(version_of("plants", plant)[:2]))
 
 sync(a, "growth_records", row("growth_records", record, a_id) | {"plant_id": plant, "memo": "흙 마름"})
-r_device_a = new_id()
+r_device_a, r_device_b = new_id(), new_id()
 a_edit = sync(a, "growth_records", {"id": record, "user_id": a_id, "memo": "물 500ml"}, base=1, request_id=r_device_a)
-b_edit = answer(sync(a, "growth_records", {"id": record, "user_id": a_id, "memo": "물 300ml"}, base=1))
+b_first = sync(a, "growth_records", {"id": record, "user_id": a_id, "memo": "물 300ml"}, base=1, request_id=r_device_b)
+b_edit = answer(b_first)
 check("SYNC-06 device A's edit on version 1 applies: version 2",
       (answer(a_edit).get("status"), answer(a_edit).get("server_version")) == ("applied", 2), str(a_edit)[:200])
 check("SYNC-06 device B's edit on version 1 answers 200 conflict with the current value and version 2",
@@ -380,10 +381,18 @@ a_resend = sync(a, "growth_records", {"id": record, "user_id": a_id, "memo": "�
 count, version, current = version_of("growth_records", record)
 check("SYNC-04 device A's resent edit gets its first answer, not a conflict, and writes nothing",
       a_resend == a_edit and (count, version, current["memo"]) == (1, 3, "물 300ml"), f"{a_resend} {current}"[:300])
+b_resend = sync(a, "growth_records", {"id": record, "user_id": a_id, "memo": "물 300ml"}, base=1, request_id=r_device_b)
+count, version, current = version_of("growth_records", record)
+check("device B's conflicted edit resent after the row moved to version 3 gets its first answer "
+      "(conflict at version 2) and writes nothing",
+      b_resend == b_first and (count, version, current["memo"]) == (1, 3, "물 300ml"),
+      f"{b_first} / {b_resend}"[:300])
 
 sync(a, "care_events", row("care_events", event, a_id) | {"plant_id": plant})
 sync(a, "care_events", {"id": event, "user_id": a_id, "occurred_at": "2026-12-20T08:30:00+09:00"}, base=1)
-a_delete = answer(sync(a, "care_events", {"id": event, "user_id": a_id}, base=1, op="delete"))
+r_stale_delete = new_id()
+stale_delete = sync(a, "care_events", {"id": event, "user_id": a_id}, base=1, op="delete", request_id=r_stale_delete)
+a_delete = answer(stale_delete)
 check("SYNC-08 device A's delete on version 1 after device B's edit is a conflict showing the live row",
       (a_delete.get("status"), a_delete.get("server_version"), (a_delete.get("row") or {}).get("deleted_at"))
       == ("conflict", 2, None), str(a_delete)[:300])
@@ -392,6 +401,9 @@ a_delete = answer(sync(a, "care_events", {"id": event, "user_id": a_id}, base=2,
 check("SYNC-08 5a device A deletes anyway on version 2: tombstone at version 3",
       (a_delete.get("status"), a_delete.get("server_version")) == ("applied", 3)
       and a_delete["row"]["deleted_at"] is not None, str(a_delete)[:300])
+resent = sync(a, "care_events", {"id": event, "user_id": a_id}, base=1, op="delete", request_id=r_stale_delete)
+check("SYNC-08 the held-back delete resent after the tombstone gets its first conflict (live row, version 2)",
+      resent == stale_delete and version_of("care_events", event)[1] == 3, f"{stale_delete} / {resent}"[:300])
 
 sync(a, "growth_records", {"id": record, "user_id": a_id}, base=3, op="delete")
 stale = answer(sync(a, "growth_records", {"id": record, "user_id": a_id, "memo": "늦은 수정"}, base=3))
@@ -432,11 +444,18 @@ check("8 different edits on the same version at once: exactly one applies, 7 are
       statuses == ["applied"] + ["conflict"] * 7 and version_of("plants", plant)[:2] == (1, 3),
       f"{statuses} {version_of('plants', plant)[:2]}")
 twin = new_id()
-got = race([{"table": "plants", "row_data": {"id": twin, "user_id": a_id, "name": f"기기 {i}"}} for i in range(8)])
+creates = [{"table": "plants", "row_data": {"id": twin, "user_id": a_id, "name": f"기기 {i}"}, "request_id": new_id()}
+           for i in range(8)]
+got = race(creates)
 statuses = sorted(answer(g).get("status") for g in got)
 check("8 creates of the same id at once: exactly one applies, 7 are conflicts, one row",
       statuses == ["applied"] + ["conflict"] * 7 and version_of("plants", twin)[:2] == (1, 1),
       f"{statuses} {version_of('plants', twin)[:2]}")
+sync(a, "plants", {"id": twin, "user_id": a_id, "name": "나중 수정"}, base=1)
+again = [sync(a, **c) for c in creates]
+check("the 8 racing creates resent after the row moved to version 2 get their first answers, conflicts included",
+      again == got and version_of("plants", twin)[:2] == (1, 2),
+      f"{[answer(g).get('server_version') for g in again]} {version_of('plants', twin)[:2]}")
 bad = sync(a, "plants", {"id": plant, "user_id": a_id, "nickname": "몬"}, base=3)
 orphan = sync(a, "care_events", row("care_events", new_id(), a_id) | {"plant_id": new_id()})
 check("a malformed write is 400 (22023) and a constraint violation 409 (23503); neither writes",

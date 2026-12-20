@@ -4,7 +4,7 @@
 -- base_version it last saw. Account B is a different user. Everything is rolled back.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(53);
+select plan(56);
 
 create schema tests;
 grant usage on schema tests to anon, authenticated, service_role;
@@ -176,9 +176,9 @@ select results_eq(
 
 select is(
   tests.send('device B memo again', 12, 'growth_records', 'upsert', 1,
-             tests.row('40000000-0000-4000-8000-000000000001', '{"memo": "물 300ml"}')) - 'row',
-  '{"status": "conflict", "server_version": 2}',
-  'a conflict is not recorded: the resend is judged again and is a conflict again');
+             tests.row('40000000-0000-4000-8000-000000000001', '{"memo": "물 300ml"}')),
+  tests.answer('device B memo'),
+  'a conflicted request resent gets exactly its first answer');
 
 select is(
   tests.send('device B date', 13, 'growth_records', 'upsert', 1,
@@ -191,10 +191,22 @@ select is(
   '{"status": "applied", "server_version": 3}',
   'SYNC-06 5b device B keeps its value by writing again on version 2');
 
+select is(
+  tests.send('device B memo after the row moved', 12, 'growth_records', 'upsert', 1,
+             tests.row('40000000-0000-4000-8000-000000000001', '{"memo": "물 300ml"}')),
+  tests.answer('device B memo'),
+  'the conflicted request resent after the row moved to version 3 gets its first answer (version 2), not the latest row');
+
+select throws_ok(
+  $$ select public.sync_write(tests.req(12), 'growth_records', 'upsert', 3,
+                              tests.row('40000000-0000-4000-8000-000000000001', '{"memo": "물 300ml"}')) $$,
+  '22023', 'request_id was already used for a different write',
+  'the write made after resolving a conflict is a new change: reusing the conflicted request_id is refused');
+
 select results_eq(
   $$ select count(*)::int, min(memo), min(record_date), max(server_version) from public.growth_records $$,
   $$ values (1, '물 300ml', '2026-12-20'::date, 3::bigint) $$,
-  'SYNC-06 one record, device B''s value at version 3, the stale date edit absent');
+  'SYNC-06 one record, device B''s value at version 3, the stale date edit absent, nothing written by the resends');
 
 select is(
   tests.send('device A memo resent', 11, 'growth_records', 'upsert', 1,
@@ -240,12 +252,18 @@ select results_eq(
   $$ values ('applied', 3, true) $$,
   'SYNC-08 5a device A deletes anyway on version 2: tombstone at version 3');
 
+select is(
+  tests.send('device A deletes E1 resent', 21, 'care_events', 'delete', 1,
+             tests.row('30000000-0000-4000-8000-000000000001')),
+  tests.answer('device A deletes E1'),
+  'SYNC-08 the held-back delete resent after the tombstone gets its first conflict: the live row at version 2');
+
 select results_eq(
   $$ select e->>'server_version', (e->>'deleted_at')::timestamptz = now()
        from jsonb_array_elements(public.read_own_rows() -> 'care_events') e
       where e->>'id' = '30000000-0000-4000-8000-000000000001' $$,
   $$ values ('3', true) $$,
-  'a delete keeps the row as a tombstone with server time, and reads still return it');
+  'a delete keeps the row as a tombstone with server time at version 3 (the resend wrote nothing), and reads return it');
 
 -- ---------------------------------------------------------------------------------------------
 -- A stale edit of a tombstoned row is a conflict (SYNC-07); restoring keeps the id (CF-2).
@@ -377,8 +395,8 @@ reset role;
 select is(
   (select array_agg(substr(request_id::text, 25)::int order by request_id) from private.sync_requests
     where user_id = '00000000-0000-4000-8000-00000000000a'),
-  array[1, 2, 10, 11, 14, 20, 22, 30, 31, 33],
-  'only applied writes are recorded; conflicts and refused requests are not');
+  array[1, 2, 3, 10, 11, 12, 13, 14, 20, 21, 22, 30, 31, 32, 33, 34],
+  'applied writes and conflicts are recorded; refused requests are not');
 
 select results_eq(
   $$ select (select name || '/' || server_version from public.plants

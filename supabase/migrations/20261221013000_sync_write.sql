@@ -9,8 +9,9 @@
 -- It answers
 --   {"status": "applied",  "server_version": n, "row": {...}}  written; the row as stored
 --   {"status": "conflict", "server_version": n, "row": {...}}  nothing written; the server's
---                                                              current row and version, both
---                                                              null if the row does not exist
+--                                                              row and version it was judged
+--                                                              against, both null if the row
+--                                                              does not exist
 --
 -- A write applies only when base_version equals the row's current server_version, or is null and
 -- the row does not exist. Every applied write, a delete too, raises the version by one, so a write
@@ -18,11 +19,13 @@
 -- SYNC-07, SYNC-08). Nothing is merged automatically: the device shows the conflict (CF-1, CF-2)
 -- and writes again with the version it got back.
 --
--- An applied write is recorded under (user_id, request_id) in the same transaction. The same
--- request sent again gets the recorded answer and writes nothing, even if the row has moved on
--- since (SYNC-03, SYNC-04). A conflict is not recorded: sending it again is judged again and,
--- versions only going up, is a conflict again, with the latest row. A request_id already used
--- for a different write is refused.
+-- Every answer, applied or conflict, is recorded under (user_id, request_id) in the same
+-- transaction. The same request sent again gets the recorded answer and writes nothing, even if
+-- the row has moved on since (SYNC-03, SYNC-04): an applied write is not judged a conflict, and a
+-- conflict comes back with the row and version it was judged against, not the latest ones. A
+-- request_id already used for a different write is refused, so the write a device makes after
+-- resolving a conflict is a new change with a new request_id. A refused request (an error) has
+-- written nothing and is not recorded; sent again, it is judged again.
 
 create table private.sync_requests (
   user_id uuid not null references auth.users (id) on delete cascade,
@@ -124,46 +127,48 @@ begin
   if (base_version is null and current_row is not null)
      or (base_version is not null
          and (current_row is null or (current_row ->> 'server_version')::bigint <> base_version)) then
-    return jsonb_build_object('status', 'conflict', 'server_version', current_row -> 'server_version',
-                              'row', current_row);
-  end if;
+    answer := jsonb_build_object('status', 'conflict', 'server_version', current_row -> 'server_version',
+                                 'row', current_row);
+  else
+    -- Domain columns the request sends. Server columns in row_data are ignored: the trigger
+    -- private.stamp_server_columns sets them.
+    select string_agg(format('%I', a.attname), ', ' order by a.attnum),
+           string_agg(format('r.%I', a.attname), ', ' order by a.attnum),
+           string_agg(format('%1$I = r.%1$I', a.attname), ', ' order by a.attnum)
+      into cols, vals, sets
+      from pg_catalog.pg_attribute a
+     where a.attrelid = rel and a.attnum > 0 and not a.attisdropped
+       and a.attname not in ('id', 'user_id', 'created_at', 'updated_at', 'server_version', 'deleted_at')
+       and row_data ? a.attname;
 
-  -- Domain columns the request sends. Server columns in row_data are ignored: the trigger
-  -- private.stamp_server_columns sets them.
-  select string_agg(format('%I', a.attname), ', ' order by a.attnum),
-         string_agg(format('r.%I', a.attname), ', ' order by a.attnum),
-         string_agg(format('%1$I = r.%1$I', a.attname), ', ' order by a.attnum)
-    into cols, vals, sets
-    from pg_catalog.pg_attribute a
-   where a.attrelid = rel and a.attnum > 0 and not a.attisdropped
-     and a.attname not in ('id', 'user_id', 'created_at', 'updated_at', 'server_version', 'deleted_at')
-     and row_data ? a.attname;
+    if op = 'delete' then
+      execute format('update %s t set deleted_at = now() where t.user_id = $1 and t.id = $2 returning to_jsonb(t)', rel)
+        into written using uid, row_id;
+    elsif current_row is null then
+      execute format(
+        'insert into %1$s as t (user_id, id%2$s) select $1, $2%3$s from jsonb_populate_record(null::%1$s, $3) r '
+        'on conflict (user_id, id) do nothing returning to_jsonb(t)',
+        rel, coalesce(', ' || cols, ''), coalesce(', ' || vals, ''))
+        into written using uid, row_id, row_data - array['created_at', 'updated_at', 'server_version', 'deleted_at'];
+    else
+      execute format(
+        'update %1$s t set %2$sdeleted_at = null from jsonb_populate_record(null::%1$s, $3) r '
+        'where t.user_id = $1 and t.id = $2 returning to_jsonb(t)',
+        rel, coalesce(sets || ', ', ''))
+        into written using uid, row_id, row_data - array['created_at', 'updated_at', 'server_version', 'deleted_at'];
+    end if;
 
-  if op = 'delete' then
-    execute format('update %s t set deleted_at = now() where t.user_id = $1 and t.id = $2 returning to_jsonb(t)', rel)
-      into written using uid, row_id;
-  elsif current_row is null then
-    execute format(
-      'insert into %1$s as t (user_id, id%2$s) select $1, $2%3$s from jsonb_populate_record(null::%1$s, $3) r '
-      'on conflict (user_id, id) do nothing returning to_jsonb(t)',
-      rel, coalesce(', ' || cols, ''), coalesce(', ' || vals, ''))
-      into written using uid, row_id, row_data - array['created_at', 'updated_at', 'server_version', 'deleted_at'];
     if written is null then
       -- Another request created the same id after our look-up: report it like any other conflict.
       execute format('select to_jsonb(t) from %s t where t.user_id = $1 and t.id = $2', rel)
         into current_row using uid, row_id;
-      return jsonb_build_object('status', 'conflict', 'server_version', current_row -> 'server_version',
-                                'row', current_row);
+      answer := jsonb_build_object('status', 'conflict', 'server_version', current_row -> 'server_version',
+                                   'row', current_row);
+    else
+      answer := jsonb_build_object('status', 'applied', 'server_version', written -> 'server_version', 'row', written);
     end if;
-  else
-    execute format(
-      'update %1$s t set %2$sdeleted_at = null from jsonb_populate_record(null::%1$s, $3) r '
-      'where t.user_id = $1 and t.id = $2 returning to_jsonb(t)',
-      rel, coalesce(sets || ', ', ''))
-      into written using uid, row_id, row_data - array['created_at', 'updated_at', 'server_version', 'deleted_at'];
   end if;
 
-  answer := jsonb_build_object('status', 'applied', 'server_version', written -> 'server_version', 'row', written);
   insert into private.sync_requests (user_id, request_id, request, answer)
     values (uid, sync_write.request_id, this_request, answer);
   return answer;
