@@ -1,0 +1,389 @@
+-- Owner-only access to the Leafdam tables and the growth-photos bucket.
+-- AC-nn are the access cases of docs/account-data-boundary.md (section 5).
+-- A and B are two signed-in accounts; "signed out" is a request without a session (anon).
+-- Everything runs in one transaction and is rolled back.
+begin;
+create extension if not exists pgtap with schema extensions;
+select plan(54);
+
+-- Helpers, rolled back with the rest. act_as(uid) makes the following statements run like a
+-- request carrying uid's access token; act_as(null) like a request without one.
+create schema tests;
+grant usage on schema tests to anon, authenticated;
+
+create function tests.act_as(uid uuid) returns void language plpgsql as $$
+begin
+  if uid is null then
+    perform set_config('role', 'anon', true);
+    perform set_config('request.jwt.claims', '{"role": "anon"}', true);
+  else
+    perform set_config('role', 'authenticated', true);
+    perform set_config('request.jwt.claims', json_build_object('sub', uid, 'role', 'authenticated')::text, true);
+  end if;
+end;
+$$;
+
+-- Rows the statement changed. Row level security hides other owners' rows, so a refused update
+-- or delete changes 0 rows instead of raising an error.
+create function tests.affected(statement text) returns integer language plpgsql as $$
+declare
+  n integer;
+begin
+  execute statement;
+  get diagnostics n = row_count;
+  return n;
+end;
+$$;
+
+grant execute on all functions in schema tests to anon, authenticated;
+
+insert into auth.users (id, email, aud, role) values
+  ('00000000-0000-4000-8000-00000000000a', 'a@leafdam.test', 'authenticated', 'authenticated'),
+  ('00000000-0000-4000-8000-00000000000b', 'b@leafdam.test', 'authenticated', 'authenticated');
+
+-- The Storage API sets this for its own deletes; without it every SQL delete on storage.objects
+-- raises before row level security is even consulted.
+select set_config('storage.allow_delete_query', 'true', true);
+
+-- ---------------------------------------------------------------------------------------------
+-- Structure. Written over all public tables so a table added later without these rules fails.
+-- ---------------------------------------------------------------------------------------------
+
+select is(
+  (select count(*)::int from pg_tables where schemaname = 'public'
+     and tablename in ('plants', 'watering_schedules', 'care_events', 'growth_records', 'growth_photos')),
+  5, 'the five synced tables exist');
+
+select is(
+  (select array_agg(c.relname::text order by c.relname) from pg_class c
+     join pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'public' and c.relkind = 'r' and not c.relrowsecurity),
+  null, 'every public table has row level security on');
+
+select is(
+  (select array_agg(c.relname::text order by c.relname) from pg_class c
+     join pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'public' and c.relkind = 'r'
+      and (select count(*) from pg_attribute a
+            where a.attrelid = c.oid and not a.attisdropped
+              and a.attname in ('id', 'user_id', 'created_at', 'updated_at', 'server_version', 'deleted_at')) <> 6),
+  null, 'every public table has id, user_id, created_at, updated_at, server_version, deleted_at');
+
+select is(
+  (select array_agg(c.relname::text order by c.relname) from pg_class c
+     join pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'public' and c.relkind = 'r'
+      and has_table_privilege('anon', c.oid, 'select, insert, update, delete, truncate, references, trigger')),
+  null, 'signed-out requests (anon) have no privilege on any public table');
+
+select is(
+  (select array_agg(c.relname::text order by c.relname) from pg_class c
+     join pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'public' and c.relkind = 'r'
+      and has_table_privilege('authenticated', c.oid, 'delete, truncate')),
+  null, 'signed-in users cannot physically delete from any public table');
+
+select is((select public from storage.buckets where id = 'growth-photos'), false, 'growth-photos bucket is private');
+
+-- ---------------------------------------------------------------------------------------------
+-- A on A's own data: allowed (AC-01, AC-02).
+-- ---------------------------------------------------------------------------------------------
+
+select tests.act_as('00000000-0000-4000-8000-00000000000a');
+
+select lives_ok(
+  $$ insert into public.plants (id, user_id, name, server_version, created_at, deleted_at)
+     values ('10000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000a', '몬스테라', 99, '2000-01-01', null) $$,
+  'AC-01 A creates a plant');
+
+select lives_ok(
+  $$ insert into public.watering_schedules (id, user_id, plant_id, interval_days, next_due_on)
+     values ('20000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000a',
+             '10000000-0000-4000-8000-00000000000a', 7, '2026-12-27') $$,
+  'AC-01 A creates a watering schedule');
+
+select lives_ok(
+  $$ insert into public.care_events (id, user_id, plant_id, request_id, kind, occurred_at, recorded_on, recorded_zone_id)
+     values ('30000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000a',
+             '10000000-0000-4000-8000-00000000000a', '31000000-0000-4000-8000-00000000000a',
+             'completed', '2026-12-20 09:00+09', '2026-12-20', 'Asia/Seoul') $$,
+  'AC-01 A records a care event');
+
+select lives_ok(
+  $$ insert into public.growth_records (id, user_id, plant_id, record_date, memo, client_created_at)
+     values ('40000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000a',
+             '10000000-0000-4000-8000-00000000000a', '2026-12-20', '새 잎', '2026-12-20 09:05+09') $$,
+  'AC-01 A writes a growth record');
+
+select lives_ok(
+  $$ insert into public.growth_photos (id, user_id, record_id, mime_type, byte_size, client_added_at)
+     values ('50000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000a',
+             '40000000-0000-4000-8000-00000000000a', 'image/jpeg', 1024, '2026-12-20 09:05+09') $$,
+  'AC-01 A adds photo metadata');
+
+select lives_ok(
+  $$ insert into storage.objects (bucket_id, name, owner_id)
+     values ('growth-photos', '00000000-0000-4000-8000-00000000000a/50000000-0000-4000-8000-00000000000a.jpg',
+             '00000000-0000-4000-8000-00000000000a') $$,
+  'AC-02 A uploads a photo object into their own folder');
+
+select results_eq(
+  $$ select (select count(*) from public.plants)::int, (select count(*) from public.watering_schedules)::int,
+            (select count(*) from public.care_events)::int, (select count(*) from public.growth_records)::int,
+            (select count(*) from public.growth_photos)::int,
+            (select count(*) from storage.objects where bucket_id = 'growth-photos')::int $$,
+  $$ values (1, 1, 1, 1, 1, 1) $$,
+  'AC-01/AC-02 A reads back each own row and object');
+
+select results_eq(
+  $$ select server_version, created_at = now(), updated_at = now() from public.plants $$,
+  $$ values (1::bigint, true, true) $$,
+  'the server sets server_version, created_at and updated_at, ignoring client values');
+
+select is(
+  tests.affected($$ update public.plants set name = '몬스테라 델리시오사', server_version = 99
+                    where id = '10000000-0000-4000-8000-00000000000a' $$),
+  1, 'AC-01 A updates own plant');
+
+select is((select server_version from public.plants), 2::bigint, 'an update raises server_version by one');
+
+select is(
+  tests.affected($$ update public.care_events set deleted_at = '2000-01-01'
+                    where id = '30000000-0000-4000-8000-00000000000a' $$),
+  1, 'AC-01 A deletes own care event by setting the tombstone');
+
+select results_eq(
+  $$ select deleted_at = now(), server_version from public.care_events $$,
+  $$ values (true, 2::bigint) $$,
+  'the tombstone carries server time and a new version');
+
+select throws_ok(
+  $$ insert into public.care_events (id, user_id, plant_id, request_id, kind, occurred_at)
+     values ('30000000-0000-4000-8000-0000000000a2', '00000000-0000-4000-8000-00000000000a',
+             '10000000-0000-4000-8000-00000000000a', '31000000-0000-4000-8000-00000000000a', 'completed', now()) $$,
+  '23505', null,
+  'a resent request_id cannot create a second care event');
+
+select throws_ok(
+  $$ delete from public.plants where id = '10000000-0000-4000-8000-00000000000a' $$,
+  '42501', 'permission denied for table plants',
+  'physical delete is refused even for the owner; deleting means the tombstone');
+
+select throws_ok(
+  $$ update public.plants set user_id = '00000000-0000-4000-8000-00000000000b'
+     where id = '10000000-0000-4000-8000-00000000000a' $$,
+  '42501', 'id and user_id cannot change',
+  'A cannot hand own plant over to B');
+
+select is(
+  tests.affected($$ update storage.objects set metadata = '{"size": 2048}'
+                    where name = '00000000-0000-4000-8000-00000000000a/50000000-0000-4000-8000-00000000000a.jpg' $$),
+  1, 'AC-02 A overwrites own photo object');
+
+-- ---------------------------------------------------------------------------------------------
+-- B on A's data: refused, and refusals do not reveal whether the row exists (AC-03 to AC-06).
+-- ---------------------------------------------------------------------------------------------
+
+select tests.act_as('00000000-0000-4000-8000-00000000000b');
+
+select results_eq(
+  $$ select (select count(*) from public.plants where id = '10000000-0000-4000-8000-00000000000a')::int,
+            (select count(*) from public.watering_schedules where id = '20000000-0000-4000-8000-00000000000a')::int,
+            (select count(*) from public.care_events where id = '30000000-0000-4000-8000-00000000000a')::int,
+            (select count(*) from public.growth_records where id = '40000000-0000-4000-8000-00000000000a')::int,
+            (select count(*) from public.growth_photos where id = '50000000-0000-4000-8000-00000000000a')::int,
+            (select count(*) from storage.objects
+              where name = '00000000-0000-4000-8000-00000000000a/50000000-0000-4000-8000-00000000000a.jpg')::int $$,
+  $$ values (0, 0, 0, 0, 0, 0) $$,
+  'AC-03/AC-04 B reads none of A''s rows or objects, even knowing their ids');
+
+select is(
+  tests.affected($$ update public.plants set name = 'B가 바꿈' where id = '10000000-0000-4000-8000-00000000000a' $$),
+  0, 'AC-03 B cannot update A''s plant');
+
+select is(
+  tests.affected($$ update public.watering_schedules set interval_days = 1 where id = '20000000-0000-4000-8000-00000000000a' $$),
+  0, 'AC-03 B cannot update A''s watering schedule');
+
+select is(
+  tests.affected($$ update public.care_events set kind = 'skipped' where id = '30000000-0000-4000-8000-00000000000a' $$),
+  0, 'AC-03 B cannot update A''s care event');
+
+select is(
+  tests.affected($$ update public.growth_records set memo = 'B가 바꿈' where id = '40000000-0000-4000-8000-00000000000a' $$),
+  0, 'AC-03 B cannot update A''s growth record');
+
+select is(
+  tests.affected($$ update public.growth_photos set byte_size = 1 where id = '50000000-0000-4000-8000-00000000000a' $$),
+  0, 'AC-03 B cannot update A''s photo metadata');
+
+select is(
+  tests.affected($$ update public.plants set deleted_at = now() where id = '10000000-0000-4000-8000-00000000000a' $$),
+  0, 'AC-03 B cannot delete A''s plant by tombstone');
+
+select throws_ok(
+  $$ delete from public.plants where id = '10000000-0000-4000-8000-00000000000a' $$,
+  '42501', 'permission denied for table plants',
+  'AC-03 B cannot physically delete A''s plant');
+
+select throws_ok(
+  $$ insert into storage.objects (bucket_id, name, owner_id)
+     values ('growth-photos', '00000000-0000-4000-8000-00000000000a/b-upload.jpg', '00000000-0000-4000-8000-00000000000b') $$,
+  '42501', 'new row violates row-level security policy for table "objects"',
+  'AC-04 B cannot upload into A''s photo folder');
+
+select is(
+  tests.affected($$ update storage.objects set metadata = '{"size": 1}'
+                    where name = '00000000-0000-4000-8000-00000000000a/50000000-0000-4000-8000-00000000000a.jpg' $$),
+  0, 'AC-04 B cannot overwrite A''s photo object');
+
+select is(
+  tests.affected($$ delete from storage.objects
+                    where name = '00000000-0000-4000-8000-00000000000a/50000000-0000-4000-8000-00000000000a.jpg' $$),
+  0, 'AC-04 B cannot delete A''s photo object');
+
+select throws_ok(
+  $$ insert into public.plants (id, user_id, name)
+     values ('10000000-0000-4000-8000-0000000000a2', '00000000-0000-4000-8000-00000000000a', '스투키') $$,
+  '42501', 'new row violates row-level security policy for table "plants"',
+  'AC-05 B cannot send A''s queued plant creation');
+
+select throws_ok(
+  $$ insert into public.care_events (id, user_id, plant_id, request_id, kind, occurred_at)
+     values ('30000000-0000-4000-8000-0000000000a3', '00000000-0000-4000-8000-00000000000a',
+             '10000000-0000-4000-8000-00000000000a', '31000000-0000-4000-8000-0000000000a3', 'completed', now()) $$,
+  '42501', 'new row violates row-level security policy for table "care_events"',
+  'AC-05 B cannot send A''s queued care event');
+
+select is(
+  tests.affected($$ update public.growth_records set memo = 'A 대기열 수정'
+                    where user_id = '00000000-0000-4000-8000-00000000000a' and id = '40000000-0000-4000-8000-00000000000a' $$),
+  0, 'AC-05 B cannot send A''s queued growth record edit');
+
+select throws_ok(
+  $$ insert into public.plants (id, user_id, name)
+     values ('10000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000a', 'B가 덮어씀')
+     on conflict (user_id, id) do update set name = excluded.name $$,
+  '42501', 'new row violates row-level security policy for table "plants"',
+  'AC-05 B cannot upsert over A''s plant');
+
+select throws_ok(
+  $$ insert into public.watering_schedules (id, user_id, plant_id, interval_days, next_due_on)
+     values ('20000000-0000-4000-8000-0000000000b1', '00000000-0000-4000-8000-00000000000a',
+             '10000000-0000-4000-8000-00000000000a', 3, '2026-12-23') $$,
+  '42501', 'new row violates row-level security policy for table "watering_schedules"',
+  'AC-06 B cannot create a schedule whose owner is A');
+
+select throws_ok(
+  $$ insert into public.growth_photos (id, user_id, record_id, byte_size, client_added_at)
+     values ('50000000-0000-4000-8000-0000000000b1', '00000000-0000-4000-8000-00000000000a',
+             '40000000-0000-4000-8000-00000000000a', 1, now()) $$,
+  '42501', 'new row violates row-level security policy for table "growth_photos"',
+  'AC-06 B cannot create photo metadata whose owner is A');
+
+select throws_ok(
+  $$ insert into public.care_events (id, user_id, plant_id, request_id, kind, occurred_at)
+     values ('30000000-0000-4000-8000-0000000000b1', '00000000-0000-4000-8000-00000000000b',
+             '10000000-0000-4000-8000-00000000000a', '31000000-0000-4000-8000-0000000000b1', 'completed', now()) $$,
+  '23503', null,
+  'AC-06 B cannot attach own event to A''s plant');
+
+select lives_ok(
+  $$ insert into public.plants (id, user_id, name)
+     values ('10000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000b', '스투키') $$,
+  'B may reuse an id A has, so a create never reveals that A''s row exists');
+
+select lives_ok(
+  $$ insert into public.care_events (id, user_id, plant_id, request_id, kind, occurred_at)
+     values ('30000000-0000-4000-8000-0000000000b2', '00000000-0000-4000-8000-00000000000b',
+             '10000000-0000-4000-8000-00000000000a', '31000000-0000-4000-8000-00000000000a', 'completed', now()) $$,
+  'request_id is unique per owner, so B''s request never collides with A''s');
+
+select results_eq(
+  $$ select user_id, name from public.plants $$,
+  $$ values ('00000000-0000-4000-8000-00000000000b'::uuid, '스투키'::text) $$,
+  'B sees only own plant');
+
+select throws_ok(
+  $$ update public.plants set user_id = '00000000-0000-4000-8000-00000000000a' $$,
+  '42501', 'id and user_id cannot change',
+  'AC-06 B cannot hand own plant over to A');
+
+-- ---------------------------------------------------------------------------------------------
+-- Signed out: refused (AC-07).
+-- ---------------------------------------------------------------------------------------------
+
+select tests.act_as(null);
+
+select throws_ok($$ select * from public.plants $$, '42501', 'permission denied for table plants',
+  'AC-07 signed-out read is refused');
+
+select throws_ok(
+  $$ insert into public.plants (id, user_id, name)
+     values ('10000000-0000-4000-8000-0000000000c1', '00000000-0000-4000-8000-00000000000a', '익명') $$,
+  '42501', 'permission denied for table plants',
+  'AC-07 signed-out create is refused');
+
+select throws_ok($$ update public.plants set name = '익명' $$, '42501', 'permission denied for table plants',
+  'AC-07 signed-out update is refused');
+
+select throws_ok($$ delete from public.plants $$, '42501', 'permission denied for table plants',
+  'AC-07 signed-out delete is refused');
+
+select is_empty($$ select 1 from storage.objects where bucket_id = 'growth-photos' $$,
+  'AC-07 signed-out requests see no photo object');
+
+select throws_ok(
+  $$ insert into storage.objects (bucket_id, name)
+     values ('growth-photos', '00000000-0000-4000-8000-00000000000a/anon.jpg') $$,
+  '42501', 'new row violates row-level security policy for table "objects"',
+  'AC-07 signed-out upload is refused');
+
+select is(
+  tests.affected($$ delete from storage.objects where bucket_id = 'growth-photos' $$),
+  0, 'AC-07 signed-out requests cannot delete photo objects');
+
+-- ---------------------------------------------------------------------------------------------
+-- After all refused attempts A's data is exactly what A wrote.
+-- ---------------------------------------------------------------------------------------------
+
+reset role;
+
+select results_eq(
+  $$ select (select name || '/' || server_version || '/' || (deleted_at is null) from public.plants
+              where user_id = '00000000-0000-4000-8000-00000000000a'),
+            (select interval_days || '/' || server_version from public.watering_schedules
+              where user_id = '00000000-0000-4000-8000-00000000000a'),
+            (select kind || '/' || server_version || '/' || (deleted_at is not null) from public.care_events
+              where user_id = '00000000-0000-4000-8000-00000000000a'),
+            (select memo || '/' || server_version from public.growth_records
+              where user_id = '00000000-0000-4000-8000-00000000000a'),
+            (select byte_size || '/' || server_version from public.growth_photos
+              where user_id = '00000000-0000-4000-8000-00000000000a'),
+            (select metadata::text from storage.objects
+              where name = '00000000-0000-4000-8000-00000000000a/50000000-0000-4000-8000-00000000000a.jpg') $$,
+  $$ values ('몬스테라 델리시오사/2/true', '7/1', 'completed/2/true', '새 잎/1', '1024/1', '{"size": 2048}') $$,
+  'A''s rows and photo object are unchanged by B and signed-out attempts');
+
+select tests.act_as('00000000-0000-4000-8000-00000000000a');
+
+select is(
+  tests.affected($$ delete from storage.objects
+                    where name = '00000000-0000-4000-8000-00000000000a/50000000-0000-4000-8000-00000000000a.jpg' $$),
+  1, 'AC-02 A deletes own photo object');
+
+reset role;
+delete from auth.users where id = '00000000-0000-4000-8000-00000000000a';
+
+select results_eq(
+  $$ select (select count(*) from public.plants where user_id = '00000000-0000-4000-8000-00000000000a')::int,
+            (select count(*) from public.watering_schedules where user_id = '00000000-0000-4000-8000-00000000000a')::int,
+            (select count(*) from public.care_events where user_id = '00000000-0000-4000-8000-00000000000a')::int,
+            (select count(*) from public.growth_records where user_id = '00000000-0000-4000-8000-00000000000a')::int,
+            (select count(*) from public.growth_photos where user_id = '00000000-0000-4000-8000-00000000000a')::int,
+            (select count(*) from public.plants where user_id = '00000000-0000-4000-8000-00000000000b')::int $$,
+  $$ values (0, 0, 0, 0, 0, 1) $$,
+  'deleting A''s auth user removes all of A''s rows and leaves B''s');
+
+select * from finish();
+rollback;
