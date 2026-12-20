@@ -430,6 +430,7 @@ abstract class LeafdamDatabase : RoomDatabase() {
     internal abstract fun growthDao(): GrowthDao
     internal abstract fun partitionDao(): PartitionDao
     internal abstract fun syncDao(): SyncDao
+    internal abstract fun pullDao(): PullDao
 }
 
 /** Runs [block] in one write transaction; DAO calls inside it use that transaction. */

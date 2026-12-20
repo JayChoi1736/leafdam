@@ -92,6 +92,11 @@ class SyncStatusTest {
                     respond("""{"status":"applied","server_version":$version,"row":$row}""", HttpStatusCode.OK, json)
                 }
             }
+            request.url.encodedPath.endsWith("/rpc/read_own_rows") -> respond(
+                """{"plants":[],"watering_schedules":[],"care_events":[],"growth_records":[],"growth_photos":[]}""",
+                HttpStatusCode.OK,
+                json,
+            )
             else -> error("unexpected request ${request.url}")
         }
     }

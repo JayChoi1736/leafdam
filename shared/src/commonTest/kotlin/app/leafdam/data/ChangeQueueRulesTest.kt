@@ -209,4 +209,28 @@ class SupabaseSyncServerTest {
         assertEquals(WriteOutcome.Unreachable, server.write(REQUEST, request), "an unreadable answer is retried like no answer")
         accounts.close()
     }
+
+    @Test
+    fun readsTheSessionsOwnRowsAndGivesNullWithoutAnAnswerItCanRead() = realTime {
+        val accounts = Accounts(ServerConfig("http://127.0.0.1:54321", "test-anon-key", ""), MemorySecrets(), engine, lifecycleCallbacks = false)
+        accounts.awaitReady()
+        val server = SupabaseSyncServer(accounts.supabase)
+        assertEquals(AuthOutcome.SignedIn, accounts.signIn("a@example.com", "secret1"))
+
+        val tables = """{"plants":[{"id":"$PLANT"}],"watering_schedules":[],"care_events":[],"growth_records":[],"growth_photos":[]}"""
+        answer = { json(tables) }
+        assertEquals<JsonObject?>(Json.parseToJsonElement(tables).jsonObject, server.readOwnRows())
+        val sent = seen.last()
+        assertEquals("/rest/v1/rpc/read_own_rows", sent.path)
+        assertEquals("Bearer ${jwt(USER)}", sent.authorization)
+        assertEquals("{}", sent.body, "no arguments: the server picks the rows by the session")
+
+        answer = { json("""{"message":"permission denied"}""", HttpStatusCode.Forbidden) }
+        assertNull(server.readOwnRows())
+        answer = { throw IOException("offline") }
+        assertNull(server.readOwnRows())
+        answer = { json("not json") }
+        assertNull(server.readOwnRows())
+        accounts.close()
+    }
 }
