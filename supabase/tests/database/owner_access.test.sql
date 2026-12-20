@@ -4,12 +4,12 @@
 -- Everything runs in one transaction and is rolled back.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(54);
+select plan(71);
 
 -- Helpers, rolled back with the rest. act_as(uid) makes the following statements run like a
 -- request carrying uid's access token; act_as(null) like a request without one.
 create schema tests;
-grant usage on schema tests to anon, authenticated;
+grant usage on schema tests to anon, authenticated, service_role;
 
 create function tests.act_as(uid uuid) returns void language plpgsql as $$
 begin
@@ -23,8 +23,8 @@ begin
 end;
 $$;
 
--- Rows the statement changed. Row level security hides other owners' rows, so a refused update
--- or delete changes 0 rows instead of raising an error.
+-- Rows the statement changed. Row level security hides other owners' rows, so a refused SQL
+-- update or delete changes 0 rows instead of raising an error.
 create function tests.affected(statement text) returns integer language plpgsql as $$
 declare
   n integer;
@@ -35,7 +35,27 @@ begin
 end;
 $$;
 
-grant execute on all functions in schema tests to anon, authenticated;
+-- Whether PostgREST's pre-request check refuses an HTTP request with this method and path for the
+-- current role. The check never sees the query string, so it cannot depend on the target id.
+create function tests.refused(method text, path text) returns boolean language plpgsql as $$
+begin
+  perform set_config('request.method', method, true);
+  perform set_config('request.path', path, true);
+  perform private.check_request();
+  return false;
+exception when insufficient_privilege then
+  return true;
+end;
+$$;
+
+-- Table paths times methods that the check does (refused = true) or does not refuse.
+create function tests.table_requests(methods text[], refused boolean) returns text[] language sql as $$
+  select array_agg(m || ' /' || t.tablename order by t.tablename, m)
+    from pg_tables t, unnest(methods) m
+   where t.schemaname = 'public' and tests.refused(m, '/' || t.tablename) = refused;
+$$;
+
+grant execute on all functions in schema tests to anon, authenticated, service_role;
 
 insert into auth.users (id, email, aud, role) values
   ('00000000-0000-4000-8000-00000000000a', 'a@leafdam.test', 'authenticated', 'authenticated'),
@@ -83,7 +103,50 @@ select is(
       and has_table_privilege('authenticated', c.oid, 'delete, truncate')),
   null, 'signed-in users cannot physically delete from any public table');
 
+select is(
+  (select array_agg(p.oid::regprocedure::text order by p.oid::regprocedure::text) from pg_proc p
+     join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public' and has_function_privilege('anon', p.oid, 'execute')),
+  null, 'signed-out requests (anon) cannot call any public function');
+
+select is(
+  (select bool_or(c = 'pgrst.db_pre_request=private.check_request') from pg_db_role_setting s, unnest(s.setconfig) c
+    where s.setrole = 'authenticator'::regrole and s.setdatabase = 0),
+  true, 'PostgREST runs private.check_request before every request');
+
 select is((select public from storage.buckets where id = 'growth-photos'), false, 'growth-photos bucket is private');
+
+-- ---------------------------------------------------------------------------------------------
+-- Requests refused before they run. Only POST reaches a table; reads go through
+-- rpc/read_own_rows. The answer depends on method and path only, never on the target.
+-- ---------------------------------------------------------------------------------------------
+
+select tests.act_as('00000000-0000-4000-8000-00000000000b');
+
+select is(tests.table_requests(array['GET', 'HEAD', 'PATCH', 'PUT', 'DELETE'], false), null,
+  'AC-03 signed-in clients cannot read, change or delete through any table path, whatever the id');
+
+select is(tests.table_requests(array['POST', 'OPTIONS'], true), null,
+  'signed-in clients may POST (create or upsert) to every table');
+
+select is(tests.refused('POST', '/rpc/read_own_rows') or tests.refused('GET', '/rpc/read_own_rows'), false,
+  'signed-in clients may call rpc/read_own_rows');
+
+select tests.act_as('00000000-0000-4000-8000-00000000000a');
+
+select is(tests.refused('GET', '/plants'), true, 'the owner''s direct table read is refused too');
+
+select tests.act_as(null);
+
+select is(tests.table_requests(array['GET', 'HEAD', 'PATCH', 'PUT', 'DELETE'], false), null,
+  'AC-07 signed-out requests cannot read, change or delete through any table path');
+
+select set_config('role', 'service_role', true);
+
+select is(tests.table_requests(array['GET', 'PATCH'], true), null,
+  'server-side jobs (service_role) are not limited by the check');
+
+reset role;
 
 -- ---------------------------------------------------------------------------------------------
 -- A on A's own data: allowed (AC-01, AC-02).
@@ -136,6 +199,16 @@ select results_eq(
   'AC-01/AC-02 A reads back each own row and object');
 
 select results_eq(
+  $$ select k, (select array_agg(e->>'id') from jsonb_array_elements(v) e)
+       from jsonb_each(public.read_own_rows()) as kv(k, v) order by k $$,
+  $$ values ('care_events', array['30000000-0000-4000-8000-00000000000a']),
+            ('growth_photos', array['50000000-0000-4000-8000-00000000000a']),
+            ('growth_records', array['40000000-0000-4000-8000-00000000000a']),
+            ('plants', array['10000000-0000-4000-8000-00000000000a']),
+            ('watering_schedules', array['20000000-0000-4000-8000-00000000000a']) $$,
+  'AC-01 rpc/read_own_rows gives A every own row, per table');
+
+select results_eq(
   $$ select server_version, created_at = now(), updated_at = now() from public.plants $$,
   $$ values (1::bigint, true, true) $$,
   'the server sets server_version, created_at and updated_at, ignoring client values');
@@ -146,6 +219,14 @@ select is(
   1, 'AC-01 A updates own plant');
 
 select is((select server_version from public.plants), 2::bigint, 'an update raises server_version by one');
+
+select is(
+  tests.affected($$ insert into public.plants (id, user_id, name)
+                    values ('10000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000a', '몬스테라 델리시오사')
+                    on conflict (user_id, id) do update set name = excluded.name $$),
+  1, 'AC-01 A changes own plant by upsert, the way clients write over REST');
+
+select is((select server_version from public.plants), 3::bigint, 'an upsert raises server_version by one');
 
 select is(
   tests.affected($$ update public.care_events set deleted_at = '2000-01-01'
@@ -182,6 +263,8 @@ select is(
 
 -- ---------------------------------------------------------------------------------------------
 -- B on A's data: refused, and refusals do not reveal whether the row exists (AC-03 to AC-06).
+-- Over HTTP the table reads, changes and deletes below never run (see the pre-request checks
+-- above); row level security refuses them again here.
 -- ---------------------------------------------------------------------------------------------
 
 select tests.act_as('00000000-0000-4000-8000-00000000000b');
@@ -237,10 +320,32 @@ select is(
                     where name = '00000000-0000-4000-8000-00000000000a/50000000-0000-4000-8000-00000000000a.jpg' $$),
   0, 'AC-04 B cannot overwrite A''s photo object');
 
+-- Storage's single-object delete runs the delete as the caller with this operation set.
+select set_config('storage.operation', 'storage.object.delete', true);
+
+select throws_ok(
+  $$ delete from storage.objects
+      where bucket_id = 'growth-photos'
+        and name = '00000000-0000-4000-8000-00000000000a/50000000-0000-4000-8000-00000000000a.jpg' $$,
+  '42501', 'permission denied',
+  'AC-04 B''s single-object delete of A''s photo is a permission error');
+
+select throws_ok(
+  $$ delete from storage.objects
+      where bucket_id = 'growth-photos' and name = '00000000-0000-4000-8000-00000000000a/missing.jpg' $$,
+  '42501', 'permission denied',
+  'AC-04 the same error for a key that does not exist');
+
+-- The many-object delete runs the delete only for keys that exist and reports what it removed.
+select set_config('storage.operation', 'storage.object.delete_many', true);
+
 select is(
   tests.affected($$ delete from storage.objects
-                    where name = '00000000-0000-4000-8000-00000000000a/50000000-0000-4000-8000-00000000000a.jpg' $$),
-  0, 'AC-04 B cannot delete A''s photo object');
+                    where bucket_id = 'growth-photos'
+                      and name = any(array['00000000-0000-4000-8000-00000000000a/50000000-0000-4000-8000-00000000000a.jpg']) $$),
+  0, 'AC-04 B''s many-object delete removes nothing of A''s and reports an empty list, as for a missing key');
+
+select set_config('storage.operation', '', true);
 
 select throws_ok(
   $$ insert into public.plants (id, user_id, name)
@@ -266,6 +371,13 @@ select throws_ok(
      on conflict (user_id, id) do update set name = excluded.name $$,
   '42501', 'new row violates row-level security policy for table "plants"',
   'AC-05 B cannot upsert over A''s plant');
+
+select throws_ok(
+  $$ insert into public.plants (id, user_id, name)
+     values ('10000000-0000-4000-8000-0000000000ff', '00000000-0000-4000-8000-00000000000a', 'B가 덮어씀')
+     on conflict (user_id, id) do update set name = excluded.name $$,
+  '42501', 'new row violates row-level security policy for table "plants"',
+  'AC-05 the same error when the upserted id does not exist');
 
 select throws_ok(
   $$ insert into public.watering_schedules (id, user_id, plant_id, interval_days, next_due_on)
@@ -304,6 +416,15 @@ select results_eq(
   $$ values ('00000000-0000-4000-8000-00000000000b'::uuid, '스투키'::text) $$,
   'B sees only own plant');
 
+select results_eq(
+  $$ select k, (select array_agg(e->>'user_id') from jsonb_array_elements(v) e)
+       from jsonb_each(public.read_own_rows()) as kv(k, v) order by k $$,
+  $$ values ('care_events', array['00000000-0000-4000-8000-00000000000b']),
+            ('growth_photos', null), ('growth_records', null),
+            ('plants', array['00000000-0000-4000-8000-00000000000b']),
+            ('watering_schedules', null) $$,
+  'AC-03 rpc/read_own_rows gives B only B''s rows');
+
 select throws_ok(
   $$ update public.plants set user_id = '00000000-0000-4000-8000-00000000000a' $$,
   '42501', 'id and user_id cannot change',
@@ -317,6 +438,9 @@ select tests.act_as(null);
 
 select throws_ok($$ select * from public.plants $$, '42501', 'permission denied for table plants',
   'AC-07 signed-out read is refused');
+
+select throws_ok($$ select public.read_own_rows() $$, '42501', 'permission denied for function read_own_rows',
+  'AC-07 signed-out rpc/read_own_rows is refused');
 
 select throws_ok(
   $$ insert into public.plants (id, user_id, name)
@@ -338,6 +462,17 @@ select throws_ok(
      values ('growth-photos', '00000000-0000-4000-8000-00000000000a/anon.jpg') $$,
   '42501', 'new row violates row-level security policy for table "objects"',
   'AC-07 signed-out upload is refused');
+
+select set_config('storage.operation', 'storage.object.delete', true);
+
+select throws_ok(
+  $$ delete from storage.objects
+      where bucket_id = 'growth-photos'
+        and name = '00000000-0000-4000-8000-00000000000a/50000000-0000-4000-8000-00000000000a.jpg' $$,
+  '42501', 'permission denied',
+  'AC-07 signed-out single-object delete is a permission error');
+
+select set_config('storage.operation', '', true);
 
 select is(
   tests.affected($$ delete from storage.objects where bucket_id = 'growth-photos' $$),
@@ -362,16 +497,18 @@ select results_eq(
               where user_id = '00000000-0000-4000-8000-00000000000a'),
             (select metadata::text from storage.objects
               where name = '00000000-0000-4000-8000-00000000000a/50000000-0000-4000-8000-00000000000a.jpg') $$,
-  $$ values ('몬스테라 델리시오사/2/true', '7/1', 'completed/2/true', '새 잎/1', '1024/1', '{"size": 2048}') $$,
+  $$ values ('몬스테라 델리시오사/3/true', '7/1', 'completed/2/true', '새 잎/1', '1024/1', '{"size": 2048}') $$,
   'A''s rows and photo object are unchanged by B and signed-out attempts');
 
 select tests.act_as('00000000-0000-4000-8000-00000000000a');
+select set_config('storage.operation', 'storage.object.delete', true);
 
 select is(
   tests.affected($$ delete from storage.objects
                     where name = '00000000-0000-4000-8000-00000000000a/50000000-0000-4000-8000-00000000000a.jpg' $$),
-  1, 'AC-02 A deletes own photo object');
+  1, 'AC-02 A deletes own photo object with a single-object delete');
 
+select set_config('storage.operation', '', true);
 reset role;
 delete from auth.users where id = '00000000-0000-4000-8000-00000000000a';
 
