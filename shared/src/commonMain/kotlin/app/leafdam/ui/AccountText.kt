@@ -1,0 +1,55 @@
+package app.leafdam.ui
+
+import app.leafdam.auth.AuthProblem
+import app.leafdam.auth.ReauthAccount
+
+const val ERROR_EMAIL = "이메일 주소를 확인해 주세요. 예: name@example.com"
+const val ERROR_PASSWORD = "비밀번호는 6자 이상이어야 해요."
+
+/** Every failure says local records are untouched (I-5): sign-in never deletes them. */
+const val KEPT_LOCAL = "이 기기의 기록은 그대로 있어요."
+
+const val MESSAGE_SIGNED_OUT = "로그아웃했어요. $KEPT_LOCAL"
+const val MESSAGE_ACCOUNT_OFFLINE = "서버에 연결하지 못해 로그인 상태를 확인하지 못했어요. 기록은 이 기기에 계속 저장돼요."
+
+/** Matches the server minimum (supabase/config.toml `minimum_password_length`). */
+const val MIN_PASSWORD_LENGTH = 6
+
+private val EMAIL = Regex("[^@\\s]+@[^@\\s]+\\.[^@\\s]+")
+
+data class CredentialsInput(val email: String?, val emailError: String?, val passwordError: String?) {
+    val valid: Boolean get() = email != null && passwordError == null
+}
+
+/** Trims the email; the password is taken as typed. */
+fun parseCredentials(email: String, password: String): CredentialsInput {
+    val trimmed = email.trim()
+    val emailOk = EMAIL.matches(trimmed)
+    return CredentialsInput(
+        email = trimmed.takeIf { emailOk },
+        emailError = if (emailOk) null else ERROR_EMAIL,
+        passwordError = if (password.length >= MIN_PASSWORD_LENGTH) null else ERROR_PASSWORD,
+    )
+}
+
+fun confirmationSentMessage(email: String) = "확인 메일을 $email 주소로 보냈어요. 메일의 확인 링크를 누른 다음 로그인해 주세요."
+
+fun reauthMessage(account: ReauthAccount) =
+    "로그인이 만료됐어요. $KEPT_LOCAL ${account.email ?: "같은"} 계정으로 다시 로그인해 주세요."
+
+/** [action]: "로그인" or "가입". */
+fun authProblemMessage(problem: AuthProblem, action: String, expected: ReauthAccount? = null): String = when (problem) {
+    AuthProblem.WrongCredentials -> "이메일 또는 비밀번호가 맞지 않아요. $KEPT_LOCAL 다시 입력해 주세요."
+    AuthProblem.EmailNotConfirmed -> "이메일 확인이 아직 끝나지 않았어요. 받은 메일의 확인 링크를 누른 다음 다시 로그인해 주세요."
+    AuthProblem.AlreadyRegistered -> "이미 가입한 이메일이에요. 로그인해 주세요."
+    AuthProblem.WeakPassword -> "비밀번호가 너무 쉬워요. 더 길고 예측하기 어렵게 정해 주세요."
+    AuthProblem.TooManyRequests -> "요청이 너무 많아요. $KEPT_LOCAL 잠시 뒤에 다시 시도해 주세요."
+    AuthProblem.Network -> "인터넷에 연결되지 않아 ${action}하지 못했어요. $KEPT_LOCAL 연결을 확인하고 다시 시도해 주세요."
+    AuthProblem.Server -> "서버 문제로 ${action}하지 못했어요. $KEPT_LOCAL 잠시 뒤에 다시 시도해 주세요."
+    AuthProblem.OtherAccount ->
+        "다른 계정이에요. $KEPT_LOCAL ${expected?.email ?: "로그인이 만료된"} 계정으로 다시 로그인해 주세요."
+    AuthProblem.GoogleCanceled -> "Google 로그인을 취소했어요. $KEPT_LOCAL"
+    AuthProblem.GoogleNoAccount -> "이 기기에 쓸 수 있는 Google 계정이 없어요. 계정을 추가하거나 이메일로 로그인해 주세요."
+    AuthProblem.GoogleFailed -> "Google 로그인을 하지 못했어요. $KEPT_LOCAL 다시 시도해 주세요."
+    AuthProblem.Unknown -> "${action}하지 못했어요. $KEPT_LOCAL 다시 시도해 주세요."
+}

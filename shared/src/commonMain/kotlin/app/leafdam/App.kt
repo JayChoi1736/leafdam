@@ -49,9 +49,13 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.leafdam.auth.Accounts
+import app.leafdam.auth.GoogleIdTokens
 import app.leafdam.data.GrowthPhoto
 import app.leafdam.data.GrowthPhotos
 import app.leafdam.data.GrowthRecord
@@ -143,6 +147,9 @@ sealed interface Screen {
 
     /** Write a growth record of the plant, or edit its record [recordId]. */
     data class EditGrowth(val plantId: Long, val recordId: String?) : Screen
+
+    /** Sign in, sign up, sign out or sign in again after the session ended. */
+    data object Account : Screen
 }
 
 /** Back stack of screens. Survives configuration changes (font scale, rotation) through [Saver]. */
@@ -176,6 +183,7 @@ class Navigator(initial: List<Screen> = listOf(Screen.Home)) {
             is Screen.EditSchedule -> "schedule:${screen.plantId}"
             is Screen.EditEvent -> "event:${screen.plantId}"
             is Screen.EditGrowth -> "growth:${screen.plantId}" + (screen.recordId?.let { ":$it" } ?: "")
+            Screen.Account -> "account"
         }
 
         private fun decode(value: String): Screen {
@@ -187,6 +195,7 @@ class Navigator(initial: List<Screen> = listOf(Screen.Home)) {
             val id = value.substringAfter(':', "").toLongOrNull()
             return when {
                 value == "add" -> Screen.AddPlant
+                value == "account" -> Screen.Account
                 value.startsWith("detail:") && id != null -> Screen.PlantDetail(id)
                 value.startsWith("edit:") && id != null -> Screen.EditPlant(id)
                 value.startsWith("schedule:") && id != null -> Screen.EditSchedule(id)
@@ -206,9 +215,9 @@ private val Shape = RoundedCornerShape(8.dp)
 
 private val TitleStyle = TextStyle(fontSize = 26.sp, fontWeight = FontWeight.Bold, color = TextColor)
 private val SectionStyle = TextStyle(fontSize = 20.sp, fontWeight = FontWeight.Bold, color = TextColor)
-private val BodyStyle = TextStyle(fontSize = 16.sp, color = TextColor)
-private val SecondaryStyle = TextStyle(fontSize = 15.sp, color = SecondaryText)
-private val ErrorStyle = TextStyle(fontSize = 15.sp, color = ErrorColor)
+internal val BodyStyle = TextStyle(fontSize = 16.sp, color = TextColor)
+internal val SecondaryStyle = TextStyle(fontSize = 15.sp, color = SecondaryText)
+internal val ErrorStyle = TextStyle(fontSize = 15.sp, color = ErrorColor)
 
 /**
  * The local plant screens: today's list with complete/snooze/skip, plants, plant add/edit, plant
@@ -218,6 +227,10 @@ private val ErrorStyle = TextStyle(fontSize = 15.sp, color = ErrorColor)
  * activity bumps it on each resume). Today's list, overdue marks and relative due dates follow
  * [today], which the activity keeps current from [todayUpdates], so they change at once when
  * midnight passes or the zone changes while a screen stays open (WD-7).
+ *
+ * [accounts] is null when no server is configured; the account entry is then hidden and the app
+ * works with local records only. [google] is null when no Google web client ID is configured, which
+ * hides the Google button (docs/auth-client.md).
  */
 @Composable
 fun App(
@@ -228,6 +241,8 @@ fun App(
     refreshKey: Int,
     today: Today,
     notifications: NotificationUi = NotificationUi.None,
+    accounts: Accounts? = null,
+    google: GoogleIdTokens? = null,
 ) {
     val plants = remember(database) { PlantRepository(database) }
     val schedules = remember(database) { WateringScheduleRepository(database) }
@@ -238,7 +253,7 @@ fun App(
             .testTag(APP_ROOT_TAG),
     ) {
         when (val screen = navigator.current) {
-            Screen.Home -> HomeScreen(plants, schedules, watering, clock, refreshKey, today, navigator, notifications)
+            Screen.Home -> HomeScreen(plants, schedules, watering, clock, refreshKey, today, navigator, notifications, accounts)
             Screen.AddPlant -> PlantForm(
                 title = "식물 추가",
                 initial = null,
@@ -262,6 +277,7 @@ fun App(
                 ScheduleForm(screen.plantId, plants, schedules, clock, today, navigator, notifications.onScheduleSaved)
             is Screen.EditEvent -> EditEventScreen(screen.plantId, plants, schedules, watering, clock, today, navigator)
             is Screen.EditGrowth -> GrowthForm(screen.plantId, screen.recordId, plants, growth, photos, clock, navigator)
+            Screen.Account -> AccountScreen(accounts, google, navigator)
         }
     }
 }
@@ -278,6 +294,7 @@ private fun HomeScreen(
     today: Today,
     navigator: Navigator,
     notifications: NotificationUi,
+    accounts: Accounts?,
 ) {
     var reload by remember { mutableIntStateOf(0) }
     var message by rememberSaveable { mutableStateOf<String?>(null) }
@@ -310,6 +327,7 @@ private fun HomeScreen(
 
     ScreenColumn {
         Title(APP_NAME)
+        accounts?.let { AccountSummary(it, navigator) }
         if (data == null) return@ScreenColumn
         // WD-7: recomputed from the loaded rows as soon as today changes, with no reload.
         val tasks = todayTasks(data.plants, data.schedules, today.epochDay)
@@ -835,7 +853,7 @@ private fun EventEdit.key(): String = when (this) {
 }
 
 @Composable
-private fun ScreenColumn(content: @Composable ColumnScope.() -> Unit) {
+internal fun ScreenColumn(content: @Composable ColumnScope.() -> Unit) {
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -844,7 +862,7 @@ private fun ScreenColumn(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-private fun Title(text: String, modifier: Modifier = Modifier) {
+internal fun Title(text: String, modifier: Modifier = Modifier) {
     BasicText(text, modifier.semantics { heading() }, style = TitleStyle)
 }
 
@@ -870,7 +888,7 @@ private fun Card(
 }
 
 @Composable
-private fun ActionButton(
+internal fun ActionButton(
     text: String,
     tag: String,
     enabled: Boolean = true,
@@ -900,13 +918,14 @@ private fun ActionButton(
 }
 
 @Composable
-private fun LabeledField(
+internal fun LabeledField(
     label: String,
     value: String,
     tag: String,
     error: String?,
     keyboardType: KeyboardType = KeyboardType.Text,
     singleLine: Boolean = true,
+    password: Boolean = false,
     onValueChange: (String) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -924,7 +943,9 @@ private fun LabeledField(
                 .testTag(tag),
             textStyle = BodyStyle,
             singleLine = singleLine,
-            keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+            keyboardOptions = KeyboardOptions(keyboardType = if (password) KeyboardType.Password else keyboardType),
+            // Masked on screen and marked as a password for accessibility services.
+            visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
         )
         error?.let { BasicText(it, Modifier.testTag("$tag-error"), style = ErrorStyle) }
     }

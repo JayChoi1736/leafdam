@@ -5,6 +5,8 @@
     <!-- Watering reminders (docs/notifications.md). No exact-alarm permission: reminders use inexact alarms (NP-5). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Account server (docs/auth-client.md). -->
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <!-- No app data goes to OS backup or device transfer; a new device restores from the server (AB-11). -->
     <application

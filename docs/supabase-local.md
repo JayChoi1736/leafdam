@@ -34,6 +34,7 @@ supabase stop       # 컨테이너를 내린다
 - **이메일:** 가입하면 확인 메일을 눌러야 로그인된다(`enable_confirmations = true`). 메일은 밖으로 나가지 않고 Mailpit 수신함에만 쌓인다. 외부 SMTP(`[auth.email.smtp]`)는 설정하지 않는다.
 - **Google:** `[auth.external.google]`은 자리만 있고 꺼져 있다. 시험하려면 `supabase/.env`(git이 무시한다)에 `SUPABASE_AUTH_EXTERNAL_GOOGLE_CLIENT_ID`, `SUPABASE_AUTH_EXTERNAL_GOOGLE_SECRET`을 넣고 `enabled = true`로 바꾼다. 값은 커밋하지 않는다.
 - 익명 로그인과 실시간 반영(realtime)은 끈다.
+- 앱이 이 서버에 붙는 방법(설정 주입, 세션 저장, 에뮬레이터 주소 `10.0.2.2`)은 [auth-client.md](auth-client.md)에 있다.
 
 ## 테이블
 

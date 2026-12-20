@@ -1,0 +1,84 @@
+# 앱 로그인과 세션
+
+앱이 로컬 Supabase([supabase-local.md](supabase-local.md))에 이메일로 가입·로그인·로그아웃하고, 세션을 기기 보안 저장소에 두었다가 다시 켤 때 복원한다. Google 로그인은 Credential Manager 경로와 버튼 자리만 있다. 실제 Google OAuth 클라이언트, 메일 발송(SMTP), 공급자 계정은 만들지 않았다. 계정별 로컬 구획(CF-5), 서버 동기화, 탈퇴는 이 문서 범위 밖이다.
+
+## 설정
+
+서버 주소와 공개 anon 키는 로컬 값으로만 넣는다. 저장소에는 아무 값도 없다.
+
+| 값 | Gradle 속성 | 환경 변수 | `local.properties` |
+| --- | --- | --- | --- |
+| 서버 주소 | `-Pleafdam.supabase.url=` | `LEAFDAM_SUPABASE_URL` | `leafdam.supabase.url=` |
+| anon 키 | `-Pleafdam.supabase.anonKey=` | `LEAFDAM_SUPABASE_ANON_KEY` | `leafdam.supabase.anonKey=` |
+| Google 웹 클라이언트 ID | `-Pleafdam.google.webClientId=` | `LEAFDAM_GOOGLE_WEB_CLIENT_ID` | `leafdam.google.webClientId=` |
+
+- 왼쪽부터 먼저 찾는다. 빌드가 `BuildConfig`에 넣는다(`androidApp/build.gradle.kts`).
+- 주소나 키가 비어 있으면 계정 기능이 꺼진다. 홈 화면에 로그인 입구가 없고 기록은 이 기기에서만 쓴다. CI 빌드가 이 상태다.
+- Google 클라이언트 ID가 비어 있으면 Google 버튼을 숨긴다.
+- 에뮬레이터는 호스트의 `127.0.0.1`을 `10.0.2.2`로 부른다. 로컬 서버는 `http://10.0.2.2:54321`이다. debug 빌드만 이 주소들(`10.0.2.2`, `127.0.0.1`, `localhost`)에 평문 HTTP를 허용한다(`androidApp/src/debug/res/xml/network_security_config.xml`). release 빌드는 HTTPS만 쓴다.
+
+## 화면
+
+| 상태 | 홈 화면 | 계정 화면 |
+| --- | --- | --- |
+| 로그아웃 | "로그인 · 가입" 버튼 | 이메일·비밀번호, 로그인, 이메일로 가입, (설정 시) Google로 로그인 |
+| 로그인 | "로그인: 주소", "계정" 버튼 | 로그인한 주소, 로그아웃 |
+| 로그인, 서버 연결 안 됨 | 위와 같고 "서버에 연결하지 못해…" 안내 | 같음 |
+| 재인증 필요 | 만료 안내(빨간 글씨)와 "다시 로그인" | 같은 주소가 채워진 로그인, "로그인하지 않고 계속 쓰기" |
+
+- 가입하면 확인 메일을 보냈다고 알린다. 로컬에서는 메일이 Mailpit(`http://127.0.0.1:54324`)에만 쌓인다. 메일의 링크를 연 뒤 로그인한다. 확인 전에 로그인하면 "이메일 확인이 아직 끝나지 않았어요"가 나온다.
+- 입력 검사: 이메일 형식, 비밀번호 6자 이상(서버 `minimum_password_length`와 같다). 통과해야 요청을 보낸다.
+- 로그인·가입·Google 로그인이 실패해도 입력한 이메일과 비밀번호는 그대로 있고, 로컬 기록·사진은 건드리지 않는다(I-5). 데이터가 걱정될 만한 실패(틀린 비밀번호, 네트워크, 서버, 요청 과다, 취소)는 "이 기기의 기록은 그대로 있어요"를 함께 보여 준다. 문구는 `shared/.../ui/AccountText.kt`에 있다.
+- 비밀번호 칸은 가려지고 화면 상태 저장(회전·프로세스 종료 복원)에 넣지 않는다.
+- 로컬 기록은 로그인 여부와 상관없이 지금처럼 보이고 쓸 수 있다. 계정별로 나누는 일은 후속 카드(CF-5)가 한다. 그래서 이 문서는 AB-1(로그인 전 기록), AB-2(재인증 중 표시)를 새로 정하지 않는다.
+
+## 세션
+
+`shared/.../auth/Accounts.kt`가 supabase-kt(Auth·PostgREST·Storage)를 감싼다. 화면은 `AccountState`(읽는 중, 로그아웃, 로그인, 재인증 필요)만 본다.
+
+- **저장:** supabase-kt의 세션 저장소를 `StoredSessions`로 바꿨다. 값은 `KeystoreSecretStore`가 Android Keystore 안의 AES-256-GCM 키로 암호화해 `files/auth/session.bin`에 둔다. 키는 Keystore 밖으로 나오지 않는다. 값 이름을 연관 데이터로 묶어 파일을 바꿔 끼우면 풀리지 않는다. 풀리지 않는 파일(키 분실, 손상)은 지우고 로그아웃 상태로 시작한다. supabase-kt 기본 저장소(SharedPreferences)는 쓰지 않는다.
+- **백업:** `files/` 전체가 OS 백업·기기 간 이전에서 빠진다(AB-11). `BackupRulesTest`가 이 두 파일 경로를 확인한다.
+- **로그:** supabase-kt 로그를 끈다(`LogLevel.NONE`). 디버그 로그는 세션을 출력하기 때문이다(I-4). 예외 메시지는 화면에 보여 주지 않는다.
+- **복원:** 앱을 켜면 저장된 세션을 읽는다. 액세스 토큰이 아직 유효하면 요청 없이 로그인 상태다. 만료됐으면 갱신한다.
+- **네트워크 오류:** 갱신이 네트워크 때문에 실패하면 세션을 지우지 않고 "로그인, 서버 연결 안 됨"으로 보여 주며 supabase-kt가 10초마다 다시 시도한다.
+- **만료·폐기:** 서버가 갱신을 거부하면(다른 기기에서 전체 로그아웃, 갱신 토큰 폐기) supabase-kt가 세션을 지운다. supabase-kt는 이것과 사용자가 고른 로그아웃을 구별하지 않는다. 그래서 사용자 로그아웃이 아닌데 세션이 지워지면 `StoredSessions`가 그 계정(id, 주소)을 재인증 표식으로 남기고, 앱은 그 계정에 다시 로그인하라고 안내한다. 표식은 재시작 뒤에도 남는다. 같은 계정으로 로그인하거나 "로그인하지 않고 계속 쓰기"를 누르면 지운다.
+- **재인증 중 다른 계정:** 서버가 준 새 세션을 앱이 먼저 받아 계정을 확인한다. 재인증을 기다리는 계정과 다르면 그 세션을 저장하지도, 클라이언트 세션으로 쓰지도, 화면에 로그인 상태로 보이지도 않고 서버에서 바로 끝낸 뒤 "다른 계정이에요"라고 알린다(ACC-02). 서버 종료 요청은 앱 범위에서 돌아서 사용자가 화면을 떠나 로그인 요청이 취소돼도 끝까지 보낸다. 그동안과 그 뒤에도 상태는 재인증 대기다. 계정 전환은 후속 카드에서 로그아웃 → 로그인 순서로 만든다.
+- **로그아웃:** 서버에 이 기기 세션만 끝내라고 요청한다(`scope=local`). 네트워크가 없어도 기기의 토큰은 지운다. 그때 서버 쪽 갱신 토큰은 사용되지 않은 채 만료를 기다린다. Google 계정 선택 상태도 지운다(`clearCredentialState`).
+- **알려진 한계:** 로그아웃·폐기 뒤에도 이미 발급된 액세스 토큰은 `exp`(1시간)까지 서버가 받는다(Supabase 기본 동작). 이 기기는 그 토큰을 지웠다. 즉시 거부는 탈퇴 카드(TW-1)에서 다룬다.
+
+## Google 로그인
+
+`androidApp/.../GoogleCredentials.kt`가 Credential Manager로 Google ID 토큰을 받는다.
+
+1. 요청마다 32바이트 난수 nonce를 만들고, 그 SHA-256(hex)을 `GetGoogleIdOption`에 넣는다. 대상(audience)은 설정한 웹 클라이언트 ID다.
+2. 받은 ID 토큰과 원래 nonce를 Supabase `token?grant_type=id_token`(provider `google`)으로 보낸다. 서버가 토큰의 `nonce`와 해시를 맞춰 본다.
+3. 취소, 기기에 계정 없음, 그 밖의 실패를 구별해 안내한다. 어느 경우도 요청을 보내지 않는다.
+
+실제 클라이언트 ID가 없으므로 모의 테스트로만 확인한다. 실제로 쓰려면 Google Cloud에서 웹 클라이언트를 만들고, 그 ID를 위 설정과 `supabase/.env`(`[auth.external.google]`)에 넣고, Android 클라이언트(패키지 이름, 서명 SHA-1)도 등록해야 한다. 이 작업은 하지 않았다.
+
+## 테스트
+
+| 테스트 | 실행 | 확인하는 것 |
+| --- | --- | --- |
+| `AccountsTest` (shared, 16개) | `./gradlew :shared:testAndroidHostTest` (CI 포함) | Ktor 모의 서버로: 로그인 후 저장과 재시작 복원(요청 없음), 틀린 비밀번호·미확인 메일·네트워크·서버·요청 과다 오류, 가입 확인 메일, 갱신 거부 → 재인증과 재시작 뒤 유지, 같은 계정 재로그인, 다른 계정 거부(이메일·Google·세션 있는 가입 모두, 그 세션은 한 번도 저장·활성·표시되지 않음), 다른 계정 거부가 늦거나 취소돼도 재인증 대기 유지와 서버 종료, 오프라인 시작, 로그아웃(온라인·오프라인), Google 토큰·nonce 전달, 취소 시 요청 없음 |
+| `AccountTextTest` (shared) | 같음 | 입력 검사, 실패 문구의 "기록은 그대로" 안내, 설정이 비면 기능·Google 버튼 꺼짐, 키를 출력하지 않음 |
+| `KeystoreSecretStoreTest` (shared, 기기) | `./gradlew :shared:api34AndroidDeviceTest` | 새 인스턴스에서 읽힘, 파일에 평문 없음, 삭제, 파일 바꿔 끼우기·손상·키 분실 → 없음 |
+| `GoogleCredentialsTest` (app, 기기) | `./gradlew :androidApp:api34DebugAndroidTest` | 가짜 Credential Manager로: 웹 클라이언트 ID와 해시 nonce 요청, 토큰 추출, 취소·계정 없음·기타 실패 구별, 상태 지우기 |
+| `AccountScreenTest` (app, 기기) | 같음 | 설정 없으면 입구 없음, 연결 안 되는 서버에서 로그인·가입 실패 후 식물·입력 유지와 재시작 뒤 로그아웃 상태, Google 버튼은 클라이언트 ID가 있을 때만, 취소 안내 |
+| `AuthLocalSupabaseTest` (app, 기기) | `scripts/auth_e2e_local.sh` | 아래 |
+
+`AuthLocalSupabaseTest`는 실제 앱 화면으로 로컬 Supabase에 붙는다. 서버 설정 없이 빌드하면 건너뛴다(위 Gradle 명령에서는 건너뜀으로 보고된다).
+
+1. 식물 하나를 기록하고 가입한다. 확인 전 로그인은 거부된다.
+2. Mailpit에서 확인 메일의 링크를 연다.
+3. 로그인한다. 세션 파일에 갱신 토큰 평문이 없고, 서버가 그 세션으로 `read_own_rows`를 받는다.
+4. 액티비티·DB·계정 클라이언트를 닫고 다시 연다. 같은 계정으로 복원되고 서버가 세션을 받는다.
+5. 로그아웃한다. 저장소가 비고, 서버가 옛 갱신 토큰을 거부한다(400). 다시 열어도 로그아웃 상태이고 식물은 남는다.
+6. 다른 테스트: 다른 기기에서 전체 로그아웃(`scope=global`)한 뒤 액세스 토큰 만료를 흉내 내고 다시 연다. 재인증 안내가 나오고 식물이 남는다. 같은 비밀번호로 다시 로그인하면 안내가 사라진다.
+
+```sh
+supabase start
+scripts/auth_e2e_local.sh   # 마지막 줄 ALL PASS. 건너뛰거나 실패하면 exit 1
+```
+
+스크립트는 `supabase status`에서 주소·anon 키·Mailpit 주소를 읽어 환경 변수로만 빌드에 넘기고, 에뮬레이터용으로 `127.0.0.1`을 `10.0.2.2`로 바꾼다. 다른 디렉터리에서 띄운 스택은 `SUPABASE_WORKDIR`로 가리킨다. 시험 계정은 남으므로 `supabase db reset`으로 지운다.
