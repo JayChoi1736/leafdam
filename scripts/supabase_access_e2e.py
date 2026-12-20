@@ -10,10 +10,13 @@ refusal is compared with the refusal for a target that does not exist: status an
 identical, so a refusal never tells whether the target exists (docs/account-data-boundary.md
 section 5). The two limited exceptions, Storage many-object delete and folder list, must answer
 exactly `200 []` for both targets (docs/supabase-local.md). A's rows and photo bytes are read
-back unchanged. Last, two devices of A run the version checks of rpc/sync_write over HTTP:
-resends, stale edits and deletes, and parallel requests (docs/sync-acceptance-scenarios.md).
+back unchanged. Then the photo storage rules (docs/photo-storage.md): one object per photo id,
+metadata only after the object, bucket limits, and 5-minute signed URLs that B cannot redirect.
+Last, two devices of A run the version checks of rpc/sync_write over HTTP: resends, stale edits
+and deletes, and parallel requests (docs/sync-acceptance-scenarios.md).
 Prints one line per check and exits 1 if any check failed.
 
+SUPABASE_WORKDIR points at a stack started from another directory (`supabase start --workdir`).
 The stack keeps the two test accounts and their rows; `supabase db reset` clears them.
 """
 import base64
@@ -36,10 +39,12 @@ import urllib.request
 import uuid
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+WORKDIR = pathlib.Path(os.environ.get("SUPABASE_WORKDIR") or ROOT)
 SUPABASE = os.environ.get("SUPABASE_BIN") or shutil.which("supabase") or os.path.expanduser("~/.local/bin/supabase")
 PASSWORD = "local-only-pw-123"
 
-status_env = subprocess.run([SUPABASE, "status", "-o", "env"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+status_env = subprocess.run([SUPABASE, "status", "-o", "env", "--workdir", str(WORKDIR)], cwd=ROOT,
+                            capture_output=True, text=True, check=True).stdout
 env = {k: v.strip().strip('"') for k, v in (line.split("=", 1) for line in status_env.splitlines() if "=" in line)}
 API, ANON_KEY, MAILPIT = env["API_URL"], env["ANON_KEY"], env["MAILPIT_URL"]
 REST, STORAGE = f"{API}/rest/v1", f"{API}/storage/v1"
@@ -113,8 +118,11 @@ a_id, a = sign_up("a")
 b_id, b = sign_up("b")
 stamp = "2026-12-20T09:00:00+09:00"
 ids = {table: new_id() for table in ("plants", "watering_schedules", "care_events", "growth_records", "growth_photos")}
-photo_path = f"{a_id}/{ids['growth_photos']}.jpg"
+# A photo's object is <user_id>/<photo id>, the same key on every try (docs/photo-storage.md).
+photo_path = f"{a_id}/{ids['growth_photos']}"
 photo_bytes = b"\xff\xd8leafdam-test-photo"
+# Headers the app uploads with: never overwrite, a short cache lifetime.
+upload_headers = {"Content-Type": "image/jpeg", "x-upsert": "false", "cache-control": "max-age=60"}
 
 
 def row(table, row_id, owner):
@@ -186,14 +194,14 @@ def s3(method, path, session_token, query="", body=b""):
         return error.code, error.read()
 
 
-# A creates one row in every table, one photo, and changes its own rows the supported way.
+# A uploads one photo, creates one row in every table (the photo's metadata once its object is up),
+# and changes its own rows the supported way.
+status, text = call("POST", f"{STORAGE}/object/growth-photos/{photo_path}", a, raw=photo_bytes, headers=upload_headers)
+check("AC-02 A uploads a photo into own folder", status == 200, f"HTTP {status} {text[:200]!r}", fatal=True)
 for table in ids:
     got = answer(sync(a, table, row(table, ids[table], a_id)))
     check(f"AC-01 A creates a {table} row through rpc/sync_write",
           got.get("status") == "applied" and got.get("server_version") == 1, str(got)[:200], fatal=True)
-status, text = call("POST", f"{STORAGE}/object/growth-photos/{photo_path}", a, raw=photo_bytes,
-                    headers={"Content-Type": "image/jpeg"})
-check("AC-02 A uploads a photo into own folder", status == 200, f"HTTP {status} {text[:200]!r}", fatal=True)
 
 got = answer(sync(a, "plants", row("plants", ids["plants"], a_id) | {"name": "몬스테라 델리시오사"}, base=1))
 check("AC-01 A changes own plant on version 1, server_version 1 -> 2",
@@ -344,14 +352,115 @@ status, _ = call("GET", obj(photo_path, "authenticated/"), a)
 check("A's deleted photo is gone", status == 400)
 
 
-# Version checks over HTTP (docs/sync-acceptance-scenarios.md). "Device A" and "device B" are two
-# devices of account A; each sends the server_version it last saw as base_version.
+# Photo storage (docs/photo-storage.md). The app uploads a photo once to <user_id>/<photo id>,
+# records its metadata as uploaded only after that, and other devices download it through a
+# signed URL that lasts 5 minutes. Storage answers refusals with HTTP 400 and puts the real status
+# in the body's statusCode.
+def storage_code(response):
+    try:
+        return json.loads(response[1]).get("statusCode")
+    except ValueError:
+        return None
+
+
+def fetch(url):
+    """A plain GET with no apikey and no session, as anyone holding the URL would send it."""
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url)) as response:
+            return response.status, dict(response.headers), response.read()
+    except urllib.error.HTTPError as error:
+        return error.code, dict(error.headers), error.read()
+
+
+def signed_url(token, path, seconds):
+    status, text = call("POST", obj(path, "sign/"), token, {"expiresIn": seconds})
+    return f"{STORAGE}{json.loads(text)['signedURL']}" if status == 200 else None
+
+
 def version_of(table, row_id):
+    """(rows with this id, their server_version, the row) as A reads them."""
     status, rows = read_own(a)
     found = [r for r in rows[table] if r["id"] == row_id] if status == 200 else []
     return (len(found), found[0]["server_version"] if found else None, found[0] if found else None)
 
 
+photo_record, photo_id = new_id(), new_id()
+own = f"{a_id}/{photo_id}"
+sync(a, "growth_records", row("growth_records", photo_record, a_id))
+meta = row("growth_photos", photo_id, a_id) | {"record_id": photo_record, "object_path": own}
+early = sync(a, "growth_photos", meta)
+check("PH-02 metadata cannot say uploaded before the object is up: 400 (23514), nothing written",
+      early[0] == 400 and json.loads(early[1]).get("code") == "23514" and version_of("growth_photos", photo_id)[0] == 0,
+      f"{early}"[:300])
+status, text = call("POST", obj(own), a, raw=photo_bytes, headers=upload_headers)
+check("PH-02 A uploads the photo to <user_id>/<photo id>", status == 200, f"HTTP {status} {text[:200]!r}", fatal=True)
+again = call("POST", obj(own), a, raw=b"\xff\xd8second-try", headers=upload_headers)
+status, got = call("GET", obj(own, "authenticated/"), a)
+check("P-2 a second upload of the same photo id is refused as a duplicate (statusCode 409); the first bytes stay",
+      again[0] == 400 and storage_code(again) == "409" and status == 200 and got == photo_bytes, f"{again} HTTP {status}")
+recorded = answer(sync(a, "growth_photos", meta))
+check("the metadata is recorded as uploaded once the object exists",
+      (recorded.get("status"), (recorded.get("row") or {}).get("upload_state")) == ("applied", "uploaded"), str(recorded)[:200])
+rival_id = new_id()
+rival = f"{a_id}/{rival_id}"
+call("POST", obj(rival), a, raw=photo_bytes, headers=upload_headers)
+second = sync(a, "growth_photos", meta | {"id": rival_id, "object_path": rival})
+check("a record keeps one live photo: another device's second photo is refused with 409 (23505)",
+      second[0] == 409 and json.loads(second[1]).get("code") == "23505", f"{second}"[:300])
+call("DELETE", obj(rival), a)
+
+limit = 20 * 1024 * 1024
+too_big = call("POST", obj(f"{a_id}/{new_id()}"), a, raw=b"\xff" * (limit + 1), headers=upload_headers)
+check("PH-05a an object over 20 MiB is refused for good (statusCode 413)",
+      too_big[0] == 400 and storage_code(too_big) == "413", f"{too_big}"[:200])
+at_limit_path = f"{a_id}/{new_id()}"
+at_limit = call("POST", obj(at_limit_path), a, raw=b"\xff" * limit, headers=upload_headers)
+check("an object of exactly 20 MiB is accepted", at_limit[0] == 200, f"{at_limit}"[:200])
+call("DELETE", obj(at_limit_path), a)
+not_image = call("POST", obj(f"{a_id}/{new_id()}"), a, raw=b"text", headers=upload_headers | {"Content-Type": "text/plain"})
+check("PH-05a a type that is not an image is refused for good (statusCode 415)",
+      not_image[0] == 400 and storage_code(not_image) == "415", f"{not_image}"[:200])
+
+url = signed_url(a, own, 300)
+url_token = urllib.parse.parse_qs(urllib.parse.urlparse(url or "").query).get("token", ["."])[0]
+payload = json.loads(base64.urlsafe_b64decode(url_token.split(".")[1] + "==")) if url_token.count(".") == 2 else {}
+check("A's signed URL lasts 5 minutes (exp - iat = 300 s)", payload.get("exp", 0) - payload.get("iat", 0) == 300,
+      str(sorted(payload)))
+status, _, got = fetch(url)
+check("the signed URL serves the photo to anyone holding it, without a session", status == 200 and got == photo_bytes,
+      f"HTTP {status}")
+with urllib.request.urlopen(urllib.request.Request(obj(own, "authenticated/"),
+                                                   headers={"apikey": ANON_KEY, "Authorization": f"Bearer {a}"})) as r:
+    cache = r.headers.get("cache-control")
+check("the object keeps the short cache lifetime the app sets (cache-control max-age=60)", cache == "max-age=60", str(cache))
+for who, token in (("AC-04 B", b), ("AC-07 signed-out", None)):
+    same_refusal(f"{who} asks for a signed URL of A's uploaded photo",
+                 call("POST", obj(own, "sign/"), token, {"expiresIn": 300}),
+                 call("POST", obj(f"{a_id}/{new_id()}", "sign/"), token, {"expiresIn": 300}), 400)
+b_path = f"{b_id}/{new_id()}"
+call("POST", obj(b_path), b, raw=photo_bytes, headers=upload_headers)
+b_url = signed_url(b, b_path, 300)
+status, _, _ = fetch(b_url)
+forged = fetch(b_url.replace(b_path, own)) if b_url else (None, None, b"")
+check("AC-04 B's own signed URL cannot be pointed at A's photo",
+      status == 200 and forged[0] == 400 and forged[2] != photo_bytes, f"own HTTP {status}, forged {forged[0]} {forged[2][:120]!r}")
+short = signed_url(a, own, 1)
+time.sleep(2.5)
+expired = fetch(short)
+check("the server refuses a signed URL once it expired (InvalidJWT)",
+      expired[0] == 400 and json.loads(expired[2]).get("error") == "InvalidJWT", f"{expired[0]} {expired[2][:160]!r}")
+status, text = call("DELETE", obj(own), a)
+gone = fetch(url)
+check("I-6 once the object is deleted, a signed URL issued before and not yet expired no longer serves it "
+      "(local stack, no CDN)", status == 200 and gone[0] == 400 and storage_code((gone[0], gone[2])) == "404",
+      f"delete HTTP {status}, then {gone[0]} {gone[2][:160]!r}")
+tomb = answer(sync(a, "growth_photos", {"id": photo_id, "user_id": a_id}, base=1, op="delete"))
+check("the metadata is tombstoned after its object is gone",
+      tomb.get("status") == "applied" and tomb["row"]["deleted_at"] is not None, str(tomb)[:200])
+
+
+# Version checks over HTTP (docs/sync-acceptance-scenarios.md). "Device A" and "device B" are two
+# devices of account A; each sends the server_version it last saw as base_version.
 plant, record, event = new_id(), new_id(), new_id()
 r_create = new_id()
 first = sync(a, "plants", row("plants", plant, a_id), request_id=r_create)
@@ -468,7 +577,7 @@ check("a malformed write is 400 (22023) and a constraint violation 409 (23503); 
 # second sends the same request meanwhile. It must wait and get the first answer; judged on its
 # own after the first commits it would be a conflict. Uses `docker`, which `supabase start` needs.
 def psql_session(script):
-    project = re.search(r'^project_id\s*=\s*"([^"]+)"', (ROOT / "supabase/config.toml").read_text(), re.M).group(1)
+    project = re.search(r'^project_id\s*=\s*"([^"]+)"', (WORKDIR / "supabase/config.toml").read_text(), re.M).group(1)
     stdin = tempfile.TemporaryFile("w+")
     stdin.write(script)
     stdin.seek(0)
