@@ -1,10 +1,11 @@
 -- Owner-only access to the Leafdam tables and the growth-photos bucket.
 -- AC-nn are the access cases of docs/account-data-boundary.md (section 5).
 -- A and B are two signed-in accounts; "signed out" is a request without a session (anon).
+-- Clients write only through rpc/sync_write (version checks in sync_write.test.sql).
 -- Everything runs in one transaction and is rolled back.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(71);
+select plan(73);
 
 -- Helpers, rolled back with the rest. act_as(uid) makes the following statements run like a
 -- request carrying uid's access token; act_as(null) like a request without one.
@@ -55,6 +56,13 @@ create function tests.table_requests(methods text[], refused boolean) returns te
    where t.schemaname = 'public' and tests.refused(m, '/' || t.tablename) = refused;
 $$;
 
+-- One client write through rpc/sync_write with request id bbbbbbbb-...-<n>; returns the status.
+create function tests.write(request int, table_name text, op text, base_version bigint, row_data jsonb)
+returns text language sql as $$
+  select public.sync_write(('bbbbbbbb-0000-4000-8000-' || lpad(request::text, 12, '0'))::uuid,
+                           table_name, op, base_version, row_data) ->> 'status'
+$$;
+
 grant execute on all functions in schema tests to anon, authenticated, service_role;
 
 insert into auth.users (id, email, aud, role) values
@@ -100,8 +108,8 @@ select is(
   (select array_agg(c.relname::text order by c.relname) from pg_class c
      join pg_namespace n on n.oid = c.relnamespace
     where n.nspname = 'public' and c.relkind = 'r'
-      and has_table_privilege('authenticated', c.oid, 'delete, truncate')),
-  null, 'signed-in users cannot physically delete from any public table');
+      and has_table_privilege('authenticated', c.oid, 'insert, update, delete, truncate')),
+  null, 'signed-in users cannot insert, update or delete any public table directly; they write through rpc/sync_write');
 
 select is(
   (select array_agg(p.oid::regprocedure::text order by p.oid::regprocedure::text) from pg_proc p
@@ -117,29 +125,30 @@ select is(
 select is((select public from storage.buckets where id = 'growth-photos'), false, 'growth-photos bucket is private');
 
 -- ---------------------------------------------------------------------------------------------
--- Requests refused before they run. Only POST reaches a table; reads go through
--- rpc/read_own_rows. The answer depends on method and path only, never on the target.
+-- Requests refused before they run. No table path is open to clients; they write through
+-- rpc/sync_write and read through rpc/read_own_rows. The answer depends on method and path only,
+-- never on the target.
 -- ---------------------------------------------------------------------------------------------
 
 select tests.act_as('00000000-0000-4000-8000-00000000000b');
 
-select is(tests.table_requests(array['GET', 'HEAD', 'PATCH', 'PUT', 'DELETE'], false), null,
-  'AC-03 signed-in clients cannot read, change or delete through any table path, whatever the id');
+select is(tests.table_requests(array['GET', 'HEAD', 'POST', 'PATCH', 'PUT', 'DELETE'], false), null,
+  'AC-03 signed-in clients cannot read, create, change or delete through any table path, whatever the id');
 
-select is(tests.table_requests(array['POST', 'OPTIONS'], true), null,
-  'signed-in clients may POST (create or upsert) to every table');
+select is(tests.refused('POST', '/rpc/sync_write'), false, 'signed-in clients may call rpc/sync_write');
 
 select is(tests.refused('POST', '/rpc/read_own_rows') or tests.refused('GET', '/rpc/read_own_rows'), false,
   'signed-in clients may call rpc/read_own_rows');
 
 select tests.act_as('00000000-0000-4000-8000-00000000000a');
 
-select is(tests.refused('GET', '/plants'), true, 'the owner''s direct table read is refused too');
+select is(tests.refused('GET', '/plants') and tests.refused('POST', '/plants'), true,
+  'the owner''s direct table read and write are refused too');
 
 select tests.act_as(null);
 
-select is(tests.table_requests(array['GET', 'HEAD', 'PATCH', 'PUT', 'DELETE'], false), null,
-  'AC-07 signed-out requests cannot read, change or delete through any table path');
+select is(tests.table_requests(array['GET', 'HEAD', 'POST', 'PATCH', 'PUT', 'DELETE'], false), null,
+  'AC-07 signed-out requests cannot read or write through any table path');
 
 select set_config('role', 'service_role', true);
 
@@ -154,35 +163,39 @@ reset role;
 
 select tests.act_as('00000000-0000-4000-8000-00000000000a');
 
-select lives_ok(
-  $$ insert into public.plants (id, user_id, name, server_version, created_at, deleted_at)
-     values ('10000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000a', '몬스테라', 99, '2000-01-01', null) $$,
-  'AC-01 A creates a plant');
+select is(
+  tests.write(1, 'plants', 'upsert', null,
+              '{"id": "10000000-0000-4000-8000-00000000000a", "user_id": "00000000-0000-4000-8000-00000000000a",
+                "name": "몬스테라", "server_version": 99, "created_at": "2000-01-01", "deleted_at": null}'),
+  'applied', 'AC-01 A creates a plant');
 
-select lives_ok(
-  $$ insert into public.watering_schedules (id, user_id, plant_id, interval_days, next_due_on)
-     values ('20000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000a',
-             '10000000-0000-4000-8000-00000000000a', 7, '2026-12-27') $$,
-  'AC-01 A creates a watering schedule');
+select is(
+  tests.write(2, 'watering_schedules', 'upsert', null,
+              '{"id": "20000000-0000-4000-8000-00000000000a", "user_id": "00000000-0000-4000-8000-00000000000a",
+                "plant_id": "10000000-0000-4000-8000-00000000000a", "interval_days": 7, "next_due_on": "2026-12-27"}'),
+  'applied', 'AC-01 A creates a watering schedule');
 
-select lives_ok(
-  $$ insert into public.care_events (id, user_id, plant_id, request_id, kind, occurred_at, recorded_on, recorded_zone_id)
-     values ('30000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000a',
-             '10000000-0000-4000-8000-00000000000a', '31000000-0000-4000-8000-00000000000a',
-             'completed', '2026-12-20 09:00+09', '2026-12-20', 'Asia/Seoul') $$,
-  'AC-01 A records a care event');
+select is(
+  tests.write(3, 'care_events', 'upsert', null,
+              '{"id": "30000000-0000-4000-8000-00000000000a", "user_id": "00000000-0000-4000-8000-00000000000a",
+                "plant_id": "10000000-0000-4000-8000-00000000000a", "request_id": "31000000-0000-4000-8000-00000000000a",
+                "kind": "completed", "occurred_at": "2026-12-20 09:00+09", "recorded_on": "2026-12-20",
+                "recorded_zone_id": "Asia/Seoul"}'),
+  'applied', 'AC-01 A records a care event');
 
-select lives_ok(
-  $$ insert into public.growth_records (id, user_id, plant_id, record_date, memo, client_created_at)
-     values ('40000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000a',
-             '10000000-0000-4000-8000-00000000000a', '2026-12-20', '새 잎', '2026-12-20 09:05+09') $$,
-  'AC-01 A writes a growth record');
+select is(
+  tests.write(4, 'growth_records', 'upsert', null,
+              '{"id": "40000000-0000-4000-8000-00000000000a", "user_id": "00000000-0000-4000-8000-00000000000a",
+                "plant_id": "10000000-0000-4000-8000-00000000000a", "record_date": "2026-12-20", "memo": "새 잎",
+                "client_created_at": "2026-12-20 09:05+09"}'),
+  'applied', 'AC-01 A writes a growth record');
 
-select lives_ok(
-  $$ insert into public.growth_photos (id, user_id, record_id, mime_type, byte_size, client_added_at)
-     values ('50000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000a',
-             '40000000-0000-4000-8000-00000000000a', 'image/jpeg', 1024, '2026-12-20 09:05+09') $$,
-  'AC-01 A adds photo metadata');
+select is(
+  tests.write(5, 'growth_photos', 'upsert', null,
+              '{"id": "50000000-0000-4000-8000-00000000000a", "user_id": "00000000-0000-4000-8000-00000000000a",
+                "record_id": "40000000-0000-4000-8000-00000000000a", "mime_type": "image/jpeg", "byte_size": 1024,
+                "client_added_at": "2026-12-20 09:05+09"}'),
+  'applied', 'AC-01 A adds photo metadata');
 
 select lives_ok(
   $$ insert into storage.objects (bucket_id, name, owner_id)
@@ -214,24 +227,26 @@ select results_eq(
   'the server sets server_version, created_at and updated_at, ignoring client values');
 
 select is(
-  tests.affected($$ update public.plants set name = '몬스테라 델리시오사', server_version = 99
-                    where id = '10000000-0000-4000-8000-00000000000a' $$),
-  1, 'AC-01 A updates own plant');
+  tests.write(6, 'plants', 'upsert', 1,
+              '{"id": "10000000-0000-4000-8000-00000000000a", "user_id": "00000000-0000-4000-8000-00000000000a",
+                "name": "몬스테라 델리시오사", "server_version": 99}'),
+  'applied', 'AC-01 A changes own plant on the version it saw');
 
-select is((select server_version from public.plants), 2::bigint, 'an update raises server_version by one');
-
-select is(
-  tests.affected($$ insert into public.plants (id, user_id, name)
-                    values ('10000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000a', '몬스테라 델리시오사')
-                    on conflict (user_id, id) do update set name = excluded.name $$),
-  1, 'AC-01 A changes own plant by upsert, the way clients write over REST');
-
-select is((select server_version from public.plants), 3::bigint, 'an upsert raises server_version by one');
+select is((select server_version from public.plants), 2::bigint, 'a change raises server_version by one');
 
 select is(
-  tests.affected($$ update public.care_events set deleted_at = '2000-01-01'
-                    where id = '30000000-0000-4000-8000-00000000000a' $$),
-  1, 'AC-01 A deletes own care event by setting the tombstone');
+  tests.write(7, 'plants', 'upsert', 2,
+              '{"id": "10000000-0000-4000-8000-00000000000a", "user_id": "00000000-0000-4000-8000-00000000000a",
+                "name": "몬스테라 델리시오사"}'),
+  'applied', 'AC-01 A changes own plant again on version 2');
+
+select is((select server_version from public.plants), 3::bigint, 'every applied write raises server_version by one');
+
+select is(
+  tests.write(8, 'care_events', 'delete', 1,
+              '{"id": "30000000-0000-4000-8000-00000000000a", "user_id": "00000000-0000-4000-8000-00000000000a",
+                "deleted_at": "2000-01-01"}'),
+  'applied', 'AC-01 A deletes own care event; the delete sets the tombstone');
 
 select results_eq(
   $$ select deleted_at = now(), server_version from public.care_events $$,
@@ -239,11 +254,13 @@ select results_eq(
   'the tombstone carries server time and a new version');
 
 select throws_ok(
-  $$ insert into public.care_events (id, user_id, plant_id, request_id, kind, occurred_at)
-     values ('30000000-0000-4000-8000-0000000000a2', '00000000-0000-4000-8000-00000000000a',
-             '10000000-0000-4000-8000-00000000000a', '31000000-0000-4000-8000-00000000000a', 'completed', now()) $$,
+  $$ select tests.write(9, 'care_events', 'upsert', null,
+                        '{"id": "30000000-0000-4000-8000-0000000000a2", "user_id": "00000000-0000-4000-8000-00000000000a",
+                          "plant_id": "10000000-0000-4000-8000-00000000000a",
+                          "request_id": "31000000-0000-4000-8000-00000000000a", "kind": "completed",
+                          "occurred_at": "2026-12-20 09:00+09"}') $$,
   '23505', null,
-  'a resent request_id cannot create a second care event');
+  'a care event request_id cannot create a second care event');
 
 select throws_ok(
   $$ delete from public.plants where id = '10000000-0000-4000-8000-00000000000a' $$,
@@ -251,10 +268,16 @@ select throws_ok(
   'physical delete is refused even for the owner; deleting means the tombstone');
 
 select throws_ok(
-  $$ update public.plants set user_id = '00000000-0000-4000-8000-00000000000b'
-     where id = '10000000-0000-4000-8000-00000000000a' $$,
-  '42501', 'id and user_id cannot change',
+  $$ select tests.write(10, 'plants', 'upsert', 3,
+                        '{"id": "10000000-0000-4000-8000-00000000000a", "user_id": "00000000-0000-4000-8000-00000000000b",
+                          "name": "몬스테라 델리시오사"}') $$,
+  '42501', 'permission denied',
   'A cannot hand own plant over to B');
+
+select throws_ok(
+  $$ update public.plants set name = '버전 없이 바꿈' where id = '10000000-0000-4000-8000-00000000000a' $$,
+  '42501', 'permission denied for table plants',
+  'A cannot skip the version check by writing the table directly');
 
 select is(
   tests.affected($$ update storage.objects set metadata = '{"size": 2048}'
@@ -263,8 +286,9 @@ select is(
 
 -- ---------------------------------------------------------------------------------------------
 -- B on A's data: refused, and refusals do not reveal whether the row exists (AC-03 to AC-06).
--- Over HTTP the table reads, changes and deletes below never run (see the pre-request checks
--- above); row level security refuses them again here.
+-- Over HTTP the table requests below never run (see the pre-request checks above); the missing
+-- table privileges and row level security refuse them again here. sync_write refuses any row
+-- whose owner is not the caller before it looks anything up.
 -- ---------------------------------------------------------------------------------------------
 
 select tests.act_as('00000000-0000-4000-8000-00000000000b');
@@ -280,29 +304,40 @@ select results_eq(
   $$ values (0, 0, 0, 0, 0, 0) $$,
   'AC-03/AC-04 B reads none of A''s rows or objects, even knowing their ids');
 
-select is(
-  tests.affected($$ update public.plants set name = 'B가 바꿈' where id = '10000000-0000-4000-8000-00000000000a' $$),
-  0, 'AC-03 B cannot update A''s plant');
+select throws_ok(
+  $$ select tests.write(21, 'plants', 'upsert', 3,
+                        '{"id": "10000000-0000-4000-8000-00000000000a", "user_id": "00000000-0000-4000-8000-00000000000a",
+                          "name": "B가 바꿈"}') $$,
+  '42501', 'permission denied', 'AC-03 B cannot update A''s plant');
 
-select is(
-  tests.affected($$ update public.watering_schedules set interval_days = 1 where id = '20000000-0000-4000-8000-00000000000a' $$),
-  0, 'AC-03 B cannot update A''s watering schedule');
+select throws_ok(
+  $$ select tests.write(22, 'watering_schedules', 'upsert', 1,
+                        '{"id": "20000000-0000-4000-8000-00000000000a", "user_id": "00000000-0000-4000-8000-00000000000a",
+                          "interval_days": 1}') $$,
+  '42501', 'permission denied', 'AC-03 B cannot update A''s watering schedule');
 
-select is(
-  tests.affected($$ update public.care_events set kind = 'skipped' where id = '30000000-0000-4000-8000-00000000000a' $$),
-  0, 'AC-03 B cannot update A''s care event');
+select throws_ok(
+  $$ select tests.write(23, 'care_events', 'upsert', 2,
+                        '{"id": "30000000-0000-4000-8000-00000000000a", "user_id": "00000000-0000-4000-8000-00000000000a",
+                          "kind": "skipped"}') $$,
+  '42501', 'permission denied', 'AC-03 B cannot update A''s care event');
 
-select is(
-  tests.affected($$ update public.growth_records set memo = 'B가 바꿈' where id = '40000000-0000-4000-8000-00000000000a' $$),
-  0, 'AC-03 B cannot update A''s growth record');
+select throws_ok(
+  $$ select tests.write(24, 'growth_records', 'upsert', 1,
+                        '{"id": "40000000-0000-4000-8000-00000000000a", "user_id": "00000000-0000-4000-8000-00000000000a",
+                          "memo": "B가 바꿈"}') $$,
+  '42501', 'permission denied', 'AC-03 B cannot update A''s growth record');
 
-select is(
-  tests.affected($$ update public.growth_photos set byte_size = 1 where id = '50000000-0000-4000-8000-00000000000a' $$),
-  0, 'AC-03 B cannot update A''s photo metadata');
+select throws_ok(
+  $$ select tests.write(25, 'growth_photos', 'upsert', 1,
+                        '{"id": "50000000-0000-4000-8000-00000000000a", "user_id": "00000000-0000-4000-8000-00000000000a",
+                          "byte_size": 1}') $$,
+  '42501', 'permission denied', 'AC-03 B cannot update A''s photo metadata');
 
-select is(
-  tests.affected($$ update public.plants set deleted_at = now() where id = '10000000-0000-4000-8000-00000000000a' $$),
-  0, 'AC-03 B cannot delete A''s plant by tombstone');
+select throws_ok(
+  $$ select tests.write(26, 'plants', 'delete', 3,
+                        '{"id": "10000000-0000-4000-8000-00000000000a", "user_id": "00000000-0000-4000-8000-00000000000a"}') $$,
+  '42501', 'permission denied', 'AC-03 B cannot delete A''s plant by tombstone');
 
 select throws_ok(
   $$ delete from public.plants where id = '10000000-0000-4000-8000-00000000000a' $$,
@@ -348,68 +383,75 @@ select is(
 select set_config('storage.operation', '', true);
 
 select throws_ok(
-  $$ insert into public.plants (id, user_id, name)
-     values ('10000000-0000-4000-8000-0000000000a2', '00000000-0000-4000-8000-00000000000a', '스투키') $$,
-  '42501', 'new row violates row-level security policy for table "plants"',
-  'AC-05 B cannot send A''s queued plant creation');
+  $$ select tests.write(27, 'plants', 'upsert', null,
+                        '{"id": "10000000-0000-4000-8000-0000000000a2", "user_id": "00000000-0000-4000-8000-00000000000a",
+                          "name": "스투키"}') $$,
+  '42501', 'permission denied', 'AC-05 B cannot send A''s queued plant creation');
 
 select throws_ok(
-  $$ insert into public.care_events (id, user_id, plant_id, request_id, kind, occurred_at)
-     values ('30000000-0000-4000-8000-0000000000a3', '00000000-0000-4000-8000-00000000000a',
-             '10000000-0000-4000-8000-00000000000a', '31000000-0000-4000-8000-0000000000a3', 'completed', now()) $$,
-  '42501', 'new row violates row-level security policy for table "care_events"',
-  'AC-05 B cannot send A''s queued care event');
+  $$ select tests.write(28, 'care_events', 'upsert', null,
+                        '{"id": "30000000-0000-4000-8000-0000000000a3", "user_id": "00000000-0000-4000-8000-00000000000a",
+                          "plant_id": "10000000-0000-4000-8000-00000000000a",
+                          "request_id": "31000000-0000-4000-8000-0000000000a3", "kind": "completed",
+                          "occurred_at": "2026-12-20 09:00+09"}') $$,
+  '42501', 'permission denied', 'AC-05 B cannot send A''s queued care event');
 
-select is(
-  tests.affected($$ update public.growth_records set memo = 'A 대기열 수정'
-                    where user_id = '00000000-0000-4000-8000-00000000000a' and id = '40000000-0000-4000-8000-00000000000a' $$),
-  0, 'AC-05 B cannot send A''s queued growth record edit');
+select throws_ok(
+  $$ select tests.write(29, 'growth_records', 'upsert', 1,
+                        '{"id": "40000000-0000-4000-8000-00000000000a", "user_id": "00000000-0000-4000-8000-00000000000a",
+                          "memo": "A 대기열 수정"}') $$,
+  '42501', 'permission denied', 'AC-05 B cannot send A''s queued growth record edit');
 
 select throws_ok(
   $$ insert into public.plants (id, user_id, name)
      values ('10000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000a', 'B가 덮어씀')
      on conflict (user_id, id) do update set name = excluded.name $$,
-  '42501', 'new row violates row-level security policy for table "plants"',
-  'AC-05 B cannot upsert over A''s plant');
+  '42501', 'permission denied for table plants',
+  'AC-05 B cannot upsert over A''s plant through the table either');
 
 select throws_ok(
   $$ insert into public.plants (id, user_id, name)
      values ('10000000-0000-4000-8000-0000000000ff', '00000000-0000-4000-8000-00000000000a', 'B가 덮어씀')
      on conflict (user_id, id) do update set name = excluded.name $$,
-  '42501', 'new row violates row-level security policy for table "plants"',
+  '42501', 'permission denied for table plants',
   'AC-05 the same error when the upserted id does not exist');
 
 select throws_ok(
-  $$ insert into public.watering_schedules (id, user_id, plant_id, interval_days, next_due_on)
-     values ('20000000-0000-4000-8000-0000000000b1', '00000000-0000-4000-8000-00000000000a',
-             '10000000-0000-4000-8000-00000000000a', 3, '2026-12-23') $$,
-  '42501', 'new row violates row-level security policy for table "watering_schedules"',
-  'AC-06 B cannot create a schedule whose owner is A');
+  $$ select tests.write(30, 'watering_schedules', 'upsert', null,
+                        '{"id": "20000000-0000-4000-8000-0000000000b1", "user_id": "00000000-0000-4000-8000-00000000000a",
+                          "plant_id": "10000000-0000-4000-8000-00000000000a", "interval_days": 3,
+                          "next_due_on": "2026-12-23"}') $$,
+  '42501', 'permission denied', 'AC-06 B cannot create a schedule whose owner is A');
 
 select throws_ok(
-  $$ insert into public.growth_photos (id, user_id, record_id, byte_size, client_added_at)
-     values ('50000000-0000-4000-8000-0000000000b1', '00000000-0000-4000-8000-00000000000a',
-             '40000000-0000-4000-8000-00000000000a', 1, now()) $$,
-  '42501', 'new row violates row-level security policy for table "growth_photos"',
-  'AC-06 B cannot create photo metadata whose owner is A');
+  $$ select tests.write(31, 'growth_photos', 'upsert', null,
+                        '{"id": "50000000-0000-4000-8000-0000000000b1", "user_id": "00000000-0000-4000-8000-00000000000a",
+                          "record_id": "40000000-0000-4000-8000-00000000000a", "byte_size": 1,
+                          "client_added_at": "2026-12-20 09:05+09"}') $$,
+  '42501', 'permission denied', 'AC-06 B cannot create photo metadata whose owner is A');
 
 select throws_ok(
-  $$ insert into public.care_events (id, user_id, plant_id, request_id, kind, occurred_at)
-     values ('30000000-0000-4000-8000-0000000000b1', '00000000-0000-4000-8000-00000000000b',
-             '10000000-0000-4000-8000-00000000000a', '31000000-0000-4000-8000-0000000000b1', 'completed', now()) $$,
+  $$ select tests.write(32, 'care_events', 'upsert', null,
+                        '{"id": "30000000-0000-4000-8000-0000000000b1", "user_id": "00000000-0000-4000-8000-00000000000b",
+                          "plant_id": "10000000-0000-4000-8000-00000000000a",
+                          "request_id": "31000000-0000-4000-8000-0000000000b1", "kind": "completed",
+                          "occurred_at": "2026-12-20 09:00+09"}') $$,
   '23503', null,
   'AC-06 B cannot attach own event to A''s plant');
 
-select lives_ok(
-  $$ insert into public.plants (id, user_id, name)
-     values ('10000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-00000000000b', '스투키') $$,
-  'B may reuse an id A has, so a create never reveals that A''s row exists');
+select is(
+  tests.write(33, 'plants', 'upsert', null,
+              '{"id": "10000000-0000-4000-8000-00000000000a", "user_id": "00000000-0000-4000-8000-00000000000b",
+                "name": "스투키"}'),
+  'applied', 'B may reuse an id A has, so a create never reveals that A''s row exists');
 
-select lives_ok(
-  $$ insert into public.care_events (id, user_id, plant_id, request_id, kind, occurred_at)
-     values ('30000000-0000-4000-8000-0000000000b2', '00000000-0000-4000-8000-00000000000b',
-             '10000000-0000-4000-8000-00000000000a', '31000000-0000-4000-8000-00000000000a', 'completed', now()) $$,
-  'request_id is unique per owner, so B''s request never collides with A''s');
+select is(
+  tests.write(34, 'care_events', 'upsert', null,
+              '{"id": "30000000-0000-4000-8000-0000000000b2", "user_id": "00000000-0000-4000-8000-00000000000b",
+                "plant_id": "10000000-0000-4000-8000-00000000000a",
+                "request_id": "31000000-0000-4000-8000-00000000000a", "kind": "completed",
+                "occurred_at": "2026-12-20 09:00+09"}'),
+  'applied', 'request_id is unique per owner, so B''s request never collides with A''s');
 
 select results_eq(
   $$ select user_id, name from public.plants $$,
@@ -426,8 +468,10 @@ select results_eq(
   'AC-03 rpc/read_own_rows gives B only B''s rows');
 
 select throws_ok(
-  $$ update public.plants set user_id = '00000000-0000-4000-8000-00000000000a' $$,
-  '42501', 'id and user_id cannot change',
+  $$ select tests.write(35, 'plants', 'upsert', 1,
+                        '{"id": "10000000-0000-4000-8000-00000000000a", "user_id": "00000000-0000-4000-8000-00000000000a",
+                          "name": "스투키"}') $$,
+  '42501', 'permission denied',
   'AC-06 B cannot hand own plant over to A');
 
 -- ---------------------------------------------------------------------------------------------
@@ -450,6 +494,13 @@ select throws_ok(
 
 select throws_ok($$ update public.plants set name = '익명' $$, '42501', 'permission denied for table plants',
   'AC-07 signed-out update is refused');
+
+select throws_ok(
+  $$ select tests.write(40, 'plants', 'upsert', null,
+                        '{"id": "10000000-0000-4000-8000-0000000000c1", "user_id": "00000000-0000-4000-8000-00000000000a",
+                          "name": "익명"}') $$,
+  '42501', 'permission denied for function sync_write',
+  'AC-07 signed-out writes through rpc/sync_write are refused');
 
 select throws_ok($$ delete from public.plants $$, '42501', 'permission denied for table plants',
   'AC-07 signed-out delete is refused');
