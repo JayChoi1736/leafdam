@@ -65,11 +65,8 @@ object WateringReminders {
         }
         val manager = context.getSystemService(NotificationManager::class.java)
         if (!manager.areNotificationsEnabled()) return false
-        if (Build.VERSION.SDK_INT >= 26) {
-            val channel = manager.getNotificationChannel(CHANNEL_ID)
-            if (channel != null && channel.importance == NotificationManager.IMPORTANCE_NONE) return false
-        }
-        return true
+        val channel = manager.getNotificationChannel(CHANNEL_ID)
+        return channel == null || channel.importance != NotificationManager.IMPORTANCE_NONE
     }
 
     /** NP-1: the permission is asked once, on the first schedule save. */
@@ -85,12 +82,10 @@ object WateringReminders {
     /** Recomputes every reminder now. Safe to call any number of times; the end state is the same. */
     suspend fun sync(context: Context) = lock.withLock {
         val app = context.applicationContext
-        if (Build.VERSION.SDK_INT >= 26) {
-            // Created up front so the user can find "물주기 알림" in settings before the first reminder.
-            app.getSystemService(NotificationManager::class.java).createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "물주기 알림", NotificationManager.IMPORTANCE_DEFAULT),
-            )
-        }
+        // Created up front so the user can find "물주기 알림" in settings before the first reminder.
+        app.getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(CHANNEL_ID, "물주기 알림", NotificationManager.IMPORTANCE_DEFAULT),
+        )
         val clock = LeafdamEnvironment.clock
         val database = LeafdamEnvironment.database(app)
         val now = clock.nowMillis()
@@ -188,8 +183,7 @@ object WateringReminders {
             Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
             PendingIntent.FLAG_IMMUTABLE,
         )
-        val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, CHANNEL_ID) else Notification.Builder(context)
-        val notification = builder
+        val notification = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_watering)
             .setContentTitle("물 줄 날이에요")
             .setContentText("${plantName}에 물을 줄 날이에요.")

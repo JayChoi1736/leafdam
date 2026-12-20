@@ -1,8 +1,10 @@
 package app.leafdam
 
 import android.Manifest
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -17,11 +19,18 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.core.net.toUri
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import app.leafdam.data.AndroidGrowthPhotos
 import app.leafdam.data.LeafdamDatabase
 import app.leafdam.data.buildLeafdamDatabase
 import app.leafdam.data.leafdamDatabaseBuilder
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.launch
 
 /** Process-wide objects the activity uses. Tests replace [clock] and close the database to simulate a restart. */
 object LeafdamEnvironment {
@@ -42,7 +51,7 @@ object LeafdamEnvironment {
 }
 
 class MainActivity : ComponentActivity() {
-    /** Bumped on every resume so screens recompute "today" after the app comes back (zone may have changed). */
+    /** Bumped on every resume so screens reload from the database after the app comes back. */
     private var resumeCount by mutableIntStateOf(0)
 
     /** Reminders cannot be shown now. Read again on every resume and after the permission answer. */
@@ -56,6 +65,14 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         val database = LeafdamEnvironment.database(this)
         val photos = AndroidGrowthPhotos(this)
+        val clock = LeafdamEnvironment.clock
+        // WD-7: while the activity is started, today follows midnight and zone or clock changes at once.
+        val today = mutableStateOf(clock.today())
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                todayUpdates(clock, timeChanges(this@MainActivity)).collect { today.value = it }
+            }
+        }
         setContent {
             val navigator = rememberSaveable(saver = Navigator.Saver) { Navigator() }
             BackHandler(enabled = navigator.canGoBack) { navigator.back() }
@@ -70,8 +87,9 @@ class MainActivity : ComponentActivity() {
                 database,
                 photos,
                 navigator,
-                LeafdamEnvironment.clock,
+                clock,
                 resumeCount,
+                today.value,
                 NotificationUi(notificationsBlocked, ::openNotificationSettings, ::onScheduleSaved),
             )
         }
@@ -91,11 +109,25 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openNotificationSettings() {
-        val intent = if (Build.VERSION.SDK_INT >= 26) {
-            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
-        } else {
-            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:$packageName".toUri())
-        }
-        startActivity(intent)
+        startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
     }
+}
+
+/**
+ * WD-7: a signal each time the system zone, the wall clock or the date changes. The receiver is
+ * registered only while the flow is collected. These are system broadcasts, so it is not exported.
+ */
+private fun timeChanges(context: Context): Flow<Unit> = callbackFlow {
+    val receiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            trySend(Unit)
+        }
+    }
+    val filter = IntentFilter().apply {
+        addAction(Intent.ACTION_TIMEZONE_CHANGED)
+        addAction(Intent.ACTION_TIME_CHANGED)
+        addAction(Intent.ACTION_DATE_CHANGED)
+    }
+    ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+    awaitClose { context.unregisterReceiver(receiver) }
 }
