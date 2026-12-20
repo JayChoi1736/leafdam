@@ -39,9 +39,9 @@ sealed interface GrowthSaveResult {
 }
 
 /**
- * Saves and reads growth records of the active partition's plants from the local store only; no
+ * Saves and reads growth records of the active partition's plants from the local store; no
  * remote calls, no image bytes. Every write runs in one transaction and never touches plants,
- * watering history or schedules.
+ * watering history or schedules; an account's record also goes into its change queue there.
  */
 class GrowthRepository(private val database: LeafdamDatabase) {
     private val dao = database.growthDao()
@@ -77,6 +77,7 @@ class GrowthRepository(private val database: LeafdamDatabase) {
             val dropped = previous?.takeIf { it.id != photo?.id }
             if (dropped != null) check(dao.deletePhoto(dropped.id) == 1)
             if (photo != null && previous?.id != photo.id) dao.insertPhoto(photo.toEntity(id))
+            database.queueChange(SyncTable.GROWTH_RECORDS, plantId, id) // the record only: photos are not sent yet
             GrowthSaveResult.Saved(checkNotNull(load(id)), dropped?.id)
         }
     }

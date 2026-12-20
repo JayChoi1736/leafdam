@@ -6,7 +6,10 @@ package app.leafdam.data
  */
 data class WateringSchedule(val plantId: Long, val intervalDays: Int, val nextDueEpochDay: Long)
 
-/** Saves, reads and changes watering schedules of the active partition's plants in the local store only; no remote calls. */
+/**
+ * Saves, reads and changes watering schedules of the active partition's plants in the local store;
+ * an account's changes also go into its change queue in the same transaction. No remote calls.
+ */
 class WateringScheduleRepository(private val database: LeafdamDatabase) {
     private val dao = database.wateringScheduleDao()
     private val plants = database.plantDao()
@@ -20,6 +23,7 @@ class WateringScheduleRepository(private val database: LeafdamDatabase) {
         database.write {
             checkNotNull(plants.getById(schedule.plantId)) { "No plant with id ${schedule.plantId}" }
             dao.upsert(WateringScheduleEntity(schedule.plantId, schedule.intervalDays, schedule.nextDueEpochDay))
+            database.queueChange(SyncTable.SCHEDULES, schedule.plantId, schedule.plantId.toString())
         }
     }
 

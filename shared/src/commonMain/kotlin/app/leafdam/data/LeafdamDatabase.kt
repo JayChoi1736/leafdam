@@ -382,6 +382,34 @@ val MIGRATION_8_9 = object : Migration(8, 9) {
 }
 
 /**
+ * V9 -> V10 adds the change queue (docs/sync-push.md): server ids and versions of local rows, and
+ * the changes waiting for the server. Both start empty and no existing row changes; an account's
+ * records go into the queue when it signs in (AccountPartitions.signedIn). SQL copied from
+ * schemas/.../10.json.
+ */
+val MIGRATION_9_10 = object : Migration(9, 10) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL(
+            "CREATE TABLE IF NOT EXISTS `sync_rows` (`table_name` TEXT NOT NULL, `local_id` TEXT NOT NULL, " +
+                "`server_id` TEXT NOT NULL, `server_version` INTEGER, PRIMARY KEY(`table_name`, `local_id`))",
+        )
+        connection.execSQL(
+            "CREATE UNIQUE INDEX IF NOT EXISTS `index_sync_rows_table_name_server_id` ON `sync_rows` (`table_name`, `server_id`)",
+        )
+        connection.execSQL(
+            "CREATE TABLE IF NOT EXISTS `sync_queue` (`seq` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                "`user_id` TEXT NOT NULL, `table_name` TEXT NOT NULL, `local_id` TEXT NOT NULL, `plant_id` INTEGER NOT NULL, " +
+                "`request_id` TEXT NOT NULL, `request` TEXT, `state` TEXT NOT NULL, `attempts` INTEGER NOT NULL, " +
+                "`next_attempt_at_epoch_ms` INTEGER NOT NULL, `answer` TEXT)",
+        )
+        connection.execSQL("CREATE INDEX IF NOT EXISTS `index_sync_queue_user_id` ON `sync_queue` (`user_id`)")
+        connection.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_sync_queue_table_name_local_id` ON `sync_queue` (`table_name`, `local_id`)",
+        )
+    }
+}
+
+/**
  * Local store. Schema history lives in shared/schemas; bump [version] only together with a
  * Migration and a migration test. No destructive fallback: a missing migration must fail loudly
  * instead of wiping records (docs/local-schema-migration-recovery.md M-4, MF-04).
@@ -390,8 +418,9 @@ val MIGRATION_8_9 = object : Migration(8, 9) {
     entities = [
         PlantEntity::class, WateringEventEntity::class, WateringScheduleEntity::class,
         GrowthRecordEntity::class, GrowthPhotoEntity::class, ActiveAccountEntity::class,
+        SyncRowEntity::class, SyncQueueEntity::class,
     ],
-    version = 9,
+    version = 10,
 )
 @ConstructedBy(LeafdamDatabaseConstructor::class)
 abstract class LeafdamDatabase : RoomDatabase() {
@@ -400,6 +429,7 @@ abstract class LeafdamDatabase : RoomDatabase() {
     internal abstract fun wateringScheduleDao(): WateringScheduleDao
     internal abstract fun growthDao(): GrowthDao
     internal abstract fun partitionDao(): PartitionDao
+    internal abstract fun syncDao(): SyncDao
 }
 
 /** Runs [block] in one write transaction; DAO calls inside it use that transaction. */
@@ -416,5 +446,6 @@ fun RoomDatabase.Builder<LeafdamDatabase>.buildLeafdamDatabase(): LeafdamDatabas
         .setQueryCoroutineContext(Dispatchers.IO)
         .addMigrations(
             MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9,
+            MIGRATION_9_10,
         )
         .build()

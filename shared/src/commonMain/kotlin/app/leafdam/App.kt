@@ -70,6 +70,8 @@ import app.leafdam.data.Partition
 import app.leafdam.data.PhotoPick
 import app.leafdam.data.Plant
 import app.leafdam.data.PlantRepository
+import app.leafdam.data.SyncState
+import app.leafdam.data.SyncStatuses
 import app.leafdam.data.UnsentChanges
 import app.leafdam.data.WateringEvent
 import app.leafdam.data.WateringEventKind
@@ -80,6 +82,7 @@ import app.leafdam.data.WateringRepository
 import app.leafdam.data.WateringSchedule
 import app.leafdam.data.WateringScheduleRepository
 import app.leafdam.data.dueAfterIfKind
+import app.leafdam.data.syncStatuses
 import app.leafdam.schedule.DueStatus
 import app.leafdam.schedule.TodayTask
 import app.leafdam.schedule.dueStatus
@@ -104,6 +107,7 @@ import app.leafdam.ui.parsePlantInput
 import app.leafdam.ui.parseScheduleInput
 import app.leafdam.ui.pickMessage
 import app.leafdam.ui.relativeDueLabel
+import app.leafdam.ui.syncLabel
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.random.Random
 import kotlin.time.Clock
@@ -248,7 +252,9 @@ internal val ErrorStyle = TextStyle(fontSize = 15.sp, color = ErrorColor)
  *
  * Every screen but the account screen shows only the active partition (docs/account-partition.md).
  * When it switches, those screens start over from home with nothing kept from the last partition.
- * [unsent] counts and sends an account's waiting changes before it signs out (CF-5).
+ * [unsent] counts and sends an account's waiting changes before it signs out (CF-5). Records the
+ * server has not confirmed yet say so under them, and the line goes away once they are sent
+ * (docs/sync-push.md).
  */
 @Composable
 fun App(
@@ -269,6 +275,8 @@ fun App(
     val growth = remember(database) { GrowthRepository(database) }
     val partitions = remember(database) { AccountPartitions(database) }
     val partition by remember(partitions) { partitions.activeFlow() }.collectAsState(initial = null)
+    // What has not reached the server, live: a label leaves the screen as soon as its change is sent.
+    val sync by remember(database) { database.syncStatuses() }.collectAsState(initial = SyncStatuses.None)
     // The partition the screens below were built for, and a key that changes only when it switches:
     // the first read at start changes nothing, so the first screen is drawn as soon as before.
     var shownPartition by remember { mutableStateOf<Partition?>(null) }
@@ -294,7 +302,7 @@ fun App(
         if (partition != null && shownPartition != null && partition != shownPartition) return@Box
         key(switches) {
             when (screen) {
-                Screen.Home -> HomeScreen(plants, schedules, watering, clock, refreshKey, today, navigator, notifications, accounts)
+                Screen.Home -> HomeScreen(plants, schedules, watering, clock, refreshKey, today, navigator, notifications, accounts, sync)
                 Screen.AddPlant -> PlantForm(
                     title = "식물 추가",
                     initial = null,
@@ -302,7 +310,7 @@ fun App(
                     navigator = navigator,
                 )
                 is Screen.PlantDetail ->
-                    PlantDetailScreen(screen.plantId, plants, schedules, watering, growth, photos, refreshKey, today, navigator)
+                    PlantDetailScreen(screen.plantId, plants, schedules, watering, growth, photos, refreshKey, today, navigator, sync)
                 is Screen.EditPlant -> {
                     val plant = produceState<Plant?>(null, screen.plantId) { value = plants.get(screen.plantId) }.value
                     if (plant != null) {
@@ -337,6 +345,7 @@ private fun HomeScreen(
     navigator: Navigator,
     notifications: NotificationUi,
     accounts: Accounts?,
+    sync: SyncStatuses,
 ) {
     var reload by remember { mutableIntStateOf(0) }
     var message by rememberSaveable { mutableStateOf<String?>(null) }
@@ -425,6 +434,7 @@ private fun HomeScreen(
                     },
                     style = SecondaryStyle,
                 )
+                SyncLine(sync.anyOfPlant(plant.id), "sync-plant-${plant.id}")
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -451,6 +461,7 @@ private fun PlantDetailScreen(
     refreshKey: Int,
     today: Today,
     navigator: Navigator,
+    sync: SyncStatuses,
 ) {
     val data = produceState<DetailData?>(null, plantId, refreshKey) {
         value = DetailData(
@@ -469,6 +480,7 @@ private fun PlantDetailScreen(
         } else {
             Title(plant.name, Modifier.testTag("detail-name"))
             BasicText("장소: ${plant.location ?: "입력 안 함"}", Modifier.testTag("detail-location"), style = BodyStyle)
+            SyncLine(sync.plant(plantId), "sync-detail-plant")
             Section("물주기 일정")
             val schedule = data.schedule
             if (schedule == null) {
@@ -481,6 +493,7 @@ private fun PlantDetailScreen(
                     Modifier.testTag("detail-next-due"),
                     style = if (schedule.dueStatus(today.epochDay) == DueStatus.OVERDUE) ErrorStyle else BodyStyle,
                 )
+                SyncLine(sync.schedule(plantId), "sync-schedule")
             }
             Spacer(Modifier.height(8.dp))
             ActionButton("이름·장소 수정", "edit-plant") { navigator.open(Screen.EditPlant(plantId)) }
@@ -497,6 +510,7 @@ private fun PlantDetailScreen(
                     Modifier.testTag("history-$index"),
                     style = if (event.isCanceled) SecondaryStyle else BodyStyle,
                 )
+                SyncLine(sync.event(event.id), "sync-history-$index")
             }
             data.editable?.let { event ->
                 ActionButton("최근 기록 정정·취소 (${kindLabel(event.kind)})", "edit-event") {
@@ -514,6 +528,7 @@ private fun PlantDetailScreen(
                     record.photo?.let {
                         PhotoView(photos, it.id, "성장 사진 ${formatEpochDay(record.epochDay)}", "growth-photo-$index")
                     }
+                    SyncLine(sync.growthRecord(record.id), "sync-growth-$index")
                 }
             }
             ActionButton("성장 기록 쓰기", "add-growth") { navigator.open(Screen.EditGrowth(plantId, null)) }
@@ -868,6 +883,13 @@ private fun newId(prefix: String, clock: AppClock): String =
     "$prefix-${clock.nowMillis()}-${Random.nextLong().toULong().toString(16)}"
 
 private class LoadedPhoto(val bitmap: ImageBitmap?)
+
+/** Where a record stands on its way to the server; nothing when it is there or has no account. */
+@Composable
+private fun SyncLine(state: SyncState?, tag: String) {
+    if (state == null) return
+    BasicText(syncLabel(state), Modifier.testTag(tag), style = if (state == SyncState.WAITING) SecondaryStyle else ErrorStyle)
+}
 
 /** Photo [photoId], or a note that its file cannot be opened while the record stays. */
 @Composable

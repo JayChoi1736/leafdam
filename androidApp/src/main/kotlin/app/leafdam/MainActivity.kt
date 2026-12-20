@@ -5,6 +5,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -29,14 +31,18 @@ import app.leafdam.auth.KeystoreSecretStore
 import app.leafdam.auth.ServerConfig
 import app.leafdam.data.AccountPartitions
 import app.leafdam.data.AndroidGrowthPhotos
+import app.leafdam.data.ChangeQueue
 import app.leafdam.data.LeafdamDatabase
+import app.leafdam.data.SupabaseSyncServer
 import app.leafdam.data.UnsentChanges
 import app.leafdam.data.buildLeafdamDatabase
 import app.leafdam.data.leafdamDatabaseBuilder
+import app.leafdam.data.sendWhileOnline
 import io.ktor.client.engine.HttpClientEngine
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 
@@ -53,9 +59,16 @@ object LeafdamEnvironment {
     @Volatile
     var googleSignIn: (Context, String) -> GoogleIdTokens = { activity, clientId -> GoogleCredentials(activity, clientId) }
 
-    /** Waiting changes per account (CF-5); the change queue replaces [UnsentChanges.None]. Tests swap in a fake. */
+    /**
+     * Waiting changes per account (CF-5). Null uses the change queue on the account server
+     * ([changeQueue]); tests swap in a fake, which also keeps the queue from sending anything.
+     */
     @Volatile
-    var unsentChanges: UnsentChanges = UnsentChanges.None
+    var unsentChanges: UnsentChanges? = null
+
+    /** Whether the device has a network now and after every change; tests simulate airplane mode with their own. */
+    @Volatile
+    var online: (Context) -> Flow<Boolean> = ::networkAvailable
 
     /** HTTP engine of the account client; null is the platform engine. Tests answer with a fake server. */
     @Volatile
@@ -63,6 +76,7 @@ object LeafdamEnvironment {
 
     private var database: LeafdamDatabase? = null
     private var accounts: Accounts? = null
+    private var changeQueue: ChangeQueue? = null
 
     @Synchronized
     fun database(context: Context): LeafdamDatabase =
@@ -70,6 +84,7 @@ object LeafdamEnvironment {
 
     @Synchronized
     fun closeDatabase() {
+        changeQueue = null
         database?.close()
         database = null
     }
@@ -84,8 +99,20 @@ object LeafdamEnvironment {
     /** Drops the account client as a process restart would; the session stays in the secure store. */
     @Synchronized
     fun closeAccounts() {
+        changeQueue = null
         accounts?.let { runBlocking { it.close() } }
         accounts = null
+    }
+
+    /**
+     * The one change queue of the process (docs/sync-push.md), sending with the account client's
+     * session; null when no server is configured.
+     */
+    @Synchronized
+    fun changeQueue(context: Context): ChangeQueue? {
+        val client = accounts(context) ?: return null
+        return changeQueue ?: ChangeQueue(database(context), SupabaseSyncServer(client.supabase)) { clock.nowMillis() }
+            .also { changeQueue = it }
     }
 }
 
@@ -106,12 +133,26 @@ class MainActivity : ComponentActivity() {
         val photos = AndroidGrowthPhotos(this)
         val clock = LeafdamEnvironment.clock
         val accounts = LeafdamEnvironment.accounts(this)
-        val unsent = LeafdamEnvironment.unsentChanges
+        // The change queue sends unless a test put its own waiting changes in.
+        val queue = if (LeafdamEnvironment.unsentChanges == null) LeafdamEnvironment.changeQueue(this) else null
+        val unsent = LeafdamEnvironment.unsentChanges ?: queue ?: UnsentChanges.None
         val config = LeafdamEnvironment.serverConfig
         // The Google button shows only with a web client ID (docs/auth-client.md).
         val google = if (config.googleEnabled) LeafdamEnvironment.googleSignIn(this, config.googleWebClientId) else null
         // The active partition follows the account (docs/account-partition.md); without a server it stays as stored.
-        if (accounts != null) lifecycleScope.launch { followAccounts(accounts.state, AccountPartitions(database), unsent) }
+        // The change queue sends on sign-in itself, but only with a connection (below), so a sign-in restored in
+        // airplane mode leaves changes "waiting" instead of failing them; followAccounts sends only a test's fake.
+        val sendOnSignIn = if (queue != null) UnsentChanges.None else unsent
+        if (accounts != null) lifecycleScope.launch { followAccounts(accounts.state, AccountPartitions(database), sendOnSignIn) }
+        // Sync without a live subscription (SV-3): each time the app comes to the screen or the device gets a
+        // connection, everything waiting goes out; while on screen, each new change and each due retry too.
+        if (accounts != null && queue != null) {
+            lifecycleScope.launch {
+                repeatOnLifecycle(Lifecycle.State.STARTED) {
+                    sendWhileOnline(queue, accounts.state, LeafdamEnvironment.online(this@MainActivity))
+                }
+            }
+        }
         // WD-7: while the activity is started, today follows midnight and zone or clock changes at once.
         val today = mutableStateOf(clock.today())
         lifecycleScope.launch {
@@ -181,3 +222,24 @@ private fun timeChanges(context: Context): Flow<Unit> = callbackFlow {
     ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
     awaitClose { context.unregisterReceiver(receiver) }
 }
+
+/**
+ * Whether the device has a default network, now and after every change (airplane mode, Wi-Fi off
+ * and back). Only the system's network state; the server may still be out of reach, which the
+ * change queue finds out by trying.
+ */
+private fun networkAvailable(context: Context): Flow<Boolean> = callbackFlow {
+    val connectivity = context.getSystemService(ConnectivityManager::class.java)
+    val callback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            trySend(true)
+        }
+
+        override fun onLost(network: Network) {
+            trySend(false)
+        }
+    }
+    trySend(connectivity.activeNetwork != null)
+    connectivity.registerDefaultNetworkCallback(callback)
+    awaitClose { connectivity.unregisterNetworkCallback(callback) }
+}.distinctUntilChanged()

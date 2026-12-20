@@ -108,7 +108,10 @@ fun WateringEvent.dueAfterIfKind(kind: WateringEventKind, intervalDays: Int): Lo
     return WateringSchedule(plantId, intervalDays, closedDue).nextDueAfter(kind, actionDay)
 }
 
-/** Saves and reads watering history of the active partition's plants from the local store only; no remote calls. */
+/**
+ * Saves and reads watering history of the active partition's plants from the local store. An
+ * account's changes also go into its change queue in the same transaction; no remote calls.
+ */
 class WateringRepository(private val database: LeafdamDatabase) {
     private val dao = database.wateringEventDao()
     private val schedules = database.wateringScheduleDao()
@@ -134,7 +137,9 @@ class WateringRepository(private val database: LeafdamDatabase) {
         )
         return database.write {
             checkNotNull(plants.getById(event.plantId)) { "No plant with id ${event.plantId}" }
-            dao.insert(entity) != -1L
+            (dao.insert(entity) != -1L).also { added ->
+                if (added) database.queueChange(SyncTable.CARE_EVENTS, event.plantId, event.id)
+            }
         }
     }
 
@@ -173,6 +178,7 @@ class WateringRepository(private val database: LeafdamDatabase) {
             )
             check(dao.insert(entity) != -1L)
             schedules.upsert(WateringScheduleEntity(plantId, schedule.intervalDays, next))
+            queueEventAndSchedule(plantId, eventId)
             CloseResult.Closed(entity.toEvent(), next)
         }
     }
@@ -190,6 +196,7 @@ class WateringRepository(private val database: LeafdamDatabase) {
         val reopened = checkNotNull(event.closedDueEpochDay)
         check(dao.cancel(eventId, nowMillis) == 1)
         schedules.upsert(WateringScheduleEntity(event.plantId, schedule.intervalDays, reopened))
+        queueEventAndSchedule(event.plantId, eventId)
         EditResult.Done(reopened)
     }
 
@@ -206,6 +213,7 @@ class WateringRepository(private val database: LeafdamDatabase) {
         val next = checkNotNull(event.dueAfterIfKind(kind, schedule.intervalDays))
         check(dao.correct(eventId, kind.stored, next, nowMillis) == 1)
         schedules.upsert(WateringScheduleEntity(event.plantId, schedule.intervalDays, next))
+        queueEventAndSchedule(event.plantId, eventId)
         EditResult.Done(next)
     }
 
@@ -229,6 +237,12 @@ class WateringRepository(private val database: LeafdamDatabase) {
 
     private suspend fun scheduleOf(event: WateringEvent): WateringSchedule =
         checkNotNull(schedules.getForPlant(event.plantId)).toSchedule()
+
+    /** An event and the schedule it moved go to the account's server together (in the caller's transaction). */
+    private suspend fun queueEventAndSchedule(plantId: Long, eventId: String) {
+        database.queueChange(SyncTable.CARE_EVENTS, plantId, eventId)
+        database.queueChange(SyncTable.SCHEDULES, plantId, plantId.toString())
+    }
 
     private fun WateringScheduleEntity.toSchedule() = WateringSchedule(plantId, intervalDays, nextDueEpochDay)
 

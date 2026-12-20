@@ -20,6 +20,10 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** The schema version every migration path ends at (LeafdamDatabase.version). */
+private const val LATEST_VERSION = 10L
 
 /*
  * Starts from the file an installed V1, V2, V3 or V4 app left behind: the createSql and setupQueries
@@ -261,7 +265,7 @@ class LeafdamMigrationTest {
         }
         latest.close()
 
-        assertEquals(9L, userVersion())
+        assertEquals(LATEST_VERSION, userVersion())
     }
 
     @Test
@@ -294,7 +298,7 @@ class LeafdamMigrationTest {
         plants.forEach { assertNull(WateringScheduleRepository(latest).scheduleFor(it.id)) }
         latest.close()
 
-        assertEquals(9L, userVersion())
+        assertEquals(LATEST_VERSION, userVersion())
         assertEquals(plants, readPlantsRaw())
         assertEquals(legacy.map { it.asStoredCompleted() }, readStoredEventsRaw())
     }
@@ -332,7 +336,7 @@ class LeafdamMigrationTest {
         assertEquals(schedules.single(), WateringScheduleRepository(v4).scheduleFor(1))
         v4.close()
 
-        assertEquals(9L, userVersion())
+        assertEquals(LATEST_VERSION, userVersion())
         assertEquals(plants, readPlantsRaw())
         assertEquals(legacy.map { it.asStoredCompleted() }, readStoredEventsRaw())
         assertEquals(schedules, readSchedulesRaw())
@@ -432,7 +436,7 @@ class LeafdamMigrationTest {
         history.forEach { assertFalse(it.historyDay(TimeZone.of("America/Los_Angeles")).isFixed) }
         v5.close()
 
-        assertEquals(9L, userVersion())
+        assertEquals(LATEST_VERSION, userVersion())
         assertEquals(plants, readPlantsRaw())
         assertEquals(v4Events, readStoredEventsRaw()) // recorded_epoch_day and recorded_zone_id are NULL
         assertEquals(schedules, readSchedulesRaw())
@@ -541,7 +545,7 @@ class LeafdamMigrationTest {
         assertEquals(schedules, WateringScheduleRepository(v6).getAll())
         v6.close()
 
-        assertEquals(9L, userVersion())
+        assertEquals(LATEST_VERSION, userVersion())
         assertEquals(plants, readPlantsRaw())
         assertEquals(events, readStoredEventsRaw())
         assertEquals(schedules, readSchedulesRaw())
@@ -653,7 +657,7 @@ class LeafdamMigrationTest {
         assertEquals(EditResult.Refused(EditRefusal.UNKNOWN_CLOSED_DUE), watering.correct("e3", COMPLETED, 1))
         v7.close()
 
-        assertEquals(9L, userVersion())
+        assertEquals(LATEST_VERSION, userVersion())
         assertEquals(plants, readPlantsRaw())
         assertEquals(events, readStoredEventsRaw())
         assertEquals(schedules, readSchedulesRaw())
@@ -762,7 +766,7 @@ class LeafdamMigrationTest {
         assertEquals(emptyList(), GrowthRepository(v8).recordsFor(3))
         v8.close()
 
-        assertEquals(9L, userVersion())
+        assertEquals(LATEST_VERSION, userVersion())
         assertEquals(plants, readPlantsRaw())
         assertEquals(events, readStoredEventsRaw())
         assertEquals(v7Columns, readV7ColumnsRaw())
@@ -897,7 +901,7 @@ class LeafdamMigrationTest {
         v9.close()
 
         // On disk every V8 value is unchanged; plants only gained their owner.
-        assertEquals(9L, userVersion())
+        assertEquals(LATEST_VERSION, userVersion())
         assertEquals(v8.getValue("plants").map { it + "user-a" }, rowsRaw("plants"))
         (v8Tables - "plants").forEach { assertEquals(v8.getValue(it), rowsRaw(it), it) }
         assertEquals(listOf(listOf("0", "user-b")), rowsRaw("active_account"))
@@ -933,5 +937,87 @@ class LeafdamMigrationTest {
 
         assertEquals(8L, userVersion())
         v8Tables.forEach { assertEquals(v8.getValue(it), rowsRaw(it), it) }
+    }
+
+    private val v9Tables = v8Tables + "active_account"
+
+    /**
+     * A V9 file as account partitions left it: plant 1 and its records belong to user-a, plant 3
+     * and its records to user-b, user-a is shown. SQL from schemas/.../9.json.
+     */
+    private fun seedV9(): Map<String, List<List<String?>>> {
+        seedV8()
+        withRawConnection { connection ->
+            connection.execSQL("ALTER TABLE `plants` ADD COLUMN `user_id` TEXT")
+            connection.execSQL("CREATE TABLE IF NOT EXISTS `active_account` (`slot` INTEGER NOT NULL, `user_id` TEXT, PRIMARY KEY(`slot`))")
+            connection.execSQL(
+                "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'f94d916a3366f3c4dac4cf64c06b0e32')",
+            )
+            connection.execSQL("UPDATE plants SET user_id = 'user-a' WHERE id = 1")
+            connection.execSQL("UPDATE plants SET user_id = 'user-b' WHERE id = 3")
+            connection.execSQL("INSERT INTO active_account VALUES (0, 'user-a')")
+            connection.execSQL("PRAGMA user_version = 9")
+        }
+        return v9Tables.associateWith(::rowsRaw)
+    }
+
+    @Test
+    fun v9RecordsAreKeptAndEachAccountsRecordsGoToItsOwnQueueAfterMigratingToV10() = runBlocking {
+        val v9 = seedV9()
+        val v10 = openLatest()
+        val partitions = AccountPartitions(v10)
+        assertEquals(Partition.Account("user-a"), partitions.active())
+        assertEquals(listOf(Plant(1, "몬스테라", "거실")), PlantRepository(v10).getAll())
+        assertEquals(listOf("e1", "e2"), WateringRepository(v10).historyFor(1).map { it.id })
+        assertEquals(0L, countRows("sync_queue"), "the queue starts empty")
+        assertEquals(0L, countRows("sync_rows"))
+
+        // Signing in queues the account's records that never went to the server, parents first.
+        val serverA = FakeSyncServer(session = "user-a")
+        val queueA = ChangeQueue(v10, serverA) { 1799708400000 }
+        partitions.signedIn("user-a")
+        assertEquals(5, queueA.count("user-a"))
+        assertEquals(0, queueA.count("user-b"), "user-b's records wait for user-b")
+        partitions.signedIn("user-a")
+        assertEquals(5, queueA.count("user-a"), "queued once")
+        assertEquals(0, queueA.send("user-a"))
+        assertEquals(
+            listOf("plants", "watering_schedules", "care_events", "care_events", "growth_records"),
+            serverA.received.map { it.second.getValue("table_name").toString().trim('"') },
+        )
+        val legacy = serverA.rowsOf("care_events").single { it.getValue("recorded_on") is kotlinx.serialization.json.JsonNull }
+        assertEquals(serverTime(1797300000000), legacy.getValue("occurred_at").toString().trim('"'), "e1, recorded before V5")
+        assertTrue(legacy.getValue("recorded_zone_id") is kotlinx.serialization.json.JsonNull, "a V4 event keeps its unknown date")
+
+        partitions.show(Partition.Guest)
+        partitions.signedIn("user-b")
+        val serverB = FakeSyncServer(session = "user-b")
+        assertEquals(0, ChangeQueue(v10, serverB) { 1799708400000 }.send("user-b"))
+        assertEquals(listOf("스투키"), serverB.rowsOf("plants").map { it.getValue("name").toString().trim('"') })
+        assertEquals(4, serverB.received.size, "plant, schedule, its canceled event and the growth record (photo stays)")
+        assertTrue(serverA.received.none { it.second.toString().contains("스투키") }, "nothing of user-b went with user-a")
+        v10.close()
+
+        // On disk every V9 value is unchanged; only the shown account moved.
+        assertEquals(LATEST_VERSION, userVersion())
+        (v9Tables - "active_account").forEach { assertEquals(v9.getValue(it), rowsRaw(it), it) }
+        assertEquals(listOf(listOf("0", "user-b")), rowsRaw("active_account"))
+    }
+
+    @Test
+    fun missingV9ToV10MigrationFailsWithoutTouchingV9Records() = runBlocking {
+        val v9 = seedV9()
+
+        val withoutMigration = Room.databaseBuilder<LeafdamDatabase>(context, dbFile.absolutePath)
+            .setDriver(BundledSQLiteDriver())
+            .addMigrations(
+                MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9,
+            )
+            .build()
+        assertFailsWith<IllegalStateException> { PlantRepository(withoutMigration).getAll() }
+        withoutMigration.close()
+
+        assertEquals(9L, userVersion(), "still the V9 file")
+        v9Tables.forEach { assertEquals(v9.getValue(it), rowsRaw(it), it) }
     }
 }

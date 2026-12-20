@@ -91,4 +91,6 @@ dependencies {
     androidTestImplementation(libs.compose.ui.test.junit4)
     // Fake account server for the account switch tests (AccountSwitchTest).
     androidTestImplementation(libs.ktor.client.mock)
+    // The real HTTP engine with a hook that drops an answer (SyncLocalSupabaseTest, SYNC-03a).
+    androidTestImplementation(libs.ktor.client.okhttp)
 }
