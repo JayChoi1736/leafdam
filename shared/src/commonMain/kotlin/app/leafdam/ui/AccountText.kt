@@ -9,8 +9,22 @@ const val ERROR_PASSWORD = "비밀번호는 6자 이상이어야 해요."
 /** Every failure says local records are untouched (I-5): sign-in never deletes them. */
 const val KEPT_LOCAL = "이 기기의 기록은 그대로 있어요."
 
-const val MESSAGE_SIGNED_OUT = "로그아웃했어요. $KEPT_LOCAL"
+/** After sign-out the account's records are hidden, not deleted (CF-5, docs/account-partition.md). */
+const val MESSAGE_SIGNED_OUT = "로그아웃했어요. 이 계정의 기록은 이 기기에 남아 있고, 다시 로그인하면 보여요."
 const val MESSAGE_ACCOUNT_OFFLINE = "서버에 연결하지 못해 로그인 상태를 확인하지 못했어요. 기록은 이 기기에 계속 저장돼요."
+
+/** Under "그래도 로그아웃" (CF-5): where the unsent records stay and where they never go. */
+const val NOTE_SIGN_OUT_ANYWAY =
+    "그래도 로그아웃하면 보내지 못한 기록은 이 기기의 이 계정 칸에 남고, 이 계정으로 다시 로그인하면 보내요. 다른 계정으로는 보내지 않아요."
+
+/** Under "로그인하지 않고 계속 쓰기": the expired account's records are hidden until it signs in again. */
+const val NOTE_CONTINUE_SIGNED_OUT = "이 계정의 기록은 이 기기에 남고, 다시 로그인하면 보여요."
+
+/** CF-5: shown before signing out while [count] changes of the account wait to be sent. */
+fun unsentNotice(count: Int) = "아직 서버에 저장되지 않은 기록 ${count}건이 있어요. 동기화한 다음 로그아웃해 주세요."
+
+/** "동기화 후 로그아웃" could not send everything; the account stays signed in. */
+fun unsentLeftMessage(count: Int) = "기록 ${count}건을 아직 보내지 못해 로그아웃하지 않았어요. 인터넷 연결을 확인하고 다시 시도해 주세요."
 
 /** Matches the server minimum (supabase/config.toml `minimum_password_length`). */
 const val MIN_PASSWORD_LENGTH = 6

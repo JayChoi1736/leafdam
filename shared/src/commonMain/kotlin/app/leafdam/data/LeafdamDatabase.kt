@@ -14,37 +14,78 @@ import androidx.room.Query
 import androidx.room.RoomDatabase
 import androidx.room.RoomDatabaseConstructor
 import androidx.room.Upsert
+import androidx.room.immediateTransaction
 import androidx.room.migration.Migration
+import androidx.room.useWriterConnection
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
+import kotlinx.coroutines.flow.Flow
 
 const val LEAFDAM_DATABASE_FILE = "leafdam.db"
 
-/** [location] (V6) is where the plant stands, free text; null when not given. */
+/** The account whose records every query reads; NULL (or no row) means records made without an account (V9). */
+private const val ACTIVE_USER = "(SELECT user_id FROM active_account WHERE slot = 0)"
+
+/** Plants of the active partition (docs/account-partition.md). Every read and write of a plant's records goes through it. */
+internal const val VISIBLE_PLANT_IDS = "SELECT id FROM plants WHERE user_id IS $ACTIVE_USER"
+
+/**
+ * [location] (V6) is where the plant stands, free text; null when not given. [userId] (V9) is the
+ * account the plant and every record under it belong to, null for records made without an
+ * account (docs/account-partition.md).
+ */
 @Entity(tableName = "plants")
 internal data class PlantEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
     val location: String? = null,
+    @ColumnInfo(name = "user_id") val userId: String? = null,
 )
 
+/** Every query reads only the active partition: another account's plant is as good as missing. */
 @Dao
 internal interface PlantDao {
     @Insert
     suspend fun insert(plant: PlantEntity): Long
 
-    /** Returns the number of rows changed: 0 when no plant has [id]. */
-    @Query("UPDATE plants SET name = :name, location = :location WHERE id = :id")
+    /** Returns the number of rows changed: 0 when no plant of the active partition has [id]. */
+    @Query("UPDATE plants SET name = :name, location = :location WHERE id = :id AND user_id IS $ACTIVE_USER")
     suspend fun update(id: Long, name: String, location: String?): Int
 
-    @Query("SELECT * FROM plants WHERE id = :id")
+    @Query("SELECT * FROM plants WHERE id = :id AND user_id IS $ACTIVE_USER")
     suspend fun getById(id: Long): PlantEntity?
 
-    @Query("SELECT * FROM plants ORDER BY id")
+    @Query("SELECT * FROM plants WHERE user_id IS $ACTIVE_USER ORDER BY id")
     suspend fun getAll(): List<PlantEntity>
+}
+
+/**
+ * Whose records the app shows (V9): one row, [slot] 0. [userId] null means records made without
+ * an account. No row reads the same as a null [userId], so a new install starts there.
+ */
+@Entity(tableName = "active_account")
+internal data class ActiveAccountEntity(
+    @PrimaryKey val slot: Int = 0,
+    @ColumnInfo(name = "user_id") val userId: String?,
+)
+
+@Dao
+internal interface PartitionDao {
+    @Query("SELECT * FROM active_account WHERE slot = 0")
+    suspend fun active(): ActiveAccountEntity?
+
+    @Query("SELECT * FROM active_account WHERE slot = 0")
+    fun observeActive(): Flow<ActiveAccountEntity?>
+
+    @Upsert
+    suspend fun setActive(active: ActiveAccountEntity)
+
+    /** Gives every plant made without an account, with the records under it, to [userId]. Returns how many plants moved. */
+    @Query("UPDATE plants SET user_id = :userId WHERE user_id IS NULL")
+    suspend fun adoptGuestPlants(userId: String): Int
 }
 
 /**
@@ -81,31 +122,38 @@ internal data class WateringEventEntity(
     @ColumnInfo(name = "corrected_at_epoch_ms") val correctedAtEpochMillis: Long? = null,
 )
 
+/** Reads only events of the active partition's plants; the updates run after such a read in the same transaction. */
 @Dao
 internal interface WateringEventDao {
     /** Returns the new rowid, or -1 when an event with the same id already exists. */
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insert(event: WateringEventEntity): Long
 
-    @Query("SELECT * FROM watering_events WHERE plant_id = :plantId ORDER BY occurred_at_epoch_ms, id")
+    @Query(
+        "SELECT * FROM watering_events WHERE plant_id = :plantId AND plant_id IN ($VISIBLE_PLANT_IDS) " +
+            "ORDER BY occurred_at_epoch_ms, id",
+    )
     suspend fun getForPlant(plantId: Long): List<WateringEventEntity>
 
-    @Query("SELECT * FROM watering_events WHERE id = :id")
+    @Query("SELECT * FROM watering_events WHERE id = :id AND plant_id IN ($VISIBLE_PLANT_IDS)")
     suspend fun getById(id: String): WateringEventEntity?
 
     /** The plant's most recent event that is not canceled, by the same order as [getForPlant]. */
     @Query(
-        "SELECT * FROM watering_events WHERE plant_id = :plantId AND canceled_at_epoch_ms IS NULL " +
-            "ORDER BY occurred_at_epoch_ms DESC, id DESC LIMIT 1",
+        "SELECT * FROM watering_events WHERE plant_id = :plantId AND plant_id IN ($VISIBLE_PLANT_IDS) " +
+            "AND canceled_at_epoch_ms IS NULL ORDER BY occurred_at_epoch_ms DESC, id DESC LIMIT 1",
     )
     suspend fun latestActiveForPlant(plantId: Long): WateringEventEntity?
 
-    @Query("UPDATE watering_events SET canceled_at_epoch_ms = :at WHERE id = :id AND canceled_at_epoch_ms IS NULL")
+    @Query(
+        "UPDATE watering_events SET canceled_at_epoch_ms = :at " +
+            "WHERE id = :id AND canceled_at_epoch_ms IS NULL AND plant_id IN ($VISIBLE_PLANT_IDS)",
+    )
     suspend fun cancel(id: String, at: Long): Int
 
     @Query(
         "UPDATE watering_events SET kind = :kind, due_after_epoch_day = :dueAfter, corrected_at_epoch_ms = :at " +
-            "WHERE id = :id AND canceled_at_epoch_ms IS NULL",
+            "WHERE id = :id AND canceled_at_epoch_ms IS NULL AND plant_id IN ($VISIBLE_PLANT_IDS)",
     )
     suspend fun correct(id: String, kind: String, dueAfter: Long, at: Long): Int
 }
@@ -125,15 +173,16 @@ internal data class WateringScheduleEntity(
     @ColumnInfo(name = "next_due_epoch_day") val nextDueEpochDay: Long,
 )
 
+/** Reads only the active partition's schedules. */
 @Dao
 internal interface WateringScheduleDao {
     @Upsert
     suspend fun upsert(schedule: WateringScheduleEntity)
 
-    @Query("SELECT * FROM watering_schedules WHERE plant_id = :plantId")
+    @Query("SELECT * FROM watering_schedules WHERE plant_id = :plantId AND plant_id IN ($VISIBLE_PLANT_IDS)")
     suspend fun getForPlant(plantId: Long): WateringScheduleEntity?
 
-    @Query("SELECT * FROM watering_schedules ORDER BY plant_id")
+    @Query("SELECT * FROM watering_schedules WHERE plant_id IN ($VISIBLE_PLANT_IDS) ORDER BY plant_id")
     suspend fun getAll(): List<WateringScheduleEntity>
 }
 
@@ -177,34 +226,47 @@ internal data class GrowthPhotoEntity(
     @ColumnInfo(name = "added_at_epoch_ms") val addedAtEpochMillis: Long,
 )
 
+/** Reads only growth records of the active partition's plants; photo writes follow such a read in one transaction. */
 @Dao
 internal interface GrowthDao {
     @Insert
     suspend fun insertRecord(record: GrowthRecordEntity)
 
-    @Query("UPDATE growth_records SET epoch_day = :epochDay, memo = :memo, updated_at_epoch_ms = :at WHERE id = :id")
+    @Query(
+        "UPDATE growth_records SET epoch_day = :epochDay, memo = :memo, updated_at_epoch_ms = :at " +
+            "WHERE id = :id AND plant_id IN ($VISIBLE_PLANT_IDS)",
+    )
     suspend fun updateRecord(id: String, epochDay: Long, memo: String, at: Long): Int
 
-    @Query("SELECT * FROM growth_records WHERE id = :id")
+    @Query("SELECT * FROM growth_records WHERE id = :id AND plant_id IN ($VISIBLE_PLANT_IDS)")
     suspend fun getRecord(id: String): GrowthRecordEntity?
 
     /** Newest date first; on the same date the later written first. */
-    @Query("SELECT * FROM growth_records WHERE plant_id = :plantId ORDER BY epoch_day DESC, created_at_epoch_ms DESC, id DESC")
+    @Query(
+        "SELECT * FROM growth_records WHERE plant_id = :plantId AND plant_id IN ($VISIBLE_PLANT_IDS) " +
+            "ORDER BY epoch_day DESC, created_at_epoch_ms DESC, id DESC",
+    )
     suspend fun recordsForPlant(plantId: Long): List<GrowthRecordEntity>
 
     @Insert
     suspend fun insertPhoto(photo: GrowthPhotoEntity)
 
-    @Query("SELECT * FROM growth_photos WHERE record_id = :recordId")
+    @Query(
+        "SELECT * FROM growth_photos WHERE record_id = :recordId " +
+            "AND record_id IN (SELECT id FROM growth_records WHERE plant_id IN ($VISIBLE_PLANT_IDS))",
+    )
     suspend fun photoForRecord(recordId: String): GrowthPhotoEntity?
 
     @Query(
         "SELECT growth_photos.* FROM growth_photos JOIN growth_records ON growth_records.id = growth_photos.record_id " +
-            "WHERE growth_records.plant_id = :plantId",
+            "WHERE growth_records.plant_id = :plantId AND growth_records.plant_id IN ($VISIBLE_PLANT_IDS)",
     )
     suspend fun photosForPlant(plantId: Long): List<GrowthPhotoEntity>
 
-    @Query("DELETE FROM growth_photos WHERE id = :id")
+    @Query(
+        "DELETE FROM growth_photos WHERE id = :id " +
+            "AND record_id IN (SELECT id FROM growth_records WHERE plant_id IN ($VISIBLE_PLANT_IDS))",
+    )
     suspend fun deletePhoto(id: String): Int
 }
 
@@ -305,6 +367,21 @@ val MIGRATION_7_8 = object : Migration(7, 8) {
 }
 
 /**
+ * V8 -> V9 splits local records by account (docs/account-partition.md). Every existing plant was
+ * made before accounts split anything, so it gets no account (user_id NULL) and the first account
+ * to sign in takes it over (AB-1). Nothing else changes; a new, empty active_account table means
+ * no account is active. Result matches schemas/.../9.json.
+ */
+val MIGRATION_8_9 = object : Migration(8, 9) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL("ALTER TABLE `plants` ADD COLUMN `user_id` TEXT")
+        connection.execSQL(
+            "CREATE TABLE IF NOT EXISTS `active_account` (`slot` INTEGER NOT NULL, `user_id` TEXT, PRIMARY KEY(`slot`))",
+        )
+    }
+}
+
+/**
  * Local store. Schema history lives in shared/schemas; bump [version] only together with a
  * Migration and a migration test. No destructive fallback: a missing migration must fail loudly
  * instead of wiping records (docs/local-schema-migration-recovery.md M-4, MF-04).
@@ -312,9 +389,9 @@ val MIGRATION_7_8 = object : Migration(7, 8) {
 @Database(
     entities = [
         PlantEntity::class, WateringEventEntity::class, WateringScheduleEntity::class,
-        GrowthRecordEntity::class, GrowthPhotoEntity::class,
+        GrowthRecordEntity::class, GrowthPhotoEntity::class, ActiveAccountEntity::class,
     ],
-    version = 8,
+    version = 9,
 )
 @ConstructedBy(LeafdamDatabaseConstructor::class)
 abstract class LeafdamDatabase : RoomDatabase() {
@@ -322,7 +399,12 @@ abstract class LeafdamDatabase : RoomDatabase() {
     internal abstract fun wateringEventDao(): WateringEventDao
     internal abstract fun wateringScheduleDao(): WateringScheduleDao
     internal abstract fun growthDao(): GrowthDao
+    internal abstract fun partitionDao(): PartitionDao
 }
+
+/** Runs [block] in one write transaction; DAO calls inside it use that transaction. */
+internal suspend fun <T> LeafdamDatabase.write(block: suspend () -> T): T =
+    useWriterConnection { connection -> connection.immediateTransaction { block() } }
 
 @Suppress("KotlinNoActualForExpect")
 expect object LeafdamDatabaseConstructor : RoomDatabaseConstructor<LeafdamDatabase> {
@@ -332,5 +414,7 @@ expect object LeafdamDatabaseConstructor : RoomDatabaseConstructor<LeafdamDataba
 fun RoomDatabase.Builder<LeafdamDatabase>.buildLeafdamDatabase(): LeafdamDatabase =
     setDriver(BundledSQLiteDriver())
         .setQueryCoroutineContext(Dispatchers.IO)
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
+        .addMigrations(
+            MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9,
+        )
         .build()

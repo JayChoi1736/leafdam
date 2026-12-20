@@ -49,6 +49,17 @@ class AccountTextTest {
     }
 
     @Test
+    fun signOutWithUnsentChangesSaysHowManyAndWhereTheyStay() {
+        assertEquals("아직 서버에 저장되지 않은 기록 3건이 있어요. 동기화한 다음 로그아웃해 주세요.", unsentNotice(3))
+        assertEquals("기록 1건을 아직 보내지 못해 로그아웃하지 않았어요. 인터넷 연결을 확인하고 다시 시도해 주세요.", unsentLeftMessage(1))
+        assertTrue("이 계정으로 다시 로그인하면 보내요" in NOTE_SIGN_OUT_ANYWAY)
+        assertTrue("다른 계정으로는 보내지 않아요" in NOTE_SIGN_OUT_ANYWAY)
+        // Signing out hides the account's records; it never says they are gone or still on screen.
+        assertTrue("다시 로그인하면 보여요" in MESSAGE_SIGNED_OUT)
+        assertFalse(KEPT_LOCAL in MESSAGE_SIGNED_OUT)
+    }
+
+    @Test
     fun blankSettingsTurnAccountsOffAndAMissingGoogleClientHidesGoogle() {
         assertFalse(ServerConfig("", "").remoteEnabled)
         assertFalse(ServerConfig("http://10.0.2.2:54321", "").remoteEnabled)

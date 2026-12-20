@@ -2,7 +2,6 @@ package app.leafdam.data
 
 import android.content.Context
 import androidx.room.Room
-import androidx.sqlite.SQLiteException
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
 import kotlin.test.AfterTest
@@ -87,7 +86,7 @@ class WateringScheduleRepositoryTest {
         val db = open()
         val schedules = WateringScheduleRepository(db)
 
-        assertFailsWith<SQLiteException> { schedules.save(WateringSchedule(plantId = 404, 7, 20_805)) }
+        assertFailsWith<IllegalStateException> { schedules.save(WateringSchedule(plantId = 404, 7, 20_805)) }
 
         assertNull(schedules.scheduleFor(404))
         db.close()

@@ -26,7 +26,10 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -56,15 +59,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.leafdam.auth.Accounts
 import app.leafdam.auth.GoogleIdTokens
+import app.leafdam.data.AccountPartitions
 import app.leafdam.data.GrowthPhoto
 import app.leafdam.data.GrowthPhotos
 import app.leafdam.data.GrowthRecord
 import app.leafdam.data.GrowthRepository
 import app.leafdam.data.GrowthSaveResult
 import app.leafdam.data.LeafdamDatabase
+import app.leafdam.data.Partition
 import app.leafdam.data.PhotoPick
 import app.leafdam.data.Plant
 import app.leafdam.data.PlantRepository
+import app.leafdam.data.UnsentChanges
 import app.leafdam.data.WateringEvent
 import app.leafdam.data.WateringEventKind
 import app.leafdam.data.WateringEventKind.COMPLETED
@@ -169,6 +175,14 @@ class Navigator(initial: List<Screen> = listOf(Screen.Home)) {
         return true
     }
 
+    /**
+     * Drops every screen but home, keeping the account screen on top when it is open, so the
+     * next partition never lands on the last one's screens (ACC-03, ACC-05).
+     */
+    fun showHome() {
+        stack = if (current == Screen.Account) listOf(Screen.Home, Screen.Account) else listOf(Screen.Home)
+    }
+
     companion object {
         val Saver = listSaver<Navigator, String>(
             save = { navigator -> navigator.stack.map(::encode) },
@@ -231,6 +245,10 @@ internal val ErrorStyle = TextStyle(fontSize = 15.sp, color = ErrorColor)
  * [accounts] is null when no server is configured; the account entry is then hidden and the app
  * works with local records only. [google] is null when no Google web client ID is configured, which
  * hides the Google button (docs/auth-client.md).
+ *
+ * Every screen but the account screen shows only the active partition (docs/account-partition.md).
+ * When it switches, those screens start over from home with nothing kept from the last partition.
+ * [unsent] counts and sends an account's waiting changes before it signs out (CF-5).
  */
 @Composable
 fun App(
@@ -243,41 +261,65 @@ fun App(
     notifications: NotificationUi = NotificationUi.None,
     accounts: Accounts? = null,
     google: GoogleIdTokens? = null,
+    unsent: UnsentChanges = UnsentChanges.None,
 ) {
     val plants = remember(database) { PlantRepository(database) }
     val schedules = remember(database) { WateringScheduleRepository(database) }
     val watering = remember(database) { WateringRepository(database) }
     val growth = remember(database) { GrowthRepository(database) }
+    val partitions = remember(database) { AccountPartitions(database) }
+    val partition by remember(partitions) { partitions.activeFlow() }.collectAsState(initial = null)
+    // The partition the screens below were built for, and a key that changes only when it switches:
+    // the first read at start changes nothing, so the first screen is drawn as soon as before.
+    var shownPartition by remember { mutableStateOf<Partition?>(null) }
+    var switches by remember { mutableIntStateOf(0) }
+    LaunchedEffect(partition) {
+        val now = partition ?: return@LaunchedEffect
+        if (shownPartition != null && shownPartition != now) {
+            navigator.showHome()
+            switches++
+        }
+        shownPartition = now
+    }
     Box(
         modifier = Modifier.fillMaxSize().background(Color.White).windowInsetsPadding(WindowInsets.safeDrawing)
             .testTag(APP_ROOT_TAG),
     ) {
-        when (val screen = navigator.current) {
-            Screen.Home -> HomeScreen(plants, schedules, watering, clock, refreshKey, today, navigator, notifications, accounts)
-            Screen.AddPlant -> PlantForm(
-                title = "식물 추가",
-                initial = null,
-                onSave = { plants.add(it.name, it.location) },
-                navigator = navigator,
-            )
-            is Screen.PlantDetail ->
-                PlantDetailScreen(screen.plantId, plants, schedules, watering, growth, photos, refreshKey, today, navigator)
-            is Screen.EditPlant -> {
-                val plant = produceState<Plant?>(null, screen.plantId) { value = plants.get(screen.plantId) }.value
-                if (plant != null) {
-                    PlantForm(
-                        title = "이름·장소 수정",
-                        initial = plant,
-                        onSave = { plants.update(plant.copy(name = it.name, location = it.location)) },
-                        navigator = navigator,
-                    )
+        val screen = navigator.current
+        if (screen == Screen.Account) {
+            AccountScreen(accounts, google, navigator, partitions, unsent)
+            return@Box
+        }
+        // A switch reached the screen: nothing of the last partition's screens is drawn again.
+        if (partition != null && shownPartition != null && partition != shownPartition) return@Box
+        key(switches) {
+            when (screen) {
+                Screen.Home -> HomeScreen(plants, schedules, watering, clock, refreshKey, today, navigator, notifications, accounts)
+                Screen.AddPlant -> PlantForm(
+                    title = "식물 추가",
+                    initial = null,
+                    onSave = { plants.add(it.name, it.location) },
+                    navigator = navigator,
+                )
+                is Screen.PlantDetail ->
+                    PlantDetailScreen(screen.plantId, plants, schedules, watering, growth, photos, refreshKey, today, navigator)
+                is Screen.EditPlant -> {
+                    val plant = produceState<Plant?>(null, screen.plantId) { value = plants.get(screen.plantId) }.value
+                    if (plant != null) {
+                        PlantForm(
+                            title = "이름·장소 수정",
+                            initial = plant,
+                            onSave = { plants.update(plant.copy(name = it.name, location = it.location)) },
+                            navigator = navigator,
+                        )
+                    }
                 }
+                is Screen.EditSchedule ->
+                    ScheduleForm(screen.plantId, plants, schedules, clock, today, navigator, notifications.onScheduleSaved)
+                is Screen.EditEvent -> EditEventScreen(screen.plantId, plants, schedules, watering, clock, today, navigator)
+                is Screen.EditGrowth -> GrowthForm(screen.plantId, screen.recordId, plants, growth, photos, clock, navigator)
+                Screen.Account -> Unit
             }
-            is Screen.EditSchedule ->
-                ScheduleForm(screen.plantId, plants, schedules, clock, today, navigator, notifications.onScheduleSaved)
-            is Screen.EditEvent -> EditEventScreen(screen.plantId, plants, schedules, watering, clock, today, navigator)
-            is Screen.EditGrowth -> GrowthForm(screen.plantId, screen.recordId, plants, growth, photos, clock, navigator)
-            Screen.Account -> AccountScreen(accounts, google, navigator)
         }
     }
 }

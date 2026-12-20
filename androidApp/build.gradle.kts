@@ -89,4 +89,6 @@ dependencies {
 
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.compose.ui.test.junit4)
+    // Fake account server for the account switch tests (AccountSwitchTest).
+    androidTestImplementation(libs.ktor.client.mock)
 }

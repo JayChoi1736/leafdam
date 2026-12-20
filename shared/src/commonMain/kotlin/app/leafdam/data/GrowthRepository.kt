@@ -1,8 +1,5 @@
 package app.leafdam.data
 
-import androidx.room.immediateTransaction
-import androidx.room.useWriterConnection
-
 /** Longest memo a growth record keeps, in characters. */
 const val MAX_GROWTH_MEMO_LENGTH = 2000
 
@@ -42,17 +39,19 @@ sealed interface GrowthSaveResult {
 }
 
 /**
- * Saves and reads growth records from the local store only; no remote calls, no image bytes.
- * Every write runs in one transaction and never touches plants, watering history or schedules.
+ * Saves and reads growth records of the active partition's plants from the local store only; no
+ * remote calls, no image bytes. Every write runs in one transaction and never touches plants,
+ * watering history or schedules.
  */
 class GrowthRepository(private val database: LeafdamDatabase) {
     private val dao = database.growthDao()
+    private val plants = database.plantDao()
 
     /**
      * Creates record [id] of plant [plantId] or, when it exists, replaces its date, memo and
      * photo. Saving the same values again changes nothing but the update time. [photo] null
      * removes a previous photo. Rejects a blank id, a memo longer than [MAX_GROWTH_MEMO_LENGTH]
-     * and a record with neither memo nor photo. Fails if the plant does not exist.
+     * and a record with neither memo nor photo. Fails if the plant is not in the active partition.
      */
     suspend fun save(
         id: String,
@@ -65,21 +64,20 @@ class GrowthRepository(private val database: LeafdamDatabase) {
         require(id.isNotBlank()) { "Growth record id must not be blank" }
         require(memo.length <= MAX_GROWTH_MEMO_LENGTH) { "Memo longer than $MAX_GROWTH_MEMO_LENGTH" }
         require(memo.isNotBlank() || photo != null) { "A growth record needs a memo or a photo" }
-        return database.useWriterConnection { connection ->
-            connection.immediateTransaction {
-                val existing = dao.getRecord(id)
-                if (existing != null && existing.plantId != plantId) return@immediateTransaction GrowthSaveResult.OtherPlant
-                if (existing == null) {
-                    dao.insertRecord(GrowthRecordEntity(id, plantId, epochDay, memo, nowMillis, null))
-                } else {
-                    check(dao.updateRecord(id, epochDay, memo, nowMillis) == 1)
-                }
-                val previous = dao.photoForRecord(id)
-                val dropped = previous?.takeIf { it.id != photo?.id }
-                if (dropped != null) check(dao.deletePhoto(dropped.id) == 1)
-                if (photo != null && previous?.id != photo.id) dao.insertPhoto(photo.toEntity(id))
-                GrowthSaveResult.Saved(checkNotNull(load(id)), dropped?.id)
+        return database.write {
+            checkNotNull(plants.getById(plantId)) { "No plant with id $plantId" }
+            val existing = dao.getRecord(id)
+            if (existing != null && existing.plantId != plantId) return@write GrowthSaveResult.OtherPlant
+            if (existing == null) {
+                dao.insertRecord(GrowthRecordEntity(id, plantId, epochDay, memo, nowMillis, null))
+            } else {
+                check(dao.updateRecord(id, epochDay, memo, nowMillis) == 1)
             }
+            val previous = dao.photoForRecord(id)
+            val dropped = previous?.takeIf { it.id != photo?.id }
+            if (dropped != null) check(dao.deletePhoto(dropped.id) == 1)
+            if (photo != null && previous?.id != photo.id) dao.insertPhoto(photo.toEntity(id))
+            GrowthSaveResult.Saved(checkNotNull(load(id)), dropped?.id)
         }
     }
 

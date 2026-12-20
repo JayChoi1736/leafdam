@@ -5,8 +5,10 @@ import android.app.NotificationManager
 import android.content.Context
 import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
+import app.leafdam.data.AccountPartitions
 import app.leafdam.data.CloseResult
 import app.leafdam.data.LEAFDAM_DATABASE_FILE
+import app.leafdam.data.Partition
 import app.leafdam.data.PlantRepository
 import app.leafdam.data.WateringEventKind
 import app.leafdam.data.WateringRepository
@@ -99,6 +101,20 @@ class WateringRemindersTest {
         val ours = notifications.activeNotifications.filter { it.notification.channelId == WateringReminders.CHANNEL_ID }
         shownCount += ours.size
         notifications.cancelAll()
+        // cancelAll is handled later on the notification service's thread; until then the same notification
+        // would be counted again by the next call.
+        awaitShownIds(emptyList())
+    }
+
+    /** Ids of the reminders on screen now. */
+    private fun shownIds(): List<Int> =
+        notifications.activeNotifications.filter { it.notification.channelId == WateringReminders.CHANNEL_ID }.map { it.id }.sorted()
+
+    /** Waits up to 5 s for the shown reminders to be [expected]: posting and canceling are both handled asynchronously. */
+    private fun awaitShownIds(expected: List<Int>) {
+        val deadline = System.currentTimeMillis() + 5_000
+        while (shownIds() != expected && System.currentTimeMillis() < deadline) Thread.sleep(20)
+        assertEquals(expected, shownIds())
     }
 
     private fun alarmOf(plantId: Long): Pair<Long, Long>? = WateringReminders.pendingAlarms(context)[plantId]
@@ -217,4 +233,65 @@ class WateringRemindersTest {
         at("2027-01-15T00:00:00Z")
         assertEquals(1, shownCount)
     }
+
+    /** ACC-03, ACC-05: after a switch the last account's alarms are gone and its shown reminder is taken back. */
+    @Test
+    fun anotherAccountsRemindersAreCanceledAndComeBackWithoutRepeating() {
+        val partitions = AccountPartitions(database)
+        runBlocking { partitions.signedIn("user-a") }
+        val dueToday = seed(3, "2027-01-12")
+        val dueLater = seed(7, "2027-01-14")
+        now.set(ms("2027-01-12T00:00:00Z")) // Seoul 09:00
+        sync()
+        awaitShownIds(listOf(dueToday.hashCode()))
+        assertTrue(WateringReminders.hasAlarm(context, dueLater))
+
+        runBlocking { partitions.signedIn("user-b") }
+        sync()
+        awaitShownIds(emptyList())
+        assertFalse(WateringReminders.hasAlarm(context, dueLater))
+        assertEquals(emptyMap<Long, Pair<Long, Long>>(), WateringReminders.pendingAlarms(context))
+
+        // Back on A the alarm returns, and the reminder already shown today is not shown again (NP-8).
+        runBlocking { partitions.signedIn("user-a") }
+        sync()
+        assertTrue(WateringReminders.hasAlarm(context, dueLater))
+        Thread.sleep(500) // a repeated post would be on screen by now
+        assertEquals(emptyList<Int>(), shownIds())
+    }
+
+    /**
+     * ACC-05: A's reminder, left in the tray and recomputed on A [daysLater] days after it was shown, is taken
+     * back once [switch] makes another partition active. The record that stops a repeat is kept only two days
+     * past the due day, so from the third day only the tray still knows the reminder is there.
+     */
+    private fun reminderLeftInTheTrayIsTakenBack(daysLater: Int, switch: suspend AccountPartitions.() -> Unit) {
+        val partitions = AccountPartitions(database)
+        runBlocking { partitions.signedIn("user-a") }
+        val p1 = seed(3, "2027-01-12")
+        now.set(ms("2027-01-12T00:00:00Z")) // Seoul 09:00
+        sync()
+        awaitShownIds(listOf(p1.hashCode()))
+
+        now.set(ms("2027-01-12T00:00:00Z") + daysLater * 86_400_000L)
+        sync()
+        awaitShownIds(listOf(p1.hashCode())) // still on A, not dismissed, not shown again
+        assertEquals(daysLater <= 2, Occurrence(p1, day("2027-01-12")) in WateringReminders.notified(context))
+
+        runBlocking { partitions.switch() }
+        sync()
+        awaitShownIds(emptyList())
+    }
+
+    @Test
+    fun aReminderShownTodayIsTakenBackOnSignOut() =
+        reminderLeftInTheTrayIsTakenBack(0) { show(Partition.Guest) }
+
+    @Test
+    fun aReminderShownThreeDaysAgoIsTakenBackOnSignOut() =
+        reminderLeftInTheTrayIsTakenBack(3) { show(Partition.Guest) }
+
+    @Test
+    fun aReminderShownThreeDaysAgoIsTakenBackForAnotherAccount() =
+        reminderLeftInTheTrayIsTakenBack(3) { signedIn("user-b") }
 }

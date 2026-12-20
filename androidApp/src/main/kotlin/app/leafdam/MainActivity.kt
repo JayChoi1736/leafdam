@@ -27,10 +27,13 @@ import app.leafdam.auth.Accounts
 import app.leafdam.auth.GoogleIdTokens
 import app.leafdam.auth.KeystoreSecretStore
 import app.leafdam.auth.ServerConfig
+import app.leafdam.data.AccountPartitions
 import app.leafdam.data.AndroidGrowthPhotos
 import app.leafdam.data.LeafdamDatabase
+import app.leafdam.data.UnsentChanges
 import app.leafdam.data.buildLeafdamDatabase
 import app.leafdam.data.leafdamDatabaseBuilder
+import io.ktor.client.engine.HttpClientEngine
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -50,6 +53,14 @@ object LeafdamEnvironment {
     @Volatile
     var googleSignIn: (Context, String) -> GoogleIdTokens = { activity, clientId -> GoogleCredentials(activity, clientId) }
 
+    /** Waiting changes per account (CF-5); the change queue replaces [UnsentChanges.None]. Tests swap in a fake. */
+    @Volatile
+    var unsentChanges: UnsentChanges = UnsentChanges.None
+
+    /** HTTP engine of the account client; null is the platform engine. Tests answer with a fake server. */
+    @Volatile
+    var httpEngine: HttpClientEngine? = null
+
     private var database: LeafdamDatabase? = null
     private var accounts: Accounts? = null
 
@@ -67,7 +78,7 @@ object LeafdamEnvironment {
     @Synchronized
     fun accounts(context: Context): Accounts? {
         if (!serverConfig.remoteEnabled) return null
-        return accounts ?: Accounts(serverConfig, KeystoreSecretStore(context)).also { accounts = it }
+        return accounts ?: Accounts(serverConfig, KeystoreSecretStore(context), httpEngine).also { accounts = it }
     }
 
     /** Drops the account client as a process restart would; the session stays in the secure store. */
@@ -95,9 +106,12 @@ class MainActivity : ComponentActivity() {
         val photos = AndroidGrowthPhotos(this)
         val clock = LeafdamEnvironment.clock
         val accounts = LeafdamEnvironment.accounts(this)
+        val unsent = LeafdamEnvironment.unsentChanges
         val config = LeafdamEnvironment.serverConfig
         // The Google button shows only with a web client ID (docs/auth-client.md).
         val google = if (config.googleEnabled) LeafdamEnvironment.googleSignIn(this, config.googleWebClientId) else null
+        // The active partition follows the account (docs/account-partition.md); without a server it stays as stored.
+        if (accounts != null) lifecycleScope.launch { followAccounts(accounts.state, AccountPartitions(database), unsent) }
         // WD-7: while the activity is started, today follows midnight and zone or clock changes at once.
         val today = mutableStateOf(clock.today())
         lifecycleScope.launch {
@@ -110,9 +124,10 @@ class MainActivity : ComponentActivity() {
             BackHandler(enabled = navigator.canGoBack) { navigator.back() }
             // Each resume: the zone, clock or permission may have changed while the app was away.
             LaunchedEffect(resumeCount) { WateringReminders.sync(applicationContext) }
-            // Every schedule write (save, complete, snooze, skip, record edit) moves or closes an occurrence.
+            // Every schedule write (save, complete, snooze, skip, record edit) moves or closes an occurrence,
+            // and another partition has other plants to remind about.
             LaunchedEffect(database) {
-                database.invalidationTracker.createFlow("watering_schedules", emitInitialState = false)
+                database.invalidationTracker.createFlow("watering_schedules", "active_account", emitInitialState = false)
                     .collect { WateringReminders.sync(applicationContext) }
             }
             App(
@@ -125,6 +140,7 @@ class MainActivity : ComponentActivity() {
                 NotificationUi(notificationsBlocked, ::openNotificationSettings, ::onScheduleSaved),
                 accounts,
                 google,
+                unsent,
             )
         }
     }

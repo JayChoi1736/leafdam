@@ -2,7 +2,8 @@
 # The app's account flow on an emulator against the running local Supabase (docs/auth-client.md):
 # sign-up, confirmation from the local Mailpit inbox, sign-in, session restored after a restart,
 # sign-out, and signing in again after the server revoked the session, refusing another account on
-# that screen first (AuthLocalSupabaseTest).
+# that screen first, and two accounts on one device seeing only their own plants
+# (docs/account-partition.md, AuthLocalSupabaseTest).
 #
 # Needs `supabase start` first, JDK 17+ and an Android SDK (ANDROID_HOME). The stack's URL and public
 # anon key go to the build through environment variables only; nothing is written to the repository.
@@ -46,7 +47,7 @@ fi
 suite=$(grep -o '<testsuite name="app.leafdam.AuthLocalSupabaseTest"[^>]*>' "$report" || true)
 count() { printf '%s' "$suite" | sed -n "s/.* $1=\"\([0-9]*\)\".*/\1/p"; }
 echo "AuthLocalSupabaseTest: tests=$(count tests) skipped=$(count skipped) failures=$(count failures) errors=$(count errors)"
-if [ -z "$suite" ] || [ "$(count tests)" -lt 2 ] || [ "$(count skipped)" != 0 ] || [ "$(count failures)" != 0 ] || [ "$(count errors)" != 0 ]; then
+if [ -z "$suite" ] || [ "$(count tests)" -lt 3 ] || [ "$(count skipped)" != 0 ] || [ "$(count failures)" != 0 ] || [ "$(count errors)" != 0 ]; then
   echo "FAIL" >&2
   exit 1
 fi
