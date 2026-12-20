@@ -7,8 +7,10 @@ Signs up two accounts A and B by email, confirms them through the local Mailpit 
 A create one row in every table and one photo. Then B (and a request without a session) tries
 to read, change and delete them, and every refusal is compared with the refusal for a target
 that does not exist: status and body must be identical, so a refusal never tells whether the
-target exists (docs/account-data-boundary.md section 5). Finally A's rows and photo bytes are
-read back unchanged. Prints one line per check and exits 1 if any check failed.
+target exists (docs/account-data-boundary.md section 5). The two limited exceptions, Storage
+many-object delete and folder list, must answer exactly `200 []` for both targets
+(docs/supabase-local.md). Finally A's rows and photo bytes are read back unchanged. Prints one
+line per check and exits 1 if any check failed.
 
 The stack keeps the two test accounts and their rows; `supabase db reset` clears them.
 """
@@ -241,12 +243,51 @@ same_refusal("AC-07 signed-out delete of A's photo", call("DELETE", obj(photo_pa
 same_refusal("AC-04 B moves A's photo into B's folder",
              call("POST", f"{STORAGE}/object/move", b, {"bucketId": "growth-photos", "sourceKey": photo_path, "destinationKey": f"{b_id}/m.jpg"}),
              call("POST", f"{STORAGE}/object/move", b, {"bucketId": "growth-photos", "sourceKey": missing, "destinationKey": f"{b_id}/m.jpg"}), 400)
-same_refusal("AC-04 B's many-object delete of A's photo removes nothing, as for a missing key",
-             call("DELETE", f"{STORAGE}/object/growth-photos", b, {"prefixes": [photo_path]}),
-             call("DELETE", f"{STORAGE}/object/growth-photos", b, {"prefixes": [missing]}), 200)
-same_refusal("AC-07 signed-out many-object delete of A's photo removes nothing, as for a missing key",
-             call("DELETE", f"{STORAGE}/object/growth-photos", None, {"prefixes": [photo_path]}),
-             call("DELETE", f"{STORAGE}/object/growth-photos", None, {"prefixes": [missing]}), 200)
+
+
+# Limited exception (docs/supabase-local.md): many-object delete and folder list answer exactly
+# `200 []` for A's key or folder and for a missing one alike, and remove or show nothing. They are
+# not refusals, so clients never read them as a permission answer. A's own calls come first so an
+# endpoint that always answered [] could not pass.
+def bulk_delete(token, key):
+    return call("DELETE", f"{STORAGE}/object/growth-photos", token, {"prefixes": [key]})
+
+
+def list_folder(token, folder, search=""):
+    return call("POST", f"{STORAGE}/object/list/growth-photos", token, {"prefix": folder, "search": search, "limit": 100})
+
+
+def names(response):
+    status, text = response
+    return status, [entry["name"] for entry in json.loads(text)] if status == 200 else text
+
+
+def same_empty(name, foreign, missing):
+    try:
+        empty = json.loads(foreign[1]) == []
+    except ValueError:
+        empty = False
+    check(f"{name}: exactly 200 [], same as for a missing target", foreign[0] == 200 and empty and foreign == missing,
+          f"existing {foreign[0]} {foreign[1][:200]!r} / missing {missing[0]} {missing[1][:200]!r}")
+
+
+photo_name, missing_name, ghost_folder = photo_path.split("/")[1], missing.split("/")[1], new_id()
+check("AC-02 A lists own folder and sees the photo", names(list_folder(a, a_id)) == (200, [photo_name]),
+      str(names(list_folder(a, a_id))))
+spare = f"{a_id}/{new_id()}.jpg"
+status, _ = call("POST", obj(spare), a, raw=photo_bytes, headers=jpeg)
+removed = names(bulk_delete(a, spare)) if status == 200 else (status, "spare upload failed")
+check("AC-02 A's many-object delete removes own spare photo", removed == (200, [spare]), str(removed))
+for who, token in (("AC-04 B", b), ("AC-07 signed-out", None)):
+    same_empty(f"{who} many-object delete of A's photo", bulk_delete(token, photo_path), bulk_delete(token, missing))
+    same_empty(f"{who} folder list of A's folder", list_folder(token, a_id), list_folder(token, ghost_folder))
+    same_empty(f"{who} folder list searching A's photo name",
+               list_folder(token, a_id, photo_name), list_folder(token, a_id, missing_name))
+status, got = call("GET", f"{STORAGE}/object/authenticated/growth-photos/{photo_path}", a)
+check("A's photo bytes are unchanged after the many-object deletes and lists", status == 200 and got == photo_bytes,
+      f"HTTP {status}")
+check("A's folder still lists only the photo", names(list_folder(a, a_id)) == (200, [photo_name]),
+      str(names(list_folder(a, a_id))))
 
 
 # The S3 protocol is off (supabase/config.toml). When it was on, B's signed S3 delete got 403 for
