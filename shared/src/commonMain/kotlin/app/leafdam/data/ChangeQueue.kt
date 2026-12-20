@@ -1,0 +1,513 @@
+package app.leafdam.data
+
+import androidx.room.ColumnInfo
+import androidx.room.Dao
+import androidx.room.Entity
+import androidx.room.Index
+import androidx.room.Insert
+import androidx.room.PrimaryKey
+import androidx.room.Query
+import app.leafdam.auth.AccountState
+import kotlin.coroutines.cancellation.CancellationException
+import kotlin.time.Instant
+import kotlin.uuid.ExperimentalUuidApi
+import kotlin.uuid.Uuid
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.datetime.LocalDate
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+
+/** The server table (rpc/sync_write `table_name`) a local row goes to. Photos are not sent yet. */
+internal enum class SyncTable(val stored: String) {
+    PLANTS("plants"),
+    SCHEDULES("watering_schedules"),
+    CARE_EVENTS("care_events"),
+    GROWTH_RECORDS("growth_records"),
+}
+
+/** Where a local change stands on its way to the server (docs/sync-push.md). A row with no state is on the server, or has no account. */
+enum class SyncState(internal val stored: String) {
+    /** Saved on this device, not sent yet. */
+    WAITING("waiting"),
+
+    /** The last try did not go through; it is tried again after a wait that doubles each time. */
+    FAILED("failed"),
+
+    /** The server kept another version of the row (CF-1, CF-2). Waits for the user; later changes of the row wait too. */
+    CONFLICT("conflict"),
+}
+
+/**
+ * The server id of a local row and the `server_version` the server last confirmed for it (V10).
+ * [localId] is the row's local key as text (a plant's number). A schedule shares its plant's server
+ * id: there is one per plant, and the server keys each table on its own.
+ */
+@Entity(
+    tableName = "sync_rows",
+    primaryKeys = ["table_name", "local_id"],
+    indices = [Index(value = ["table_name", "server_id"], unique = true)],
+)
+internal data class SyncRowEntity(
+    @ColumnInfo(name = "table_name") val table: String,
+    @ColumnInfo(name = "local_id") val localId: String,
+    @ColumnInfo(name = "server_id") val serverId: String,
+    @ColumnInfo(name = "server_version") val serverVersion: Long? = null,
+)
+
+/**
+ * A change of one local row the server has not confirmed (V10). [userId] owned the row when it
+ * changed and is the only account whose session sends it (I-2). [requestId] is the sync_write
+ * idempotency key. [request] stays null until the first send, then holds the request exactly as
+ * sent, so every resend is the same request (SYNC-03, SYNC-04); a later change of the row becomes a
+ * new item, sent after this one. [answer] is the server's conflict answer, kept for the conflict screen.
+ */
+@Entity(tableName = "sync_queue", indices = [Index("user_id"), Index(value = ["table_name", "local_id"])])
+internal data class SyncQueueEntity(
+    @PrimaryKey(autoGenerate = true) val seq: Long = 0,
+    @ColumnInfo(name = "user_id") val userId: String,
+    @ColumnInfo(name = "table_name") val table: String,
+    @ColumnInfo(name = "local_id") val localId: String,
+    @ColumnInfo(name = "plant_id") val plantId: Long,
+    @ColumnInfo(name = "request_id") val requestId: String,
+    val request: String? = null,
+    val state: String = SyncState.WAITING.stored,
+    val attempts: Int = 0,
+    @ColumnInfo(name = "next_attempt_at_epoch_ms") val nextAttemptAtEpochMillis: Long = 0,
+    val answer: String? = null,
+)
+
+internal data class LocalRef(
+    @ColumnInfo(name = "id") val id: String,
+    @ColumnInfo(name = "plant_id") val plantId: Long,
+)
+
+internal data class SyncStateRow(
+    @ColumnInfo(name = "plant_id") val plantId: Long,
+    @ColumnInfo(name = "table_name") val table: String,
+    @ColumnInfo(name = "local_id") val localId: String,
+    @ColumnInfo(name = "state") val state: String,
+)
+
+/** Reads rows by id whatever partition is shown: sending checks the owner itself. */
+@Dao
+internal interface SyncDao {
+    @Query("SELECT user_id FROM plants WHERE id = :plantId")
+    suspend fun plantOwner(plantId: Long): String?
+
+    @Query("SELECT * FROM sync_rows WHERE table_name = :table AND local_id = :localId")
+    suspend fun row(table: String, localId: String): SyncRowEntity?
+
+    @Insert
+    suspend fun insertRow(row: SyncRowEntity)
+
+    @Query("UPDATE sync_rows SET server_version = :version WHERE table_name = :table AND local_id = :localId")
+    suspend fun confirm(table: String, localId: String, version: Long)
+
+    @Query("SELECT EXISTS(SELECT 1 FROM sync_queue WHERE table_name = :table AND local_id = :localId AND request IS NULL)")
+    suspend fun hasUnsent(table: String, localId: String): Boolean
+
+    @Insert
+    suspend fun insert(item: SyncQueueEntity)
+
+    /** The oldest change of every row of [userId], oldest first. A row's next change waits until the one before is confirmed. */
+    @Query(
+        "SELECT * FROM sync_queue WHERE seq IN " +
+            "(SELECT MIN(seq) FROM sync_queue WHERE user_id = :userId GROUP BY table_name, local_id) ORDER BY seq",
+    )
+    suspend fun heads(userId: String): List<SyncQueueEntity>
+
+    @Query("SELECT * FROM sync_queue WHERE seq = :seq")
+    suspend fun item(seq: Long): SyncQueueEntity?
+
+    @Query("UPDATE sync_queue SET request = :request WHERE seq = :seq AND request IS NULL")
+    suspend fun freeze(seq: Long, request: String): Int
+
+    @Query("UPDATE sync_queue SET state = 'failed', attempts = :attempts, next_attempt_at_epoch_ms = :nextAttemptAt WHERE seq = :seq")
+    suspend fun failed(seq: Long, attempts: Int, nextAttemptAt: Long)
+
+    @Query("UPDATE sync_queue SET state = 'conflict', answer = :answer WHERE seq = :seq")
+    suspend fun conflict(seq: Long, answer: String)
+
+    @Query("DELETE FROM sync_queue WHERE seq = :seq")
+    suspend fun delete(seq: Long)
+
+    /** Rows of [userId] with a change the server has not confirmed. */
+    @Query("SELECT COUNT(*) FROM (SELECT DISTINCT table_name, local_id FROM sync_queue WHERE user_id = :userId)")
+    suspend fun countRows(userId: String): Int
+
+    @Query("SELECT MIN(next_attempt_at_epoch_ms) FROM sync_queue WHERE user_id = :userId AND state = 'failed'")
+    suspend fun nextRetryAt(userId: String): Long?
+
+    @Query("SELECT plant_id, table_name, local_id, state FROM sync_queue")
+    fun observeStates(): Flow<List<SyncStateRow>>
+
+    @Query("SELECT * FROM plants WHERE id = :id")
+    suspend fun plant(id: Long): PlantEntity?
+
+    @Query("SELECT * FROM watering_schedules WHERE plant_id = :plantId")
+    suspend fun schedule(plantId: Long): WateringScheduleEntity?
+
+    @Query("SELECT * FROM watering_events WHERE id = :id")
+    suspend fun event(id: String): WateringEventEntity?
+
+    @Query("SELECT * FROM growth_records WHERE id = :id")
+    suspend fun growthRecord(id: String): GrowthRecordEntity?
+
+    @Query(
+        "SELECT id FROM plants WHERE user_id = :userId " +
+            "AND CAST(id AS TEXT) NOT IN (SELECT local_id FROM sync_rows WHERE table_name = 'plants') ORDER BY id",
+    )
+    suspend fun neverQueuedPlants(userId: String): List<Long>
+
+    @Query(
+        "SELECT plant_id FROM watering_schedules WHERE plant_id IN (SELECT id FROM plants WHERE user_id = :userId) " +
+            "AND CAST(plant_id AS TEXT) NOT IN (SELECT local_id FROM sync_rows WHERE table_name = 'watering_schedules') " +
+            "ORDER BY plant_id",
+    )
+    suspend fun neverQueuedSchedules(userId: String): List<Long>
+
+    @Query(
+        "SELECT id, plant_id FROM watering_events WHERE plant_id IN (SELECT id FROM plants WHERE user_id = :userId) " +
+            "AND id NOT IN (SELECT local_id FROM sync_rows WHERE table_name = 'care_events') " +
+            "ORDER BY occurred_at_epoch_ms, id",
+    )
+    suspend fun neverQueuedEvents(userId: String): List<LocalRef>
+
+    @Query(
+        "SELECT id, plant_id FROM growth_records WHERE plant_id IN (SELECT id FROM plants WHERE user_id = :userId) " +
+            "AND id NOT IN (SELECT local_id FROM sync_rows WHERE table_name = 'growth_records') " +
+            "ORDER BY created_at_epoch_ms, id",
+    )
+    suspend fun neverQueuedGrowthRecords(userId: String): List<LocalRef>
+}
+
+@OptIn(ExperimentalUuidApi::class)
+private fun newUuid(): String = Uuid.random().toString()
+
+/**
+ * Queues the change of local row [localId] of [table], a row of plant [plantId], for the plant's
+ * account. Call it inside the write transaction that made the change, so the change and its queue
+ * item are saved together (local first). Records without an account are not queued; they go once
+ * an account takes them over ([queueNeverSent]). A change of a row that already waits unsent joins
+ * that item, which sends the row as it is at sending time.
+ */
+internal suspend fun LeafdamDatabase.queueChange(table: SyncTable, plantId: Long, localId: String) {
+    val dao = syncDao()
+    val owner = dao.plantOwner(plantId) ?: return
+    val plantKey = plantId.toString()
+    if (table != SyncTable.PLANTS && dao.row(SyncTable.PLANTS.stored, plantKey) == null) {
+        queueChange(SyncTable.PLANTS, plantId, plantKey) // the server needs the plant before anything under it
+    }
+    if (dao.row(table.stored, localId) == null) {
+        val serverId = if (table == SyncTable.SCHEDULES) checkNotNull(dao.row(SyncTable.PLANTS.stored, plantKey)).serverId else newUuid()
+        dao.insertRow(SyncRowEntity(table.stored, localId, serverId))
+    }
+    if (!dao.hasUnsent(table.stored, localId)) {
+        dao.insert(SyncQueueEntity(userId = owner, table = table.stored, localId = localId, plantId = plantId, requestId = newUuid()))
+    }
+}
+
+/**
+ * Queues every row of [userId] that never went into the queue: records made without an account
+ * that [userId] just took over (AB-1), and records saved before the queue existed (V9). Plants go
+ * first, so the server has each parent before its children. Repeating it queues nothing new.
+ */
+internal suspend fun LeafdamDatabase.queueNeverSent(userId: String) {
+    val dao = syncDao()
+    dao.neverQueuedPlants(userId).forEach { queueChange(SyncTable.PLANTS, it, it.toString()) }
+    dao.neverQueuedSchedules(userId).forEach { queueChange(SyncTable.SCHEDULES, it, it.toString()) }
+    dao.neverQueuedEvents(userId).forEach { queueChange(SyncTable.CARE_EVENTS, it.plantId, it.id) }
+    dao.neverQueuedGrowthRecords(userId).forEach { queueChange(SyncTable.GROWTH_RECORDS, it.plantId, it.id) }
+}
+
+/** Days since 1970-01-01 as the server's `date`. */
+internal fun serverDate(epochDay: Long): String = LocalDate.fromEpochDays(epochDay).toString()
+
+/** Epoch milliseconds as the server's `timestamptz`. */
+internal fun serverTime(epochMillis: Long): String = Instant.fromEpochMilliseconds(epochMillis).toString()
+
+/** `row_data` of rpc/sync_write for each table: the server's column names and formats (supabase/migrations). */
+internal object SyncRows {
+    fun plant(id: String, userId: String, plant: PlantEntity) = buildJsonObject {
+        put("id", id)
+        put("user_id", userId)
+        put("name", plant.name)
+        put("location", plant.location)
+    }
+
+    fun schedule(id: String, userId: String, plantId: String, schedule: WateringScheduleEntity) = buildJsonObject {
+        put("id", id)
+        put("user_id", userId)
+        put("plant_id", plantId)
+        put("interval_days", schedule.intervalDays)
+        put("next_due_on", serverDate(schedule.nextDueEpochDay))
+    }
+
+    /**
+     * A care event. [createdBy] is the request that creates it on the server (`care_events.request_id`,
+     * unique per owner); a change of an existing event leaves that column as it is.
+     */
+    fun careEvent(id: String, userId: String, plantId: String, event: WateringEventEntity, createdBy: String?) = buildJsonObject {
+        put("id", id)
+        put("user_id", userId)
+        put("plant_id", plantId)
+        createdBy?.let { put("request_id", it) }
+        put("kind", event.kind)
+        put("occurred_at", serverTime(event.occurredAtEpochMillis))
+        put("recorded_on", event.recordedEpochDay?.let(::serverDate))
+        put("recorded_zone_id", event.recordedZoneId)
+        put("closed_due_on", event.closedDueEpochDay?.let(::serverDate))
+        put("due_after_on", event.dueAfterEpochDay?.let(::serverDate))
+        put("canceled_at", event.canceledAtEpochMillis?.let(::serverTime))
+        put("corrected_at", event.correctedAtEpochMillis?.let(::serverTime))
+    }
+
+    fun growthRecord(id: String, userId: String, plantId: String, record: GrowthRecordEntity) = buildJsonObject {
+        put("id", id)
+        put("user_id", userId)
+        put("plant_id", plantId)
+        put("record_date", serverDate(record.epochDay))
+        put("memo", record.memo)
+        put("client_created_at", serverTime(record.createdAtEpochMillis))
+        put("client_updated_at", record.updatedAtEpochMillis?.let(::serverTime))
+    }
+}
+
+/** First wait after a failed send. */
+const val SYNC_RETRY_FIRST_MILLIS = 10_000L
+
+/** Longest wait between tries. */
+const val SYNC_RETRY_MAX_MILLIS = 30 * 60_000L
+
+/** How long to wait before try [attempt] + 1 after [attempt] tries failed: 10 s, doubling, at most 30 min. */
+fun syncRetryDelayMillis(attempt: Int): Long {
+    require(attempt >= 1) { "attempt counts from 1" }
+    if (attempt > 20) return SYNC_RETRY_MAX_MILLIS
+    return (SYNC_RETRY_FIRST_MILLIS shl (attempt - 1)).coerceAtMost(SYNC_RETRY_MAX_MILLIS)
+}
+
+/** What became of one rpc/sync_write request. */
+sealed interface WriteOutcome {
+    /** The server judged it: `applied` ([applied] true) or `conflict`. [answer] is the server's JSON. */
+    class Answered(val applied: Boolean, val serverVersion: Long?, val answer: String) : WriteOutcome
+
+    /** The server answered with an error (HTTP [status]); nothing was written or recorded. */
+    data class Refused(val status: Int) : WriteOutcome
+
+    /** No answer: offline, timed out, or the answer was lost. The server may or may not have written it. */
+    data object Unreachable : WriteOutcome
+}
+
+/** The account server as the change queue sees it. */
+interface SyncServer {
+    /** The account whose session would send a request now; null when signed out. */
+    fun sessionUserId(): String?
+
+    /** Sends rpc/sync_write [request] (`table_name`, `op`, `base_version`, `row_data`) under [requestId]. */
+    suspend fun write(requestId: String, request: JsonObject): WriteOutcome
+}
+
+/** Reads a sync_write answer: `{"status", "server_version", "row"}`. */
+fun writeOutcomeOf(answer: String): WriteOutcome {
+    val json = Json.parseToJsonElement(answer).jsonObject
+    val status = json["status"]?.jsonPrimitive?.content
+    val version = json["server_version"]?.let { (it as? JsonPrimitive)?.longOrNull }
+    return when (status) {
+        "applied" -> WriteOutcome.Answered(applied = true, serverVersion = checkNotNull(version) { "applied without a version" }, answer = answer)
+        "conflict" -> WriteOutcome.Answered(applied = false, serverVersion = version, answer = answer)
+        else -> error("unknown sync_write status '$status'")
+    }
+}
+
+/**
+ * Each account's changes waiting for the server, sent with rpc/sync_write (docs/sync-push.md).
+ * Screens save locally first and queue the change in the same transaction ([queueChange]); this
+ * sends the queue in order, one request per row change, never with another account's session
+ * (I-2). A resend repeats the first request with the same request_id, so the server never writes
+ * it twice. A failed send waits [syncRetryDelayMillis], doubling each time. Answers that keep
+ * another version on the server are kept as [SyncState.CONFLICT] for the user.
+ */
+class ChangeQueue(
+    private val database: LeafdamDatabase,
+    private val server: SyncServer,
+    private val nowMillis: () -> Long,
+) : UnsentChanges {
+    private val dao = database.syncDao()
+    private val sending = Mutex()
+
+    override suspend fun count(userId: String): Int = dao.countRows(userId)
+
+    /** Sends [userId]'s changes now, failed ones too, without waiting for their retry time. */
+    override suspend fun send(userId: String): Int = send(userId, early = true)
+
+    /**
+     * Sends [userId]'s waiting changes in the order they were made, while [userId]'s session is
+     * the client's. [early] also retries failed ones before their wait is over (app entry, a new
+     * connection, the user asking). A record under a plant waits until the server has the plant.
+     * Stops at the first change that gets no answer: the rest would not get one either. Returns how
+     * many rows still wait.
+     */
+    suspend fun send(userId: String, early: Boolean): Int = sending.withLock {
+        val tried = mutableSetOf<Long>()
+        while (true) {
+            val now = nowMillis()
+            val item = dao.heads(userId).firstOrNull { item ->
+                item.seq !in tried && item.state != SyncState.CONFLICT.stored &&
+                    (early || item.nextAttemptAtEpochMillis <= now) &&
+                    (item.table == SyncTable.PLANTS.stored || dao.row(SyncTable.PLANTS.stored, item.plantId.toString())?.serverVersion != null)
+            } ?: break
+            tried += item.seq
+            if (server.sessionUserId() != userId) break
+            val request = frozenRequest(item) ?: continue
+            when (val outcome = server.write(item.requestId, request)) {
+                is WriteOutcome.Answered -> if (outcome.applied) {
+                    database.write {
+                        dao.confirm(item.table, item.localId, checkNotNull(outcome.serverVersion))
+                        dao.delete(item.seq)
+                    }
+                } else {
+                    dao.conflict(item.seq, outcome.answer)
+                }
+                is WriteOutcome.Refused -> failed(item)
+                WriteOutcome.Unreachable -> {
+                    failed(item)
+                    break
+                }
+            }
+        }
+        dao.countRows(userId)
+    }
+
+    /** When the first failed change of [userId] may be tried again, or null if none failed. */
+    suspend fun nextRetryAt(userId: String): Long? = dao.nextRetryAt(userId)
+
+    /**
+     * Keeps [userId]'s changes going out while collected, with no live subscription (SV-3): all of
+     * them at once first (the app came to the screen or got a connection), then each change as it
+     * is saved, and failed ones when their wait is over. Cancel it when the account signs out or
+     * the connection drops.
+     */
+    suspend fun keepSending(userId: String): Unit = coroutineScope {
+        val changed = Channel<Unit>(Channel.CONFLATED)
+        // Watching starts before the first send, and its first signal comes once it watches, so a
+        // change saved while this starts is never missed.
+        launch { database.invalidationTracker.createFlow("sync_queue").collect { changed.trySend(Unit) } }
+        send(userId, early = true)
+        while (true) {
+            val wait = nextRetryAt(userId)?.let { (it - nowMillis()).coerceAtLeast(0) }
+            if (wait == null) changed.receive() else withTimeoutOrNull(wait) { changed.receive() }
+            send(userId, early = false)
+        }
+    }
+
+    private suspend fun failed(item: SyncQueueEntity) {
+        val attempts = item.attempts + 1
+        dao.failed(item.seq, attempts, nowMillis() + syncRetryDelayMillis(attempts))
+    }
+
+    /**
+     * The request [item] sends: the one sent before, or, on its first send, the row as it is now
+     * with the server version this device last saw, saved before it leaves. Null (and the item is
+     * dropped) when the row is gone or no longer [item]'s account's.
+     */
+    private suspend fun frozenRequest(item: SyncQueueEntity): JsonObject? = database.write {
+        val current = dao.item(item.seq) ?: return@write null
+        current.request?.let { return@write Json.parseToJsonElement(it).jsonObject }
+        val known = checkNotNull(dao.row(current.table, current.localId))
+        val rowData = rowData(current, known)
+        if (rowData == null) {
+            dao.delete(current.seq)
+            return@write null
+        }
+        val request = buildJsonObject {
+            put("table_name", current.table)
+            put("op", "upsert")
+            put("base_version", known.serverVersion)
+            put("row_data", rowData)
+        }
+        check(dao.freeze(current.seq, request.toString()) == 1)
+        request
+    }
+
+    private suspend fun rowData(item: SyncQueueEntity, known: SyncRowEntity): JsonObject? {
+        if (dao.plantOwner(item.plantId) != item.userId) return null
+        val plantId = checkNotNull(dao.row(SyncTable.PLANTS.stored, item.plantId.toString())).serverId
+        return when (item.table) {
+            SyncTable.PLANTS.stored -> dao.plant(item.plantId)?.let { SyncRows.plant(known.serverId, item.userId, it) }
+            SyncTable.SCHEDULES.stored -> dao.schedule(item.plantId)?.let { SyncRows.schedule(known.serverId, item.userId, plantId, it) }
+            SyncTable.CARE_EVENTS.stored -> dao.event(item.localId)?.takeIf { it.plantId == item.plantId }?.let {
+                SyncRows.careEvent(known.serverId, item.userId, plantId, it, createdBy = item.requestId.takeIf { known.serverVersion == null })
+            }
+            SyncTable.GROWTH_RECORDS.stored -> dao.growthRecord(item.localId)?.takeIf { it.plantId == item.plantId }?.let {
+                SyncRows.growthRecord(known.serverId, item.userId, plantId, it)
+            }
+            else -> null
+        }
+    }
+}
+
+/**
+ * Sends the signed-in account's changes for as long as it is collected and the device has a
+ * connection ([online]); a new connection, a new account or a new collection (the app came back to
+ * the screen) sends everything waiting at once. Nothing runs while signed out, waiting to sign in
+ * again, or offline.
+ */
+suspend fun sendWhileOnline(queue: ChangeQueue, accounts: StateFlow<AccountState>, online: Flow<Boolean>) {
+    combine(accounts, online) { state, connected ->
+        (state as? AccountState.SignedIn)?.takeIf { connected && !it.offline && it.userId.isNotBlank() }?.userId
+    }.distinctUntilChanged().collectLatest { userId ->
+        if (userId == null) return@collectLatest
+        try {
+            queue.keepSending(userId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // A broken local row must not stop the app; the next entry or connection tries again.
+        }
+    }
+}
+
+/** What waits to be sent, per local row of any partition; screens look up only their own rows. */
+class SyncStatuses internal constructor(rows: List<SyncStateRow>) {
+    private val byRow = rows.groupBy({ it.table to it.localId }, { stateOf(it.state) }).mapValues { (_, states) -> states.worst() }
+    private val byPlant = rows.groupBy({ it.plantId }, { stateOf(it.state) }).mapValues { (_, states) -> states.worst() }
+
+    fun plant(id: Long): SyncState? = byRow[SyncTable.PLANTS.stored to id.toString()]
+
+    fun schedule(plantId: Long): SyncState? = byRow[SyncTable.SCHEDULES.stored to plantId.toString()]
+
+    fun event(id: String): SyncState? = byRow[SyncTable.CARE_EVENTS.stored to id]
+
+    fun growthRecord(id: String): SyncState? = byRow[SyncTable.GROWTH_RECORDS.stored to id]
+
+    /** The furthest-from-sent state of plant [plantId] and every record under it. */
+    fun anyOfPlant(plantId: Long): SyncState? = byPlant[plantId]
+
+    companion object {
+        val None = SyncStatuses(emptyList())
+
+        private fun stateOf(stored: String) = SyncState.entries.first { it.stored == stored }
+
+        private fun List<SyncState>.worst(): SyncState = maxBy { it.ordinal }
+    }
+}
+
+/** [SyncStatuses] now and after every queue change. */
+fun LeafdamDatabase.syncStatuses(): Flow<SyncStatuses> = syncDao().observeStates().map { SyncStatuses(it) }

@@ -30,13 +30,16 @@ class AccountPartitions(private val database: LeafdamDatabase) {
 
     /**
      * [userId] signed in: records made without an account become theirs first (AB-1), then their
-     * partition is shown, in one transaction. Returns how many plants moved. Safe to repeat.
+     * partition is shown, in one transaction. Every record of theirs that never went to the change
+     * queue (taken over now, or saved before it existed) is queued in the same transaction. Returns
+     * how many plants moved. Safe to repeat.
      */
     suspend fun signedIn(userId: String): Int {
         require(userId.isNotBlank()) { "user id must not be blank" }
         return database.write {
             val moved = dao.adoptGuestPlants(userId)
             dao.setActive(ActiveAccountEntity(userId = userId))
+            database.queueNeverSent(userId)
             moved
         }
     }
@@ -64,8 +67,8 @@ class AccountPartitions(private val database: LeafdamDatabase) {
 }
 
 /**
- * Changes of one account saved on this device that the server has not confirmed yet (CF-5). The
- * change queue (sync follow-up) implements it; until then nothing is queued and [None] answers 0.
+ * Changes of one account saved on this device that the server has not confirmed yet (CF-5).
+ * [ChangeQueue] implements it; [None] answers 0 when no server is configured.
  *
  * Callers ask only for the account whose session is active: before that account signs out, and
  * after it signs in. An implementation sends [userId]'s changes with [userId]'s session only and
