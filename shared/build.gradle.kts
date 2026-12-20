@@ -52,15 +52,24 @@ kotlin {
             implementation(libs.sqlite.bundled)
             implementation(libs.kotlinx.coroutines.core)
             api(libs.kotlinx.datetime)
+            // Remote account and server (docs/auth-client.md). api: androidApp builds Accounts and tests reach
+            // the server through the same client.
+            api(libs.supabase.auth)
+            api(libs.supabase.postgrest)
+            api(libs.supabase.storage)
         }
         androidMain.dependencies {
             // Photo Picker launcher (ActivityResultContracts.PickVisualMedia) for growth photos.
             implementation(libs.androidx.activity.compose)
+            // HTTP engine for supabase-kt.
+            implementation(libs.ktor.client.okhttp)
         }
         commonTest.dependencies {
             implementation(kotlin("test"))
             // Virtual time for todayUpdates (WD-7) tests.
             implementation(libs.kotlinx.coroutines.test)
+            // Fake Supabase server for Accounts tests.
+            implementation(libs.ktor.client.mock)
         }
         getByName("androidDeviceTest").dependencies {
             implementation(kotlin("test"))

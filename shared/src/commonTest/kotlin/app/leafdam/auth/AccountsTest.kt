@@ -1,0 +1,345 @@
+package app.leafdam.auth
+
+import io.github.jan.supabase.auth.user.UserInfo
+import io.github.jan.supabase.auth.user.UserSession
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.MockRequestHandleScope
+import io.ktor.client.engine.mock.respond
+import io.ktor.client.request.HttpRequestData
+import io.ktor.client.request.HttpResponseData
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.OutgoingContent
+import io.ktor.http.headersOf
+import kotlin.io.encoding.Base64
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlin.time.Clock
+import kotlin.time.Duration.Companion.hours
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.io.IOException
+
+/** In-memory [SecretStore]; survives a simulated restart because tests keep the same instance. */
+class MemorySecrets : SecretStore {
+    val values = mutableMapOf<String, String>()
+
+    override suspend fun read(name: String): String? = values[name]
+
+    override suspend fun write(name: String, value: String) {
+        values[name] = value
+    }
+
+    override suspend fun delete(name: String) {
+        values.remove(name)
+    }
+}
+
+private class Seen(val path: String, val grantType: String?, val body: String, val authorization: String?)
+
+/** A fake Supabase Auth server. [handler] answers each request; throwing IOException means no network. */
+private class FakeServer(
+    var handler: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData = { error("unexpected ${it.url}") },
+) {
+    val seen = MutableStateFlow<List<Seen>>(emptyList())
+    val engine = MockEngine { request ->
+        val body = (request.body as? OutgoingContent.ByteArrayContent)?.bytes()?.decodeToString().orEmpty()
+        seen.update {
+            it + Seen(request.url.encodedPath, request.url.parameters["grant_type"], body, request.headers[HttpHeaders.Authorization])
+        }
+        handler(request)
+    }
+    val paths get() = seen.value.map { it.path + (it.grantType?.let { g -> "?$g" } ?: "") }
+}
+
+private val config = ServerConfig("http://127.0.0.1:54321", "test-anon-key", "")
+
+private fun jwt(userId: String): String {
+    val header = Base64.UrlSafe.encode("""{"alg":"HS256","typ":"JWT"}""".encodeToByteArray()).trimEnd('=')
+    val payload = Base64.UrlSafe.encode("""{"sub":"$userId","role":"authenticated"}""".encodeToByteArray()).trimEnd('=')
+    return "$header.$payload.c2ln"
+}
+
+private fun userJson(userId: String, email: String) = """{"id":"$userId","aud":"authenticated","role":"authenticated","email":"$email"}"""
+
+private fun sessionJson(userId: String, email: String, refresh: String = "refresh-$userId") =
+    """{"access_token":"${jwt(userId)}","token_type":"bearer","expires_in":3600,"refresh_token":"$refresh","user":${userJson(userId, email)}}"""
+
+/** A stored session whose access token expired an hour ago, so the client refreshes it at once. */
+private fun expiredStoredSession(userId: String, email: String): String = sessionJson.encodeToString(
+    UserSession.serializer(),
+    UserSession(
+        accessToken = jwt(userId),
+        refreshToken = "refresh-$userId",
+        expiresIn = 3600,
+        tokenType = "bearer",
+        user = UserInfo(aud = "authenticated", id = userId, email = email),
+        expiresAt = Clock.System.now() - 1.hours,
+    ),
+)
+
+private fun MockRequestHandleScope.json(body: String, status: HttpStatusCode = HttpStatusCode.OK) =
+    respond(body, status, headersOf(HttpHeaders.ContentType, "application/json"))
+
+private fun MockRequestHandleScope.authError(code: String, status: HttpStatusCode = HttpStatusCode.BadRequest) =
+    json("""{"code":${status.value},"error_code":"$code","msg":"$code"}""", status)
+
+private const val A = "11111111-1111-1111-1111-111111111111"
+private const val B = "22222222-2222-2222-2222-222222222222"
+
+/** Real time: supabase-kt runs its own coroutines on Dispatchers.Default. */
+private fun realTime(block: suspend () -> Unit) = runTest { withContext(Dispatchers.Default) { withTimeout(20_000) { block() } } }
+
+private suspend fun Accounts.awaitState(predicate: (AccountState) -> Boolean): AccountState = state.first(predicate)
+
+class AccountsTest {
+    private val secrets = MemorySecrets()
+    private val server = FakeServer()
+
+    private fun accounts() = Accounts(config, secrets, server.engine, lifecycleCallbacks = false)
+
+    @Test
+    fun signInStoresTheSessionAndARestartRestoresItWithoutTheNetwork() = realTime {
+        server.handler = { json(sessionJson(A, "a@example.com")) }
+        val first = accounts()
+        assertEquals(AccountState.SignedOut, first.awaitReady())
+
+        assertEquals(AuthOutcome.SignedIn, first.signIn("a@example.com", "secret1"))
+        assertEquals(AccountState.SignedIn(A, "a@example.com"), first.awaitState { it is AccountState.SignedIn })
+        assertEquals(listOf("/auth/v1/token?password"), server.paths)
+        val stored = assertNotNull(secrets.values[StoredSessions.SESSION])
+        assertTrue("refresh-$A" in stored)
+        first.close()
+
+        val restarted = accounts()
+        assertEquals(AccountState.SignedIn(A, "a@example.com"), restarted.awaitReady())
+        assertEquals(1, server.seen.value.size, "restoring a valid session sends nothing")
+        restarted.close()
+    }
+
+    @Test
+    fun wrongPasswordLeavesTheDeviceSignedOutWithNothingStored() = realTime {
+        server.handler = { authError("invalid_credentials") }
+        val accounts = accounts()
+        accounts.awaitReady()
+        assertEquals(AuthOutcome.Failed(AuthProblem.WrongCredentials), accounts.signIn("a@example.com", "wrong-1"))
+        assertEquals(AccountState.SignedOut, accounts.state.value)
+        assertTrue(secrets.values.isEmpty())
+        accounts.close()
+    }
+
+    @Test
+    fun unconfirmedEmailIsToldApart() = realTime {
+        server.handler = { authError("email_not_confirmed") }
+        val accounts = accounts()
+        accounts.awaitReady()
+        assertEquals(AuthOutcome.Failed(AuthProblem.EmailNotConfirmed), accounts.signIn("a@example.com", "secret1"))
+        accounts.close()
+    }
+
+    @Test
+    fun noNetworkAndServerErrorsAreReportedAndStoreNothing() = realTime {
+        server.handler = { throw IOException("offline") }
+        val accounts = accounts()
+        accounts.awaitReady()
+        assertEquals(AuthOutcome.Failed(AuthProblem.Network), accounts.signIn("a@example.com", "secret1"))
+        assertEquals(AuthOutcome.Failed(AuthProblem.Network), accounts.signUp("a@example.com", "secret1"))
+        server.handler = { json("""{"message":"boom"}""", HttpStatusCode.InternalServerError) }
+        assertEquals(AuthOutcome.Failed(AuthProblem.Server), accounts.signIn("a@example.com", "secret1"))
+        server.handler = { authError("over_request_rate_limit", HttpStatusCode.TooManyRequests) }
+        assertEquals(AuthOutcome.Failed(AuthProblem.TooManyRequests), accounts.signIn("a@example.com", "secret1"))
+        assertEquals(AccountState.SignedOut, accounts.state.value)
+        assertTrue(secrets.values.isEmpty())
+        accounts.close()
+    }
+
+    @Test
+    fun signUpWithConfirmationsGivesNoSessionUntilTheMailIsConfirmed() = realTime {
+        server.handler = { json(userJson(A, "a@example.com")) }
+        val accounts = accounts()
+        accounts.awaitReady()
+        assertEquals(AuthOutcome.ConfirmationSent("a@example.com"), accounts.signUp("a@example.com", "secret1"))
+        val request = server.seen.value.single()
+        assertEquals("/auth/v1/signup", request.path)
+        assertTrue("\"email\":\"a@example.com\"" in request.body && "\"password\":\"secret1\"" in request.body)
+        assertEquals(AccountState.SignedOut, accounts.state.value)
+        assertTrue(secrets.values.isEmpty())
+
+        server.handler = { authError("weak_password", HttpStatusCode.UnprocessableEntity) }
+        assertEquals(AuthOutcome.Failed(AuthProblem.WeakPassword), accounts.signUp("a@example.com", "123456"))
+        accounts.close()
+    }
+
+    @Test
+    fun aSessionTheServerRefusesToRefreshAsksTheSameAccountToSignInAgain() = realTime {
+        secrets.values[StoredSessions.SESSION] = expiredStoredSession(A, "a@example.com")
+        server.handler = { authError("refresh_token_not_found") }
+        val accounts = accounts()
+        assertEquals(AccountState.ReauthRequired(ReauthAccount(A, "a@example.com")), accounts.awaitReady())
+        assertEquals(listOf("/auth/v1/token?refresh_token"), server.paths)
+        assertNull(secrets.values[StoredSessions.SESSION], "the refused session is gone")
+        accounts.close()
+
+        val restarted = accounts()
+        assertEquals(AccountState.ReauthRequired(ReauthAccount(A, "a@example.com")), restarted.awaitReady())
+
+        // Signing in again as A ends re-authentication for good.
+        server.handler = { json(sessionJson(A, "a@example.com", refresh = "refresh-new")) }
+        assertEquals(AuthOutcome.SignedIn, restarted.signIn("a@example.com", "secret1"))
+        assertEquals(AccountState.SignedIn(A, "a@example.com"), restarted.awaitState { it is AccountState.SignedIn })
+        assertNull(secrets.values[StoredSessions.REAUTH])
+        restarted.close()
+        assertEquals(AccountState.SignedIn(A, "a@example.com"), accounts().awaitReady())
+    }
+
+    @Test
+    fun reAuthenticatingAsAnotherAccountIsRefusedAndItsSessionEnded() = realTime {
+        secrets.values[StoredSessions.SESSION] = expiredStoredSession(A, "a@example.com")
+        server.handler = { authError("refresh_token_not_found") }
+        val accounts = accounts()
+        accounts.awaitReady()
+
+        server.handler = { request ->
+            if (request.url.encodedPath.endsWith("/logout")) respond("", HttpStatusCode.NoContent) else json(sessionJson(B, "b@example.com"))
+        }
+        assertEquals(AuthOutcome.Failed(AuthProblem.OtherAccount), accounts.signIn("b@example.com", "secret1"))
+        assertEquals(
+            AccountState.ReauthRequired(ReauthAccount(A, "a@example.com")),
+            accounts.awaitState { it is AccountState.ReauthRequired },
+        )
+        assertEquals("/auth/v1/logout", server.seen.value.last().path, "B's new session is ended on the server")
+        assertEquals("Bearer ${jwt(B)}", server.seen.value.last().authorization)
+        assertNull(secrets.values[StoredSessions.SESSION])
+        accounts.close()
+    }
+
+    @Test
+    fun offlineAtStartKeepsTheSessionAndSaysSo() = realTime {
+        secrets.values[StoredSessions.SESSION] = expiredStoredSession(A, "a@example.com")
+        server.handler = { throw IOException("offline") }
+        val accounts = accounts()
+        assertEquals(AccountState.SignedIn(A, "a@example.com", offline = true), accounts.awaitReady())
+        assertNotNull(secrets.values[StoredSessions.SESSION], "a network failure never drops the session")
+        assertNull(secrets.values[StoredSessions.REAUTH])
+        accounts.close()
+    }
+
+    @Test
+    fun signOutEndsTheSessionOnTheServerAndOnTheDevice() = realTime {
+        server.handler = { request ->
+            if (request.url.encodedPath.endsWith("/logout")) respond("", HttpStatusCode.NoContent) else json(sessionJson(A, "a@example.com"))
+        }
+        val google = FakeGoogle(GoogleIdResult.Canceled)
+        val accounts = accounts()
+        accounts.awaitReady()
+        accounts.signIn("a@example.com", "secret1")
+        accounts.awaitState { it is AccountState.SignedIn }
+
+        assertEquals(AuthOutcome.SignedOut, accounts.signOut(google))
+        assertEquals(AccountState.SignedOut, accounts.state.value)
+        val logout = server.seen.value.last()
+        assertEquals("/auth/v1/logout", logout.path)
+        assertEquals("Bearer ${jwt(A)}", logout.authorization)
+        assertTrue(secrets.values.isEmpty(), "no session and no re-auth marker after a chosen sign-out")
+        assertEquals(1, google.cleared, "the Google account choice is forgotten (clearCredentialState)")
+        accounts.close()
+        assertEquals(AccountState.SignedOut, accounts().awaitReady())
+    }
+
+    @Test
+    fun signOutWithoutNetworkStillSignsOutOnTheDevice() = realTime {
+        server.handler = { json(sessionJson(A, "a@example.com")) }
+        val accounts = accounts()
+        accounts.awaitReady()
+        accounts.signIn("a@example.com", "secret1")
+        accounts.awaitState { it is AccountState.SignedIn }
+
+        server.handler = { throw IOException("offline") }
+        assertEquals(AuthOutcome.SignedOut, accounts.signOut())
+        assertEquals(AccountState.SignedOut, accounts.awaitState { it !is AccountState.SignedIn })
+        assertTrue(secrets.values.isEmpty())
+        accounts.close()
+    }
+
+    @Test
+    fun googleSendsTheIdTokenAndTheRawNonceToTheServer() = realTime {
+        server.handler = { json(sessionJson(A, "a@gmail.com")) }
+        val accounts = accounts()
+        accounts.awaitReady()
+        val outcome = accounts.signInWithGoogle(FakeGoogle(GoogleIdResult.Token("google-id-token", "raw-nonce")))
+        assertEquals(AuthOutcome.SignedIn, outcome)
+        val request = server.seen.value.single()
+        assertEquals("/auth/v1/token", request.path)
+        assertEquals("id_token", request.grantType)
+        assertTrue("\"id_token\":\"google-id-token\"" in request.body, request.body)
+        assertTrue("\"provider\":\"google\"" in request.body, request.body)
+        assertTrue("\"nonce\":\"raw-nonce\"" in request.body, request.body)
+        assertEquals(AccountState.SignedIn(A, "a@gmail.com"), accounts.awaitState { it is AccountState.SignedIn })
+        accounts.close()
+    }
+
+    @Test
+    fun googleCanceledOrMissingSendsNothing() = realTime {
+        val accounts = accounts()
+        accounts.awaitReady()
+        assertEquals(AuthOutcome.Failed(AuthProblem.GoogleCanceled), accounts.signInWithGoogle(FakeGoogle(GoogleIdResult.Canceled)))
+        assertEquals(AuthOutcome.Failed(AuthProblem.GoogleNoAccount), accounts.signInWithGoogle(FakeGoogle(GoogleIdResult.NoAccount)))
+        assertEquals(AuthOutcome.Failed(AuthProblem.GoogleFailed), accounts.signInWithGoogle(FakeGoogle(GoogleIdResult.Failed)))
+        assertTrue(server.seen.value.isEmpty())
+        assertEquals(AccountState.SignedOut, accounts.state.value)
+        accounts.close()
+    }
+
+    @Test
+    fun googleTokenTheServerRejectsIsAFailure() = realTime {
+        server.handler = { authError("bad_jwt") }
+        val accounts = accounts()
+        accounts.awaitReady()
+        assertEquals(
+            AuthOutcome.Failed(AuthProblem.Unknown),
+            accounts.signInWithGoogle(FakeGoogle(GoogleIdResult.Token("forged", "raw-nonce"))),
+        )
+        assertTrue(secrets.values.isEmpty())
+        accounts.close()
+    }
+
+    @Test
+    fun dismissingReauthentication() = realTime {
+        secrets.values[StoredSessions.SESSION] = expiredStoredSession(A, "a@example.com")
+        server.handler = { authError("refresh_token_not_found") }
+        val accounts = accounts()
+        accounts.awaitReady()
+        accounts.forgetExpiredAccount()
+        assertEquals(AccountState.SignedOut, accounts.state.value)
+        assertTrue(secrets.values.isEmpty())
+        accounts.close()
+    }
+
+    @Test
+    fun anUnreadableStoredSessionStartsSignedOut() = realTime {
+        secrets.values[StoredSessions.SESSION] = "not json"
+        val accounts = accounts()
+        assertEquals(AccountState.SignedOut, accounts.awaitReady())
+        assertFalse(StoredSessions.SESSION in secrets.values)
+        accounts.close()
+    }
+}
+
+private class FakeGoogle(private val result: GoogleIdResult) : GoogleIdTokens {
+    var cleared = 0
+
+    override suspend fun request() = result
+
+    override suspend fun clear() {
+        cleared++
+    }
+}

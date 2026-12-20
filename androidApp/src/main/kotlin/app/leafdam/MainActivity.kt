@@ -23,6 +23,10 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import app.leafdam.auth.Accounts
+import app.leafdam.auth.GoogleIdTokens
+import app.leafdam.auth.KeystoreSecretStore
+import app.leafdam.auth.ServerConfig
 import app.leafdam.data.AndroidGrowthPhotos
 import app.leafdam.data.LeafdamDatabase
 import app.leafdam.data.buildLeafdamDatabase
@@ -31,13 +35,23 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 
 /** Process-wide objects the activity uses. Tests replace [clock] and close the database to simulate a restart. */
 object LeafdamEnvironment {
     @Volatile
     var clock: AppClock = AppClock.System
 
+    /** Account server from the build's local settings (docs/auth-client.md). Tests point it elsewhere. */
+    @Volatile
+    var serverConfig: ServerConfig = ServerConfig(BuildConfig.SUPABASE_URL, BuildConfig.SUPABASE_ANON_KEY, BuildConfig.GOOGLE_WEB_CLIENT_ID)
+
+    /** Builds the Google sign-in for an activity; tests swap in a fake Credential Manager. */
+    @Volatile
+    var googleSignIn: (Context, String) -> GoogleIdTokens = { activity, clientId -> GoogleCredentials(activity, clientId) }
+
     private var database: LeafdamDatabase? = null
+    private var accounts: Accounts? = null
 
     @Synchronized
     fun database(context: Context): LeafdamDatabase =
@@ -47,6 +61,20 @@ object LeafdamEnvironment {
     fun closeDatabase() {
         database?.close()
         database = null
+    }
+
+    /** The account client, or null when no server is configured. Reads the stored session when first built. */
+    @Synchronized
+    fun accounts(context: Context): Accounts? {
+        if (!serverConfig.remoteEnabled) return null
+        return accounts ?: Accounts(serverConfig, KeystoreSecretStore(context)).also { accounts = it }
+    }
+
+    /** Drops the account client as a process restart would; the session stays in the secure store. */
+    @Synchronized
+    fun closeAccounts() {
+        accounts?.let { runBlocking { it.close() } }
+        accounts = null
     }
 }
 
@@ -66,6 +94,10 @@ class MainActivity : ComponentActivity() {
         val database = LeafdamEnvironment.database(this)
         val photos = AndroidGrowthPhotos(this)
         val clock = LeafdamEnvironment.clock
+        val accounts = LeafdamEnvironment.accounts(this)
+        val config = LeafdamEnvironment.serverConfig
+        // The Google button shows only with a web client ID (docs/auth-client.md).
+        val google = if (config.googleEnabled) LeafdamEnvironment.googleSignIn(this, config.googleWebClientId) else null
         // WD-7: while the activity is started, today follows midnight and zone or clock changes at once.
         val today = mutableStateOf(clock.today())
         lifecycleScope.launch {
@@ -91,6 +123,8 @@ class MainActivity : ComponentActivity() {
                 resumeCount,
                 today.value,
                 NotificationUi(notificationsBlocked, ::openNotificationSettings, ::onScheduleSaved),
+                accounts,
+                google,
             )
         }
     }
