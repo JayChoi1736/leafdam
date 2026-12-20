@@ -82,11 +82,13 @@ supabase stop       # 컨테이너를 내린다
 | 사진 받기·서명 URL·이동 | Storage API | 400, 본문 `statusCode` 404 |
 | 사진 올리기·덮어쓰기 | Storage API | 400, 본문 `statusCode` 403 |
 | 사진 삭제 | `DELETE /storage/v1/object/growth-photos/<경로>` (한 건) | 400, 본문 `statusCode` 403 |
-| 사진 여러 건 삭제 | `DELETE /storage/v1/object/growth-photos` + `{"prefixes": [...]}` | 200, 지운 목록에서 빠진다(빈 목록) |
+| 사진 여러 건 삭제 | `DELETE /storage/v1/object/growth-photos` + `{"prefixes": [...]}` | 200, 지운 목록에서 빠진다(빈 목록). 로그인 안 한 요청도 같다 |
+| S3 프로토콜 (`/storage/v1/s3/...`) | 쓰지 않는다. `config.toml`의 `[storage.s3_protocol]`을 꺼 둔다 | 경로가 없어 404, 대상과 상관없이 같다 |
 
 - 테이블 거부는 PostgREST가 요청마다 먼저 부르는 `private.check_request()`(`pgrst.db_pre_request`)가 한다. 메서드와 경로만 보고 쿼리 문자열은 보지 않는다. `service_role`(서버 작업)은 막지 않는다.
 - Storage 한 건 삭제는 원래 남의 객체에 "Access denied", 없는 키에 "Object not found"를 돌려줘 존재 여부가 드러났다. 호출자 권한으로 지운 행이 없으면 `storage.objects` 트리거가 같은 권한 오류를 낸다.
-- 여러 건 삭제는 Storage가 있는 키만 호출자 권한으로 지워 보므로, 오류로 바꾸면 남의 객체에만 오류가 나서 존재가 드러난다. 그래서 빈 목록을 그대로 두고, 앱은 돌려받은 목록에 자기 경로가 있는지로 성공을 판단한다.
+- 여러 건 삭제에서 Storage(v1.112)는 없는 키에 대해 `service_role` 조회만 하고 호출자 권한 SQL을 하나도 실행하지 않는다. DB 쪽에서는 이 요청을 알아챌 수 없어서 오류로 바꿀 수 없고, 있는 키에만 오류를 내면 존재가 드러난다. 그래서 빈 목록을 그대로 두고, 앱은 한 건 삭제를 쓴다.
+- S3 프로토콜을 켜 두면 로그인한 클라이언트가 자기 세션 토큰과 공개 anon 키로 S3 요청에 서명할 수 있다. 그때 S3 삭제는 남의 키에 403, 없는 키에 204를 돌려줘 존재가 드러난다. 원격 프로젝트도 S3 연결을 꺼야 한다.
 - 폴더 목록(`/object/list`)도 자기 객체만 보여 준다. 남의 폴더와 없는 폴더는 모두 빈 목록이다.
 
 ## 테스트
@@ -102,7 +104,7 @@ supabase stop       # 컨테이너를 내린다
 | 서버 열 | 기기가 보낸 `server_version`·`created_at`은 무시되고, 수정·upsert·표식 삭제마다 버전이 오른다. 같은 `request_id`는 두 번 들어가지 않는다 |
 | 구조 | 모든 `public` 테이블에 RLS와 공통 열이 있고, anon 권한과 물리 삭제 권한이 없다. anon은 `public` 함수를 못 부른다. 사전 요청 검사가 걸려 있고 모든 테이블 경로에 적용된다. 나중에 테이블을 더해도 이 규칙을 지켜야 통과한다 |
 
-HTTP 경로는 `scripts/supabase_access_e2e.py`가 실제 Auth·REST·Storage로 확인한다. `supabase start` 뒤 저장소 어디서나 실행한다(Python 3 표준 라이브러리만 쓴다). 두 계정을 이메일로 가입시켜 Mailpit에서 확인하고, B와 로그인 안 한 요청의 거부 응답이 없는 대상에 대한 응답과 상태·본문까지 같은지, 그 뒤 A의 행과 사진 바이트가 그대로인지 본다. 시험 계정과 행은 남으므로 `supabase db reset`으로 지운다.
+HTTP 경로는 `scripts/supabase_access_e2e.py`가 실제 Auth·REST·Storage로 확인한다. `supabase start` 뒤 저장소 어디서나 실행한다(Python 3 표준 라이브러리만 쓴다). 두 계정을 이메일로 가입시켜 Mailpit에서 확인하고, B와 로그인 안 한 요청의 거부 응답이 없는 대상에 대한 응답과 상태·본문까지 같은지(S3 프로토콜 경로 포함), 그 뒤 A의 행과 사진 바이트가 그대로인지 본다. 시험 계정과 행은 남으므로 `supabase db reset`으로 지운다.
 
 ```sh
 python3 scripts/supabase_access_e2e.py   # 마지막 줄 ALL PASS, 실패가 있으면 exit 1

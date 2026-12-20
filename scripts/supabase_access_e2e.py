@@ -12,6 +12,10 @@ read back unchanged. Prints one line per check and exits 1 if any check failed.
 
 The stack keeps the two test accounts and their rows; `supabase db reset` clears them.
 """
+import base64
+import datetime
+import hashlib
+import hmac
 import json
 import os
 import pathlib
@@ -21,6 +25,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -133,6 +138,35 @@ def read_own(token):
     return status, (json.loads(text) if status == 200 else text)
 
 
+def s3(method, path, session_token, query="", body=b""):
+    """A request to the S3 protocol endpoint signed the way any signed-in client could sign it:
+    access key = the local tenant id, secret = the public anon key, session token = the user's JWT."""
+    url = urllib.parse.urlparse(API)
+    uri = "/storage/v1/s3" + urllib.parse.quote(path)
+    now = datetime.datetime.now(datetime.timezone.utc)
+    amz_date, day = now.strftime("%Y%m%dT%H%M%SZ"), now.strftime("%Y%m%d")
+    payload = hashlib.sha256(body).hexdigest()
+    h = {"host": url.netloc, "x-amz-content-sha256": payload, "x-amz-date": amz_date, "x-amz-security-token": session_token}
+    if body:
+        h |= {"content-md5": base64.b64encode(hashlib.md5(body).digest()).decode(), "content-type": "application/xml"}
+    names = sorted(h)
+    canonical = "\n".join([method, uri, query, "".join(f"{n}:{h[n]}\n" for n in names), ";".join(names), payload])
+    scope = f"{day}/local/s3/aws4_request"
+    key = ("AWS4" + ANON_KEY).encode()
+    for part in (day, "local", "s3", "aws4_request"):
+        key = hmac.new(key, part.encode(), hashlib.sha256).digest()
+    to_sign = f"AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{hashlib.sha256(canonical.encode()).hexdigest()}"
+    h["Authorization"] = (f"AWS4-HMAC-SHA256 Credential=stub/{scope}, SignedHeaders={';'.join(names)}, "
+                          f"Signature={hmac.new(key, to_sign.encode(), hashlib.sha256).hexdigest()}")
+    request = urllib.request.Request(f"{API}{uri}" + (f"?{query}" if query else ""), data=body or None, method=method,
+                                     headers={k: v for k, v in h.items() if k != "host"})
+    try:
+        with urllib.request.urlopen(request) as response:
+            return response.status, response.read()
+    except urllib.error.HTTPError as error:
+        return error.code, error.read()
+
+
 # A creates one row in every table, one photo, and changes its own rows the supported way.
 for table in ids:
     status, text = call("POST", f"{REST}/{table}", a, row(table, ids[table], a_id))
@@ -210,6 +244,25 @@ same_refusal("AC-04 B moves A's photo into B's folder",
 same_refusal("AC-04 B's many-object delete of A's photo removes nothing, as for a missing key",
              call("DELETE", f"{STORAGE}/object/growth-photos", b, {"prefixes": [photo_path]}),
              call("DELETE", f"{STORAGE}/object/growth-photos", b, {"prefixes": [missing]}), 200)
+same_refusal("AC-07 signed-out many-object delete of A's photo removes nothing, as for a missing key",
+             call("DELETE", f"{STORAGE}/object/growth-photos", None, {"prefixes": [photo_path]}),
+             call("DELETE", f"{STORAGE}/object/growth-photos", None, {"prefixes": [missing]}), 200)
+
+
+# The S3 protocol is off (supabase/config.toml). When it was on, B's signed S3 delete got 403 for
+# A's key and 204 for a missing key, and a multi-delete listed AccessDenied vs Deleted.
+def s3_both(method, path_for, query="", body_for=lambda key: b""):
+    """B's S3 request on A's key and on the missing key; the echoed key is masked before comparing."""
+    return [(status, text.replace(key.encode(), b"<key>"))
+            for key in (photo_path, missing)
+            for status, text in [s3(method, path_for(key), b, query, body_for(key))]]
+
+
+same_refusal("AC-04 B's S3 read of A's photo: route absent", *s3_both("GET", lambda k: f"/growth-photos/{k}"), 404)
+same_refusal("AC-04 B's S3 delete of A's photo: route absent", *s3_both("DELETE", lambda k: f"/growth-photos/{k}"), 404)
+same_refusal("AC-04 B's S3 multi-delete of A's photo: route absent",
+             *s3_both("POST", lambda k: "/growth-photos", "delete=",
+                      lambda k: f"<Delete><Object><Key>{k}</Key></Object></Delete>".encode()), 404)
 
 # Nothing of A's changed.
 status, after = read_own(a)

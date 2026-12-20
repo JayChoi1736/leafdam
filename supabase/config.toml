@@ -132,8 +132,10 @@ file_size_limit = "50MiB"
 # objects_path = "./images"
 
 # Allow connections via S3 compatible clients
+# Off: a signed-in client could sign S3 requests with its session token and the public anon key,
+# and S3 deletes answer a foreign key and a missing key differently. The app uses the Storage API.
 [storage.s3_protocol]
-enabled = true
+enabled = false
 
 # Image transformation API is available to Supabase Pro plan.
 # [storage.image_transformation]
