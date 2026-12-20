@@ -1,5 +1,6 @@
 package app.leafdam.auth
 
+import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.user.UserInfo
 import io.github.jan.supabase.auth.user.UserSession
 import io.ktor.client.engine.mock.MockEngine
@@ -20,10 +21,15 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.hours
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -33,10 +39,14 @@ import kotlinx.io.IOException
 class MemorySecrets : SecretStore {
     val values = mutableMapOf<String, String>()
 
+    /** Every value ever written, so a test can tell that a session never reached the store, even briefly. */
+    val written = MutableStateFlow<List<String>>(emptyList())
+
     override suspend fun read(name: String): String? = values[name]
 
     override suspend fun write(name: String, value: String) {
         values[name] = value
+        written.update { it + value }
     }
 
     override suspend fun delete(name: String) {
@@ -101,11 +111,40 @@ private fun realTime(block: suspend () -> Unit) = runTest { withContext(Dispatch
 
 private suspend fun Accounts.awaitState(predicate: (AccountState) -> Boolean): AccountState = state.first(predicate)
 
+/** Runs [block] and returns every state the screens could have seen meanwhile (an unconfined collector). */
+private suspend fun Accounts.statesDuring(block: suspend () -> Unit): List<AccountState> = coroutineScope {
+    val seen = MutableStateFlow<List<AccountState>>(emptyList())
+    val collector = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+        state.collect { s -> seen.update { it + s } }
+    }
+    block()
+    collector.cancel()
+    seen.value
+}
+
+private val reauthA = AccountState.ReauthRequired(ReauthAccount(A, "a@example.com"))
+
 class AccountsTest {
     private val secrets = MemorySecrets()
     private val server = FakeServer()
 
     private fun accounts() = Accounts(config, secrets, server.engine, lifecycleCallbacks = false)
+
+    /** A's stored session was refused a refresh, so the device waits for A to sign in again. */
+    private suspend fun waitingForA(): Accounts {
+        secrets.values[StoredSessions.SESSION] = expiredStoredSession(A, "a@example.com")
+        server.handler = { authError("refresh_token_not_found") }
+        val accounts = accounts()
+        assertEquals(reauthA, accounts.awaitReady())
+        return accounts
+    }
+
+    /** What the device holds while it waits for A: only the re-authentication marker, no session. */
+    private fun assertOnlyWaitingForA(accounts: Accounts) {
+        assertEquals(reauthA, accounts.state.value)
+        assertNull(accounts.supabase.auth.currentSessionOrNull(), "no session is active in the client")
+        assertEquals(mapOf(StoredSessions.REAUTH to "$A\na@example.com"), secrets.values)
+    }
 
     @Test
     fun signInStoresTheSessionAndARestartRestoresItWithoutTheNetwork() = realTime {
@@ -202,24 +241,57 @@ class AccountsTest {
     }
 
     @Test
-    fun reAuthenticatingAsAnotherAccountIsRefusedAndItsSessionEnded() = realTime {
-        secrets.values[StoredSessions.SESSION] = expiredStoredSession(A, "a@example.com")
-        server.handler = { authError("refresh_token_not_found") }
-        val accounts = accounts()
-        accounts.awaitReady()
-
+    fun reAuthenticatingAsAnotherAccountIsRefusedBeforeItsSessionIsUsedOrStored() = realTime {
+        val accounts = waitingForA()
         server.handler = { request ->
             if (request.url.encodedPath.endsWith("/logout")) respond("", HttpStatusCode.NoContent) else json(sessionJson(B, "b@example.com"))
         }
-        assertEquals(AuthOutcome.Failed(AuthProblem.OtherAccount), accounts.signIn("b@example.com", "secret1"))
-        assertEquals(
-            AccountState.ReauthRequired(ReauthAccount(A, "a@example.com")),
-            accounts.awaitState { it is AccountState.ReauthRequired },
-        )
-        assertEquals("/auth/v1/logout", server.seen.value.last().path, "B's new session is ended on the server")
-        assertEquals("Bearer ${jwt(B)}", server.seen.value.last().authorization)
-        assertNull(secrets.values[StoredSessions.SESSION])
+        val states = accounts.statesDuring {
+            assertEquals(AuthOutcome.Failed(AuthProblem.OtherAccount), accounts.signIn("b@example.com", "secret1"))
+            assertEquals(
+                AuthOutcome.Failed(AuthProblem.OtherAccount),
+                accounts.signInWithGoogle(FakeGoogle(GoogleIdResult.Token("google-id-token", "raw-nonce"))),
+            )
+            // With confirmations off a sign-up answers with a session; it is checked the same way.
+            assertEquals(AuthOutcome.Failed(AuthProblem.OtherAccount), accounts.signUp("b@example.com", "secret1"))
+        }
+        assertEquals(listOf<AccountState>(reauthA), states.distinct(), "B is never shown as signed in")
+        assertOnlyWaitingForA(accounts)
+        assertTrue(secrets.written.value.none { B in it }, "B's session never reached the device store")
+        val logouts = server.seen.value.filter { it.path == "/auth/v1/logout" }
+        assertEquals(List(3) { "Bearer ${jwt(B)}" }, logouts.map { it.authorization }, "each B session is ended on the server")
         accounts.close()
+        assertEquals(reauthA, accounts().awaitReady())
+    }
+
+    @Test
+    fun anotherAccountStaysOutWhileItsRefusalIsSlowOrCanceled() = realTime {
+        val accounts = waitingForA()
+        val logoutAnswered = CompletableDeferred<Unit>()
+        server.handler = { request ->
+            if (request.url.encodedPath.endsWith("/logout")) {
+                logoutAnswered.await()
+                respond("", HttpStatusCode.NoContent)
+            } else {
+                json(sessionJson(B, "b@example.com"))
+            }
+        }
+        val states = accounts.statesDuring {
+            coroutineScope {
+                val signIn = launch { accounts.signIn("b@example.com", "secret1") }
+                server.seen.first { seen -> seen.any { it.path == "/auth/v1/logout" } }
+                // The server gave B a session and the device is still ending it there.
+                assertOnlyWaitingForA(accounts)
+
+                signIn.cancelAndJoin() // the user leaves the screen before the refusal finishes
+                assertOnlyWaitingForA(accounts)
+                logoutAnswered.complete(Unit)
+            }
+        }
+        assertEquals(listOf<AccountState>(reauthA), states.distinct(), "B is never shown as signed in")
+        assertTrue(secrets.written.value.none { B in it }, "B's session never reached the device store")
+        accounts.close()
+        assertEquals(reauthA, accounts().awaitReady(), "after a restart the device still waits for A")
     }
 
     @Test
