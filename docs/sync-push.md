@@ -2,7 +2,7 @@
 
 기록은 언제나 기기에 먼저 저장하고, 로그인한 계정의 기록이면 같은 트랜잭션에서 그 계정의 변경 큐에 넣는다. 큐는 연결돼 있을 때 서버의 `rpc/sync_write`(버전 비교·멱등 쓰기, [supabase-local.md](supabase-local.md))로 보낸다. 실시간 구독은 쓰지 않는다(SV-3). 사례 번호는 [sync-acceptance-scenarios.md](sync-acceptance-scenarios.md)다.
 
-범위 밖: 충돌 선택 화면, 사진(메타데이터·파일). 모두 후속 카드다. 다른 기기의 변경 내려받기와 새 기기 복원은 [sync-pull.md](sync-pull.md)다.
+범위 밖: 충돌 선택 화면. 후속 카드다. 사진(메타데이터·파일)은 같은 큐로 보내며 [photo-storage.md](photo-storage.md)에 있다. 다른 기기의 변경 내려받기와 새 기기 복원은 [sync-pull.md](sync-pull.md)다.
 
 ## 저장 구조 (Room V10)
 
