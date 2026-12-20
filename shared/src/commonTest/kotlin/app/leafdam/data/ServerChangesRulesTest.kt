@@ -38,7 +38,12 @@ class ServerChangesRulesTest {
             "growth_records": [{"id": "$RECORD", "user_id": "$USER", "plant_id": "$PLANT", "record_date": "2027-01-12",
                                 "memo": "새 잎", "client_created_at": "2027-01-11T23:00:00+00:00", "client_updated_at": null,
                                 "server_version": 4, "deleted_at": "2027-01-12T00:00:00.5+00:00"}],
-            "growth_photos": [{"id": "$RECORD", "user_id": "$USER", "record_id": "$RECORD"}]
+            "growth_photos": [{"id": "$EVENT", "user_id": "$USER", "record_id": "$RECORD", "mime_type": "image/jpeg",
+                               "byte_size": 2048, "client_added_at": "2027-01-11T23:00:00+00:00", "upload_state": "uploaded",
+                               "object_path": "$USER/$EVENT", "server_version": 2, "deleted_at": null},
+                              {"id": "$PLANT", "user_id": "$USER", "record_id": "$RECORD", "mime_type": null,
+                               "byte_size": 10, "client_added_at": "2027-01-11T23:00:00+00:00", "upload_state": "pending",
+                               "object_path": null, "server_version": 1, "deleted_at": null}]
             }""",
         )
         val plant = rows.plants.single()
@@ -67,7 +72,16 @@ class ServerChangesRulesTest {
         assertTrue(record.deleted, "a tombstone")
         assertEquals(4L, record.version)
         assertEquals(GrowthRecordEntity("", 0, 20830, "새 잎", 1799708400000, null), record.entity)
-        assertEquals(0, rows.unreadable, "photo metadata is not read here")
+
+        // A photo hangs under its record, not a plant; the picker URI never comes from the server.
+        val (photo, pending) = rows.photos
+        assertNull(photo.plantId)
+        assertEquals(EVENT to 2L, photo.id to photo.version)
+        assertEquals(RECORD, photo.entity.recordId)
+        assertTrue(photo.entity.uploaded)
+        assertEquals(GrowthPhotoEntity("", "", "", "image/jpeg", 2048, 1799708400000), photo.entity.entity)
+        assertFalse(pending.entity.uploaded, "its object is not up: another device does not take it in")
+        assertEquals(0, rows.unreadable)
     }
 
     @Test
@@ -84,20 +98,27 @@ class ServerChangesRulesTest {
                             {"id": "$EVENT", "user_id": "$USER", "plant_id": "$PLANT", "kind": "completed",
                              "occurred_at": "2027-01-11T23:00:00+00:00", "recorded_on": "2027-01-12", "server_version": 1}],
             "growth_records": [{"id": "$RECORD", "user_id": "$USER", "plant_id": "$PLANT", "record_date": "2027-01-12",
-                                "memo": "시각 없음", "server_version": 1}]
+                                "memo": "시각 없음", "server_version": 1}],
+            "growth_photos": [{"id": "$EVENT", "user_id": "$USER", "record_id": "$RECORD", "upload_state": "uploaded",
+                               "client_added_at": "2027-01-11T23:00:00+00:00", "server_version": 1}]
             }""",
         )
         assertEquals(listOf("몬스테라"), rows.plants.map { it.entity.name })
         assertEquals(emptyList(), rows.schedules)
         assertEquals(emptyList(), rows.events)
         assertEquals(emptyList(), rows.growthRecords)
-        assertEquals(6, rows.unreadable, "no version, no owner, a bad date, an unknown kind, half a recorded date, no creation time")
+        assertEquals(emptyList(), rows.photos)
+        assertEquals(
+            7,
+            rows.unreadable,
+            "no version, no owner, a bad date, an unknown kind, half a recorded date, no creation time, a photo without its size",
+        )
     }
 
     @Test
     fun aMissingTableReadsAsEmpty() {
         val rows = snapshot("""{"plants": []}""")
-        assertEquals(0, rows.plants.size + rows.schedules.size + rows.events.size + rows.growthRecords.size + rows.unreadable)
+        assertEquals(0, rows.plants.size + rows.schedules.size + rows.events.size + rows.growthRecords.size + rows.photos.size + rows.unreadable)
     }
 
     @Test

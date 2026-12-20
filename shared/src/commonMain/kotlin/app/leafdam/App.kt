@@ -93,6 +93,7 @@ import app.leafdam.ui.EventEdit
 import app.leafdam.ui.MESSAGE_EDIT_REFUSED
 import app.leafdam.ui.MESSAGE_PHOTO_LOST
 import app.leafdam.ui.MESSAGE_PHOTO_MISSING
+import app.leafdam.ui.MESSAGE_PHOTO_NOT_FETCHED
 import app.leafdam.ui.MESSAGE_SAVE_FAILED
 import app.leafdam.ui.PlantInput
 import app.leafdam.ui.closeMessage
@@ -105,6 +106,8 @@ import app.leafdam.ui.kindLabel
 import app.leafdam.ui.parseGrowthInput
 import app.leafdam.ui.parsePlantInput
 import app.leafdam.ui.parseScheduleInput
+import app.leafdam.ui.photoRetryable
+import app.leafdam.ui.photoSyncLabel
 import app.leafdam.ui.pickMessage
 import app.leafdam.ui.relativeDueLabel
 import app.leafdam.ui.syncLabel
@@ -310,7 +313,7 @@ fun App(
                     navigator = navigator,
                 )
                 is Screen.PlantDetail ->
-                    PlantDetailScreen(screen.plantId, plants, schedules, watering, growth, photos, refreshKey, today, navigator, sync)
+                    PlantDetailScreen(screen.plantId, plants, schedules, watering, growth, photos, refreshKey, today, navigator, sync, unsent)
                 is Screen.EditPlant -> {
                     val plant = produceState<Plant?>(null, screen.plantId) { value = plants.get(screen.plantId) }.value
                     if (plant != null) {
@@ -462,7 +465,9 @@ private fun PlantDetailScreen(
     today: Today,
     navigator: Navigator,
     sync: SyncStatuses,
+    unsent: UnsentChanges,
 ) {
+    val scope = rememberCoroutineScope()
     val data = produceState<DetailData?>(null, plantId, refreshKey) {
         value = DetailData(
             plants.get(plantId),
@@ -522,13 +527,27 @@ private fun PlantDetailScreen(
                 BasicText("아직 성장 기록이 없어요.", Modifier.testTag("growth-empty"), style = SecondaryStyle)
             }
             data.growth.forEachIndexed { index, record ->
+                val photo = record.photo
+                val photoStatus = photo?.let { sync.photo(it.id) }
                 Card("growth-$index", onClick = { navigator.open(Screen.EditGrowth(plantId, record.id)) }, "수정하기") {
                     BasicText(growthSummary(record), style = BodyStyle.copy(fontWeight = FontWeight.Bold))
                     if (record.memo.isNotEmpty()) BasicText(record.memo, style = BodyStyle)
-                    record.photo?.let {
-                        PhotoView(photos, it.id, "성장 사진 ${formatEpochDay(record.epochDay)}", "growth-photo-$index")
+                    if (photo != null) {
+                        val missing = if (sync.photoOnServer(photo.id)) MESSAGE_PHOTO_NOT_FETCHED else MESSAGE_PHOTO_MISSING
+                        PhotoView(photos, photo.id, "성장 사진 ${formatEpochDay(record.epochDay)}", "growth-photo-$index", refreshKey, missing)
+                    }
+                    // The photo's way to the server is shown apart from the record's (P-1, P-4).
+                    photoStatus?.let {
+                        BasicText(
+                            photoSyncLabel(it),
+                            Modifier.testTag("photo-sync-$index"),
+                            style = if (it.state == SyncState.WAITING) SecondaryStyle else ErrorStyle,
+                        )
                     }
                     SyncLine(sync.growthRecord(record.id), "sync-growth-$index")
+                }
+                if (photo != null && photoStatus != null && photoRetryable(photoStatus)) {
+                    ActionButton("사진 다시 올리기", "retry-photo-$index") { scope.launch { unsent.retryPhoto(photo.id) } }
                 }
             }
             ActionButton("성장 기록 쓰기", "add-growth") { navigator.open(Screen.EditGrowth(plantId, null)) }
@@ -891,10 +910,20 @@ private fun SyncLine(state: SyncState?, tag: String) {
     BasicText(syncLabel(state), Modifier.testTag(tag), style = if (state == SyncState.WAITING) SecondaryStyle else ErrorStyle)
 }
 
-/** Photo [photoId], or a note that its file cannot be opened while the record stays. */
+/**
+ * Photo [photoId], or [missingMessage] while its file cannot be opened; the record stays either
+ * way. Read again when [reloadKey] changes, e.g. after the file came from the server.
+ */
 @Composable
-private fun PhotoView(photos: GrowthPhotos, photoId: String, description: String, tag: String) {
-    val loaded = produceState<LoadedPhoto?>(null, photoId) {
+private fun PhotoView(
+    photos: GrowthPhotos,
+    photoId: String,
+    description: String,
+    tag: String,
+    reloadKey: Int = 0,
+    missingMessage: String = MESSAGE_PHOTO_MISSING,
+) {
+    val loaded = produceState<LoadedPhoto?>(null, photoId, reloadKey) {
         value = try {
             LoadedPhoto(photos.load(photoId))
         } catch (e: CancellationException) {
@@ -905,7 +934,7 @@ private fun PhotoView(photos: GrowthPhotos, photoId: String, description: String
     }.value ?: return
     val bitmap = loaded.bitmap
     if (bitmap == null) {
-        BasicText(MESSAGE_PHOTO_MISSING, Modifier.testTag("$tag-missing"), style = ErrorStyle)
+        BasicText(missingMessage, Modifier.testTag("$tag-missing"), style = ErrorStyle)
     } else {
         Image(bitmap, description, Modifier.size(160.dp).testTag(tag), contentScale = ContentScale.Crop)
     }

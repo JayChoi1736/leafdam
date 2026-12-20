@@ -15,8 +15,9 @@ import kotlinx.serialization.json.jsonObject
 /**
  * One row of rpc/read_own_rows in the device's terms (docs/sync-pull.md). [entity] holds the row's
  * values with placeholder local keys (0, ""), filled in when the row is written. [plantId] is the
- * server id of the plant the row hangs under, null for a plant. [deleted]: the server keeps a
- * tombstone (`deleted_at`). [createdAt] is when the server first got the row, if it said.
+ * server id of the plant the row hangs under, null for a plant and for a photo, which hangs under a
+ * growth record ([ServerPhoto.recordId]). [deleted]: the server keeps a tombstone (`deleted_at`).
+ * [createdAt] is when the server first got the row, if it said.
  */
 internal class ServerRow<T>(
     val id: String,
@@ -28,12 +29,20 @@ internal class ServerRow<T>(
     val entity: T,
 )
 
-/** Every row of an account as the server answered, per table. Photo metadata is not read here. */
+/**
+ * A photo row of rpc/read_own_rows: the server id of its growth record, whether its object is up
+ * (`upload_state`), and its metadata with placeholder local keys. The picker URI never leaves the
+ * device that took the photo, so a photo from the server has none.
+ */
+internal class ServerPhoto(val recordId: String, val uploaded: Boolean, val entity: GrowthPhotoEntity)
+
+/** Every row of an account as the server answered, per table. */
 internal class ServerSnapshot(
     val plants: List<ServerRow<PlantEntity>>,
     val schedules: List<ServerRow<WateringScheduleEntity>>,
     val events: List<ServerRow<WateringEventEntity>>,
     val growthRecords: List<ServerRow<GrowthRecordEntity>>,
+    val photos: List<ServerRow<ServerPhoto>>,
     /** Rows left out because a column was missing or could not be read. */
     val unreadable: Int,
 )
@@ -72,7 +81,7 @@ internal fun serverSnapshotOf(answer: JsonObject): ServerSnapshot {
                     userId = row.required("user_id"),
                     version = row.required("server_version").toLong(),
                     deleted = row.text("deleted_at") != null,
-                    plantId = if (table == SyncTable.PLANTS) null else row.required("plant_id"),
+                    plantId = if (table == SyncTable.PLANTS || table == SyncTable.PHOTOS) null else row.required("plant_id"),
                     createdAt = row.text("created_at")?.let(::millisOf),
                     entity = read(row),
                 )
@@ -112,7 +121,21 @@ internal fun serverSnapshotOf(answer: JsonObject): ServerSnapshot {
             updatedAtEpochMillis = it.text("client_updated_at")?.let(::millisOf),
         )
     }
-    return ServerSnapshot(plants, schedules, events, growth, unreadable)
+    val photos = rows(SyncTable.PHOTOS) {
+        ServerPhoto(
+            recordId = it.required("record_id"),
+            uploaded = it.required("upload_state") == "uploaded",
+            entity = GrowthPhotoEntity(
+                id = "",
+                recordId = "",
+                sourceUri = "",
+                mimeType = it.text("mime_type"),
+                byteSize = it.required("byte_size").toLong(),
+                addedAtEpochMillis = millisOf(it.required("client_added_at")),
+            ),
+        )
+    }
+    return ServerSnapshot(plants, schedules, events, growth, photos, unreadable)
 }
 
 /** Writes server rows into the local tables whatever partition is shown: [applyServerRows] checks the owner itself. */
@@ -163,8 +186,30 @@ internal interface PullDao {
     @Query("SELECT id FROM growth_photos WHERE record_id = :recordId")
     suspend fun photosOfRecord(recordId: String): List<String>
 
+    @Query("DELETE FROM sync_rows WHERE table_name = 'growth_photos' AND local_id IN (SELECT id FROM growth_photos WHERE record_id = :recordId)")
+    suspend fun forgetPhotosOfRecord(recordId: String)
+
     @Query("DELETE FROM growth_photos WHERE record_id = :recordId")
     suspend fun deletePhotosOfRecord(recordId: String)
+
+    @Query("SELECT * FROM growth_photos WHERE id = :id")
+    suspend fun photo(id: String): GrowthPhotoEntity?
+
+    @Insert
+    suspend fun insertPhoto(photo: GrowthPhotoEntity)
+
+    @Query("UPDATE growth_photos SET mime_type = :mimeType, byte_size = :byteSize WHERE id = :id")
+    suspend fun updatePhoto(id: String, mimeType: String?, byteSize: Long)
+
+    @Query("DELETE FROM growth_photos WHERE id = :id")
+    suspend fun deletePhoto(id: String)
+
+    /** Whether something under growth record [recordId], its photo, waits to be sent. */
+    @Query(
+        "SELECT EXISTS(SELECT 1 FROM sync_queue WHERE table_name = 'growth_photos' " +
+            "AND local_id IN (SELECT id FROM growth_photos WHERE record_id = :recordId))",
+    )
+    suspend fun photoQueuedOf(recordId: String): Boolean
 
     @Query("DELETE FROM growth_records WHERE id = :id")
     suspend fun deleteGrowthRecord(id: String)
@@ -176,7 +221,9 @@ internal interface PullDao {
     @Query(
         "DELETE FROM sync_rows WHERE (table_name IN ('plants', 'watering_schedules') AND local_id = CAST(:plantId AS TEXT)) " +
             "OR (table_name = 'care_events' AND local_id IN (SELECT id FROM watering_events WHERE plant_id = :plantId)) " +
-            "OR (table_name = 'growth_records' AND local_id IN (SELECT id FROM growth_records WHERE plant_id = :plantId))",
+            "OR (table_name = 'growth_records' AND local_id IN (SELECT id FROM growth_records WHERE plant_id = :plantId)) " +
+            "OR (table_name = 'growth_photos' AND local_id IN (SELECT id FROM growth_photos WHERE record_id IN " +
+            "(SELECT id FROM growth_records WHERE plant_id = :plantId)))",
     )
     suspend fun forgetPlant(plantId: Long)
 
@@ -335,10 +382,11 @@ internal suspend fun LeafdamDatabase.applyServerRows(userId: String, rows: Serve
         val plant = pull.growthRecordPlant(local) ?: continue
         when {
             sync.plantOwner(plant) != userId -> Unit
-            row.deleted -> if (pull.queued(table, local)) {
+            row.deleted -> if (pull.queued(table, local) || pull.photoQueuedOf(local)) {
                 heldBack++
             } else {
                 dropped += pull.photosOfRecord(local)
+                pull.forgetPhotosOfRecord(local)
                 pull.deletePhotosOfRecord(local)
                 pull.deleteGrowthRecord(local)
                 pull.forget(table, local)
@@ -348,6 +396,48 @@ internal suspend fun LeafdamDatabase.applyServerRows(userId: String, rows: Serve
             pull.queued(table, local) -> heldBack++
             else -> {
                 pull.upsertGrowthRecord(row.entity.copy(id = local, plantId = plant))
+                sync.confirm(table, local, row.version)
+                written++
+            }
+        }
+    }
+
+    // A photo hangs under a growth record. Only an uploaded one comes in: its object is on the server
+    // and the file is fetched afterwards (ChangeQueue.fetchPhotos). One photo per record, as on the
+    // server: tombstones go first, so a photo replaced elsewhere makes room for its successor.
+    for (row in rows.photos.of(userId).sortedByDescending { it.deleted }) {
+        val table = SyncTable.PHOTOS.stored
+        val local = pull.localIdOf(table, row.id)
+        if (local == null) {
+            if (row.deleted || !row.entity.uploaded) continue
+            val record = pull.localIdOf(SyncTable.GROWTH_RECORDS.stored, row.entity.recordId)
+                ?.takeIf { id -> pull.growthRecordPlant(id)?.let { sync.plantOwner(it) } == userId } ?: continue
+            if (pull.photosOfRecord(record).isNotEmpty()) {
+                heldBack++ // this device put another photo on the record and has not sent it yet
+                continue
+            }
+            val id = if (pull.photo(row.id) == null) row.id else newUuid()
+            pull.insertPhoto(row.entity.entity.copy(id = id, recordId = record))
+            sync.insertRow(SyncRowEntity(table, id, row.id, row.version))
+            written++
+            continue
+        }
+        val photo = pull.photo(local) ?: continue // removed here; its removal waits to be sent
+        val plant = pull.growthRecordPlant(photo.recordId) ?: continue
+        when {
+            sync.plantOwner(plant) != userId -> Unit
+            row.deleted -> if (pull.queued(table, local)) {
+                heldBack++
+            } else {
+                dropped += local
+                pull.deletePhoto(local)
+                pull.forget(table, local)
+                removed++
+            }
+            !newer(sync.row(table, local)?.serverVersion, row.version) -> Unit
+            pull.queued(table, local) -> heldBack++
+            else -> {
+                pull.updatePhoto(local, row.entity.entity.mimeType, row.entity.entity.byteSize)
                 sync.confirm(table, local, row.version)
                 written++
             }

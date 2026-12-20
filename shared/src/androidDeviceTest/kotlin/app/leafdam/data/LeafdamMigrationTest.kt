@@ -974,7 +974,7 @@ class LeafdamMigrationTest {
 
         // Signing in queues the account's records that never went to the server, parents first.
         val serverA = FakeSyncServer(session = "user-a")
-        val queueA = ChangeQueue(v10, serverA) { 1799708400000 }
+        val queueA = ChangeQueue(v10, serverA, MemoryPhotoFiles()) { 1799708400000 }
         partitions.signedIn("user-a")
         assertEquals(5, queueA.count("user-a"))
         assertEquals(0, queueA.count("user-b"), "user-b's records wait for user-b")
@@ -992,9 +992,18 @@ class LeafdamMigrationTest {
         partitions.show(Partition.Guest)
         partitions.signedIn("user-b")
         val serverB = FakeSyncServer(session = "user-b")
-        assertEquals(0, ChangeQueue(v10, serverB) { 1799708400000 }.send("user-b"))
+        // V9 kept photo p-1 on the device only; signing in sends it too, its file first (docs/photo-storage.md).
+        val filesB = MemoryPhotoFiles().apply { files["p-1"] = ByteArray(2048) { 7 } }
+        assertEquals(0, ChangeQueue(v10, serverB, filesB) { 1799708400000 }.send("user-b"))
         assertEquals(listOf("스투키"), serverB.rowsOf("plants").map { it.getValue("name").toString().trim('"') })
-        assertEquals(4, serverB.received.size, "plant, schedule, its canceled event and the growth record (photo stays)")
+        assertEquals(
+            listOf("plants", "watering_schedules", "care_events", "growth_records", "growth_photos"),
+            serverB.received.map { it.second.getValue("table_name").toString().trim('"') },
+            "plant, schedule, its canceled event, the growth record, then the photo's metadata",
+        )
+        val photo = serverB.rowsOf("growth_photos").single()
+        assertEquals(listOf("user-b/${photo.getValue("id").toString().trim('"')}"), serverB.objects.keys.toList(), "the photo's one object")
+        assertEquals(2048, serverB.objects.values.single().size)
         assertTrue(serverA.received.none { it.second.toString().contains("스투키") }, "nothing of user-b went with user-a")
         v10.close()
 

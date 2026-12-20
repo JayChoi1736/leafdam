@@ -63,7 +63,8 @@ class ServerPullTest {
         val db: LeafdamDatabase = Room.databaseBuilder<LeafdamDatabase>(context, files[number - 1].absolutePath)
             .buildLeafdamDatabase().also { opened += it }
         val client = server.client(null)
-        val queue = ChangeQueue(db, client) { now }
+        val photoFiles = MemoryPhotoFiles()
+        val queue = ChangeQueue(db, client, photoFiles) { now }
 
         /** [userId] signs in here: the client's session, and the partition shown (taking guest records over). */
         suspend fun signIn(userId: String) {
@@ -173,6 +174,7 @@ class ServerPullTest {
         assertIs<CloseResult.Closed>(WateringRepository(one.db).close(monstera.id, due, COMPLETED, "w-1", now, seoul))
         assertIs<GrowthSaveResult.Saved>(GrowthRepository(one.db).save("g-1", monstera.id, due, "새 잎", null, now))
         val photo = GrowthPhoto("p-2", "content://picker/2", "image/jpeg", 10, now)
+        one.photoFiles.files["p-2"] = ByteArray(10)
         assertIs<GrowthSaveResult.Saved>(GrowthRepository(one.db).save("g-2", monstera.id, due, "꽃눈", photo, now))
         val stuckey = PlantRepository(one.db).add("스투키")
         WateringScheduleRepository(one.db).save(WateringSchedule(stuckey.id, 14, due))
@@ -321,7 +323,7 @@ class ServerPullTest {
         val pulls = CopyOnWriteArrayList<PullResult>()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
-            scope.launch { syncWhileOnline(two.queue, accounts, online) { pulls += it } }
+            scope.launch { syncWhileOnline(two.queue, accounts, online, onPulled = { pulls += it }) }
             accounts.value = AccountState.SignedIn(A, "a@leafdam.test")
             delay(500)
             assertEquals(0, server.reads, "offline: not read")
