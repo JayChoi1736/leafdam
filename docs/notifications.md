@@ -1,6 +1,6 @@
 # 물주기 알림
 
-물주기 회차마다 알림을 1번 보낸다. 알림은 보조 수단이다. 알림 권한이나 예약 상태와 상관없이 오늘 할 일은 앱 안에서 보인다(N-1). 인수 사례(NT-01~NT-04)와 공통 불변식(N-1~N-5)은 t_31fc9977 명세 `notification-acceptance-scenarios.md`에 있고, 날짜 기준은 t_85c2c49e 명세 `watering-date-timezone-rules.md`(WD-1~WD-6)를 따른다. 두 명세는 아직 별도 문서 브랜치에 있다.
+물주기 회차마다 알림을 1번 보낸다. 알림은 보조 수단이다. 알림 권한이나 예약 상태와 상관없이 오늘 할 일은 앱 안에서 보인다(N-1). 인수 사례(NT-01~NT-04)와 공통 불변식(N-1~N-5)은 [notification-acceptance-scenarios.md](notification-acceptance-scenarios.md)에 있고, 날짜 기준은 t_85c2c49e 명세 `watering-date-timezone-rules.md`(WD-1~WD-6, 아직 별도 문서 브랜치)를 따른다.
 
 ## 정한 정책
 
