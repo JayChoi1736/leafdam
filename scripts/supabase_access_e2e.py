@@ -4,13 +4,15 @@
 Run from anywhere after `supabase start` (Docker). Uses only the Python standard library.
 
 Signs up two accounts A and B by email, confirms them through the local Mailpit inbox, and has
-A create one row in every table and one photo. Then B (and a request without a session) tries
-to read, change and delete them, and every refusal is compared with the refusal for a target
-that does not exist: status and body must be identical, so a refusal never tells whether the
-target exists (docs/account-data-boundary.md section 5). The two limited exceptions, Storage
-many-object delete and folder list, must answer exactly `200 []` for both targets
-(docs/supabase-local.md). Finally A's rows and photo bytes are read back unchanged. Prints one
-line per check and exits 1 if any check failed.
+A create one row in every table (through rpc/sync_write, the only client write) and one photo.
+Then B (and a request without a session) tries to read, change and delete them, and every
+refusal is compared with the refusal for a target that does not exist: status and body must be
+identical, so a refusal never tells whether the target exists (docs/account-data-boundary.md
+section 5). The two limited exceptions, Storage many-object delete and folder list, must answer
+exactly `200 []` for both targets (docs/supabase-local.md). A's rows and photo bytes are read
+back unchanged. Last, two devices of A run the version checks of rpc/sync_write over HTTP:
+resends, stale edits and deletes, and parallel requests (docs/sync-acceptance-scenarios.md).
+Prints one line per check and exits 1 if any check failed.
 
 The stack keeps the two test accounts and their rows; `supabase db reset` clears them.
 """
@@ -25,6 +27,8 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -131,8 +135,21 @@ def row(table, row_id, owner):
 
 
 def upsert(table, token, body, prefer="return=minimal"):
+    """The table upsert clients used before rpc/sync_write; now refused like every table path."""
     return call("POST", f"{REST}/{table}?on_conflict=user_id,id", token, body,
                 {"Prefer": f"resolution=merge-duplicates,{prefer}"})
+
+
+def sync(token, table, row_data, base=None, op="upsert", request_id=None):
+    """One write through rpc/sync_write; returns (status, raw body)."""
+    return call("POST", f"{REST}/rpc/sync_write", token,
+                {"request_id": request_id or new_id(), "table_name": table, "op": op,
+                 "base_version": base, "row_data": row_data})
+
+
+def answer(response):
+    status, text = response
+    return json.loads(text) if status == 200 else {"status": f"HTTP {status}", "body": text[:200].decode(errors="replace")}
 
 
 def read_own(token):
@@ -171,20 +188,20 @@ def s3(method, path, session_token, query="", body=b""):
 
 # A creates one row in every table, one photo, and changes its own rows the supported way.
 for table in ids:
-    status, text = call("POST", f"{REST}/{table}", a, row(table, ids[table], a_id))
-    check(f"AC-01 A creates a {table} row with POST", status == 201, f"HTTP {status} {text[:200]!r}", fatal=True)
+    got = answer(sync(a, table, row(table, ids[table], a_id)))
+    check(f"AC-01 A creates a {table} row through rpc/sync_write",
+          got.get("status") == "applied" and got.get("server_version") == 1, str(got)[:200], fatal=True)
 status, text = call("POST", f"{STORAGE}/object/growth-photos/{photo_path}", a, raw=photo_bytes,
                     headers={"Content-Type": "image/jpeg"})
 check("AC-02 A uploads a photo into own folder", status == 200, f"HTTP {status} {text[:200]!r}", fatal=True)
 
-status, text = upsert("plants", a, row("plants", ids["plants"], a_id) | {"name": "몬스테라 델리시오사"},
-                      "return=representation")
-check("AC-01 A changes own plant by upsert, server_version 1 -> 2",
-      status == 200 and json.loads(text)[0]["server_version"] == 2, f"HTTP {status} {text[:200]!r}")
-status, text = upsert("care_events", a, row("care_events", ids["care_events"], a_id) | {"deleted_at": stamp},
-                      "return=representation")
-check("AC-01 A deletes own care event by upsert with the tombstone",
-      status == 200 and json.loads(text)[0]["deleted_at"] is not None, f"HTTP {status} {text[:200]!r}")
+got = answer(sync(a, "plants", row("plants", ids["plants"], a_id) | {"name": "몬스테라 델리시오사"}, base=1))
+check("AC-01 A changes own plant on version 1, server_version 1 -> 2",
+      got.get("status") == "applied" and got["row"]["server_version"] == 2, str(got)[:200])
+got = answer(sync(a, "care_events", {"id": ids["care_events"], "user_id": a_id}, base=1, op="delete"))
+check("AC-01 A deletes own care event: tombstone at version 2",
+      got.get("status") == "applied" and got["server_version"] == 2 and got["row"]["deleted_at"] is not None,
+      str(got)[:200])
 
 status, before = read_own(a)
 check("AC-01 A reads own rows through rpc/read_own_rows",
@@ -200,19 +217,30 @@ for table, row_id in ids.items():
     same_refusal(f"AC-03 B changes A's {table} row", call("PATCH", q(row_id), b, {"deleted_at": stamp}),
                  call("PATCH", q(ghost), b, {"deleted_at": stamp}), 403)
     same_refusal(f"AC-03 B deletes A's {table} row", call("DELETE", q(row_id), b), call("DELETE", q(ghost), b), 403)
-    same_refusal(f"AC-05 B sends A's queued {table} change (upsert owned by A)",
+    same_refusal(f"AC-05 B sends A's queued {table} change as a table upsert",
                  upsert(table, b, row(table, row_id, a_id) | {"deleted_at": stamp}),
                  upsert(table, b, row(table, ghost, a_id) | {"deleted_at": stamp}), 403)
+    same_refusal(f"AC-05 B sends A's queued {table} change through rpc/sync_write",
+                 sync(b, table, row(table, row_id, a_id), base=1), sync(b, table, row(table, ghost, a_id), base=1), 403)
+    same_refusal(f"AC-05 B deletes A's {table} row through rpc/sync_write",
+                 sync(b, table, {"id": row_id, "user_id": a_id}, base=1, op="delete"),
+                 sync(b, table, {"id": ghost, "user_id": a_id}, base=1, op="delete"), 403)
     same_refusal(f"AC-07 signed-out read of A's {table} row", call("GET", q(row_id)), call("GET", q(ghost)), 401)
+    same_refusal(f"AC-07 signed-out write of A's {table} row through rpc/sync_write",
+                 sync(None, table, row(table, row_id, a_id), base=1), sync(None, table, row(table, ghost, a_id), base=1), 401)
 
 same_refusal("A's own direct table read is refused the same way (reads go through the RPC)",
              call("GET", f"{REST}/plants?id=eq.{ids['plants']}", a), call("GET", f"{REST}/plants?id=eq.{ghost}", b), 403)
+same_refusal("A's own direct table write is refused the same way (writes go through the RPC)",
+             upsert("plants", a, row("plants", ids["plants"], a_id)), upsert("plants", b, row("plants", ghost, b_id)), 403)
 same_refusal("AC-06 B creates a row owned by A", call("POST", f"{REST}/plants", b, row("plants", new_id(), a_id)),
              call("POST", f"{REST}/plants", b, row("plants", new_id(), a_id)), 403)
-status_a, _ = call("POST", f"{REST}/plants", b, row("plants", ids["plants"], b_id))
-status_g, _ = call("POST", f"{REST}/plants", b, row("plants", ghost, b_id))
-check("B may create own rows with an id A also has: 201 as for an unused id", status_a == status_g == 201,
-      f"{status_a} / {status_g}")
+same_refusal("AC-06 B creates a row owned by A through rpc/sync_write", sync(b, "plants", row("plants", new_id(), a_id)),
+             sync(b, "plants", row("plants", new_id(), a_id)), 403)
+got_a, got_g = answer(sync(b, "plants", row("plants", ids["plants"], b_id))), answer(sync(b, "plants", row("plants", ghost, b_id)))
+check("B may create own rows with an id A also has: applied at version 1 as for an unused id",
+      (got_a.get("status"), got_a.get("server_version"), got_g.get("status"), got_g.get("server_version"))
+      == ("applied", 1, "applied", 1), f"{got_a} / {got_g}"[:300])
 
 status, b_rows = read_own(b)
 check("AC-03 rpc/read_own_rows gives B only B's rows",
@@ -314,6 +342,157 @@ status, text = call("DELETE", obj(photo_path), a)
 check("AC-02 A deletes own photo", status == 200, f"HTTP {status} {text[:200]!r}")
 status, _ = call("GET", obj(photo_path, "authenticated/"), a)
 check("A's deleted photo is gone", status == 400)
+
+
+# Version checks over HTTP (docs/sync-acceptance-scenarios.md). "Device A" and "device B" are two
+# devices of account A; each sends the server_version it last saw as base_version.
+def version_of(table, row_id):
+    status, rows = read_own(a)
+    found = [r for r in rows[table] if r["id"] == row_id] if status == 200 else []
+    return (len(found), found[0]["server_version"] if found else None, found[0] if found else None)
+
+
+plant, record, event = new_id(), new_id(), new_id()
+r_create = new_id()
+first = sync(a, "plants", row("plants", plant, a_id), request_id=r_create)
+again = sync(a, "plants", row("plants", plant, a_id), request_id=r_create)
+check("SYNC-03a a create resent with the same request_id gets byte-for-byte the first answer",
+      answer(first).get("status") == "applied" and again == first, f"{first} / {again}"[:300])
+check("SYNC-03a the resend made no second row and no new version", version_of("plants", plant)[:2] == (1, 1),
+      str(version_of("plants", plant)[:2]))
+
+sync(a, "growth_records", row("growth_records", record, a_id) | {"plant_id": plant, "memo": "흙 마름"})
+r_device_a, r_device_b = new_id(), new_id()
+a_edit = sync(a, "growth_records", {"id": record, "user_id": a_id, "memo": "물 500ml"}, base=1, request_id=r_device_a)
+b_first = sync(a, "growth_records", {"id": record, "user_id": a_id, "memo": "물 300ml"}, base=1, request_id=r_device_b)
+b_edit = answer(b_first)
+check("SYNC-06 device A's edit on version 1 applies: version 2",
+      (answer(a_edit).get("status"), answer(a_edit).get("server_version")) == ("applied", 2), str(a_edit)[:200])
+check("SYNC-06 device B's edit on version 1 answers 200 conflict with the current value and version 2",
+      (b_edit.get("status"), b_edit.get("server_version"), (b_edit.get("row") or {}).get("memo"))
+      == ("conflict", 2, "물 500ml"), str(b_edit)[:300])
+count, version, current = version_of("growth_records", record)
+check("SYNC-06 the server keeps device A's value", (count, version, current["memo"]) == (1, 2, "물 500ml"),
+      str(current)[:200])
+b_keep = answer(sync(a, "growth_records", {"id": record, "user_id": a_id, "memo": "물 300ml"}, base=2))
+check("SYNC-06 5b device B keeps its value by writing on version 2: version 3",
+      (b_keep.get("status"), b_keep.get("server_version")) == ("applied", 3), str(b_keep)[:200])
+a_resend = sync(a, "growth_records", {"id": record, "user_id": a_id, "memo": "물 500ml"}, base=1, request_id=r_device_a)
+count, version, current = version_of("growth_records", record)
+check("SYNC-04 device A's resent edit gets its first answer, not a conflict, and writes nothing",
+      a_resend == a_edit and (count, version, current["memo"]) == (1, 3, "물 300ml"), f"{a_resend} {current}"[:300])
+b_resend = sync(a, "growth_records", {"id": record, "user_id": a_id, "memo": "물 300ml"}, base=1, request_id=r_device_b)
+count, version, current = version_of("growth_records", record)
+check("device B's conflicted edit resent after the row moved to version 3 gets its first answer "
+      "(conflict at version 2) and writes nothing",
+      b_resend == b_first and (count, version, current["memo"]) == (1, 3, "물 300ml"),
+      f"{b_first} / {b_resend}"[:300])
+
+sync(a, "care_events", row("care_events", event, a_id) | {"plant_id": plant})
+sync(a, "care_events", {"id": event, "user_id": a_id, "occurred_at": "2026-12-20T08:30:00+09:00"}, base=1)
+r_stale_delete = new_id()
+stale_delete = sync(a, "care_events", {"id": event, "user_id": a_id}, base=1, op="delete", request_id=r_stale_delete)
+a_delete = answer(stale_delete)
+check("SYNC-08 device A's delete on version 1 after device B's edit is a conflict showing the live row",
+      (a_delete.get("status"), a_delete.get("server_version"), (a_delete.get("row") or {}).get("deleted_at"))
+      == ("conflict", 2, None), str(a_delete)[:300])
+check("SYNC-08 device B's edit is still on the server", version_of("care_events", event)[2]["deleted_at"] is None)
+a_delete = answer(sync(a, "care_events", {"id": event, "user_id": a_id}, base=2, op="delete"))
+check("SYNC-08 5a device A deletes anyway on version 2: tombstone at version 3",
+      (a_delete.get("status"), a_delete.get("server_version")) == ("applied", 3)
+      and a_delete["row"]["deleted_at"] is not None, str(a_delete)[:300])
+resent = sync(a, "care_events", {"id": event, "user_id": a_id}, base=1, op="delete", request_id=r_stale_delete)
+check("SYNC-08 the held-back delete resent after the tombstone gets its first conflict (live row, version 2)",
+      resent == stale_delete and version_of("care_events", event)[1] == 3, f"{stale_delete} / {resent}"[:300])
+
+sync(a, "growth_records", {"id": record, "user_id": a_id}, base=3, op="delete")
+stale = answer(sync(a, "growth_records", {"id": record, "user_id": a_id, "memo": "늦은 수정"}, base=3))
+check("SYNC-07 a stale edit of a tombstoned record is a conflict showing the tombstone",
+      (stale.get("status"), stale.get("server_version")) == ("conflict", 4)
+      and stale["row"]["deleted_at"] is not None and stale["row"]["memo"] == "물 300ml", str(stale)[:300])
+restored = answer(sync(a, "growth_records", {"id": record, "user_id": a_id, "memo": "늦은 수정"}, base=4))
+check("SYNC-07 5b writing on the tombstone's version restores the record with the same id",
+      (restored.get("status"), restored.get("server_version"), restored["row"]["deleted_at"]) == ("applied", 5, None)
+      and version_of("growth_records", record)[0] == 1, str(restored)[:300])
+
+
+def race(requests):
+    """Send the requests at the same moment, one thread each; returns the responses in order."""
+    results, gate = [None] * len(requests), threading.Barrier(len(requests))
+
+    def run(i):
+        gate.wait()
+        results[i] = sync(a, **requests[i])
+    threads = [threading.Thread(target=run, args=(i,)) for i in range(len(requests))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    return results
+
+
+same_request = {"table": "plants", "row_data": {"id": plant, "user_id": a_id, "name": "동시 재전송"}, "base": 1,
+                "request_id": new_id()}
+got = race([same_request] * 8)
+check("the same request sent 8 times at once is applied once: identical answers, one version raise",
+      answer(got[0]).get("status") == "applied" and all(g == got[0] for g in got)
+      and version_of("plants", plant)[:2] == (1, 2), f"{[answer(g).get('status') for g in got]} {version_of('plants', plant)[:2]}")
+got = race([{"table": "plants", "row_data": {"id": plant, "user_id": a_id, "name": f"기기 {i}"}, "base": 2}
+            for i in range(8)])
+statuses = sorted(answer(g).get("status") for g in got)
+check("8 different edits on the same version at once: exactly one applies, 7 are conflicts",
+      statuses == ["applied"] + ["conflict"] * 7 and version_of("plants", plant)[:2] == (1, 3),
+      f"{statuses} {version_of('plants', plant)[:2]}")
+twin = new_id()
+creates = [{"table": "plants", "row_data": {"id": twin, "user_id": a_id, "name": f"기기 {i}"}, "request_id": new_id()}
+           for i in range(8)]
+got = race(creates)
+statuses = sorted(answer(g).get("status") for g in got)
+check("8 creates of the same id at once: exactly one applies, 7 are conflicts, one row",
+      statuses == ["applied"] + ["conflict"] * 7 and version_of("plants", twin)[:2] == (1, 1),
+      f"{statuses} {version_of('plants', twin)[:2]}")
+sync(a, "plants", {"id": twin, "user_id": a_id, "name": "나중 수정"}, base=1)
+again = [sync(a, **c) for c in creates]
+check("the 8 racing creates resent after the row moved to version 2 get their first answers, conflicts included",
+      again == got and version_of("plants", twin)[:2] == (1, 2),
+      f"{[answer(g).get('server_version') for g in again]} {version_of('plants', twin)[:2]}")
+bad = sync(a, "plants", {"id": plant, "user_id": a_id, "nickname": "몬"}, base=3)
+orphan = sync(a, "care_events", row("care_events", new_id(), a_id) | {"plant_id": new_id()})
+check("a malformed write is 400 (22023) and a constraint violation 409 (23503); neither writes",
+      (bad[0], json.loads(bad[1])["code"], orphan[0], json.loads(orphan[1])["code"]) == (400, "22023", 409, "23503")
+      and version_of("plants", plant)[:2] == (1, 3), f"{bad} {orphan}"[:300])
+
+
+# HTTP requests rarely overlap closely enough to prove that a resend waits for the original. Two
+# database sessions make it certain: the first keeps its sync_write open for 3 seconds, the
+# second sends the same request meanwhile. It must wait and get the first answer; judged on its
+# own after the first commits it would be a conflict. Uses `docker`, which `supabase start` needs.
+def psql_session(script):
+    project = re.search(r'^project_id\s*=\s*"([^"]+)"', (ROOT / "supabase/config.toml").read_text(), re.M).group(1)
+    stdin = tempfile.TemporaryFile("w+")
+    stdin.write(script)
+    stdin.seek(0)
+    return subprocess.Popen(["docker", "exec", "-i", f"supabase_db_{project}", "psql", "-U", "postgres", "-d", "postgres",
+                             "-X", "-A", "-t", "-q", "-v", "ON_ERROR_STOP=1"],
+                            stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+
+claims = json.dumps({"sub": a_id, "role": "authenticated"})
+write = (f"begin;\nset local role authenticated;\nset local \"request.jwt.claims\" = '{claims}';\n"
+         f"select public.sync_write('{new_id()}', 'plants', 'upsert', 3, "
+         f"'{json.dumps({'id': plant, 'user_id': a_id, 'name': '열린 요청'}, ensure_ascii=False)}'::jsonb);\n")
+first = psql_session(write + "do $$ begin perform pg_sleep(3); end $$;\ncommit;\n")
+time.sleep(1)
+started = time.monotonic()
+second = psql_session(write + "commit;\n")
+out2, err2 = second.communicate(timeout=60)
+waited = time.monotonic() - started
+out1, err1 = first.communicate(timeout=60)
+check("a resend arriving while the original is still open waits for it and gets its answer",
+      first.returncode == second.returncode == 0 and waited > 1 and out1.strip() == out2.strip()
+      and json.loads(out1)["status"] == "applied" and version_of("plants", plant)[:2] == (1, 4),
+      f"waited {waited:.1f}s; {out1.strip()[:120]} / {out2.strip()[:120]} {err1[:100]} {err2[:100]}")
+
 if failures:
     print(f"{failures} of {checks} checks FAILED")
     sys.exit(1)
