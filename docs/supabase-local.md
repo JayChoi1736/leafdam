@@ -6,7 +6,7 @@
 
 - Docker가 실행 중이어야 한다.
 - Supabase CLI 3.7.0. 에이전트 환경은 `~/.local/bin/supabase`다. CLI 3.1 이상은 `config.jsonc`를 기본으로 만들지만 이 저장소는 이전 CLI도 읽는 `config.toml`을 쓴다.
-- CI는 Docker가 필요한 이 검사를 실행하지 않는다. DB를 바꾸는 PR은 로컬에서 아래 세 명령을 돌려 결과를 PR에 적는다.
+- CI는 Docker가 필요한 이 검사를 실행하지 않는다. DB를 바꾸는 PR은 로컬에서 아래 세 명령과 `scripts/supabase_access_e2e.py`(아래 "테스트")를 돌려 결과를 PR에 적는다.
 
 ## 실행
 
@@ -69,15 +69,41 @@ supabase stop       # 컨테이너를 내린다
 - **로그인 안 한 요청(anon):** 테이블 권한이 아예 없다.
 - **사진:** `growth-photos` 버킷은 비공개다. 객체 경로의 첫 단계가 소유자 `user_id`(`<user_id>/...`)이고, 그 사용자만 읽기·올리기·덮어쓰기·삭제를 한다. 공개 URL로는 열리지 않는다.
 
+## 클라이언트 API와 거부 응답
+
+[account-data-boundary.md](account-data-boundary.md) 5장의 "거부"는 데이터 대신 권한 오류를 돌려주고 대상이 있는지도 드러내지 않는 것이다. RLS만 두면 남의 행을 `id`로 읽거나 고치는 요청이 빈 결과(`200 []`)로 끝난다. 그래서 대상을 찾기 전에 결정되는 거부만 쓴다(`supabase/migrations/*_uniform_refusals.sql`).
+
+| 요청 | 쓰는 법 | 남의 대상·없는 대상일 때 |
+| --- | --- | --- |
+| 읽기 | `POST /rest/v1/rpc/read_own_rows` (인자 없음). 자기 행 전부를 표별 배열로 돌려준다. 삭제 표식 포함 | `id`를 받지 않으므로 남의 행을 가리킬 수 없다 |
+| 생성 | `POST /rest/v1/<표>` | 소유자를 남으로 적으면 403 |
+| 수정·삭제 표식 | `POST /rest/v1/<표>?on_conflict=user_id,id`, `Prefer: resolution=merge-duplicates`, 행 전체 | 소유자를 남으로 적으면 403. 행이 있든 없든 같은 응답 |
+| 그 밖의 테이블 요청 (`GET`, `HEAD`, `PATCH`, `PUT`, `DELETE`) | 쓰지 않는다 | 대상과 상관없이 403(로그인 안 하면 401), 본문도 같다. 본인 요청도 같다 |
+| 사진 받기·서명 URL·이동 | Storage API | 400, 본문 `statusCode` 404 |
+| 사진 올리기·덮어쓰기 | Storage API | 400, 본문 `statusCode` 403 |
+| 사진 삭제 | `DELETE /storage/v1/object/growth-photos/<경로>` (한 건) | 400, 본문 `statusCode` 403 |
+| 사진 여러 건 삭제 | `DELETE /storage/v1/object/growth-photos` + `{"prefixes": [...]}` | 200, 지운 목록에서 빠진다(빈 목록) |
+
+- 테이블 거부는 PostgREST가 요청마다 먼저 부르는 `private.check_request()`(`pgrst.db_pre_request`)가 한다. 메서드와 경로만 보고 쿼리 문자열은 보지 않는다. `service_role`(서버 작업)은 막지 않는다.
+- Storage 한 건 삭제는 원래 남의 객체에 "Access denied", 없는 키에 "Object not found"를 돌려줘 존재 여부가 드러났다. 호출자 권한으로 지운 행이 없으면 `storage.objects` 트리거가 같은 권한 오류를 낸다.
+- 여러 건 삭제는 Storage가 있는 키만 호출자 권한으로 지워 보므로, 오류로 바꾸면 남의 객체에만 오류가 나서 존재가 드러난다. 그래서 빈 목록을 그대로 두고, 앱은 돌려받은 목록에 자기 경로가 있는지로 성공을 판단한다.
+- 폴더 목록(`/object/list`)도 자기 객체만 보여 준다. 남의 폴더와 없는 폴더는 모두 빈 목록이다.
+
 ## 테스트
 
-`supabase/tests/database/owner_access.test.sql`(pgTAP 54개). 사례 번호는 [account-data-boundary.md](account-data-boundary.md) 5장이다.
+`supabase/tests/database/owner_access.test.sql`(pgTAP 71개). 사례 번호는 [account-data-boundary.md](account-data-boundary.md) 5장이다.
 
 | 사례 | 확인하는 것 |
 | --- | --- |
-| AC-01, AC-02 | 본인은 다섯 테이블에 만들고 읽고 고치고 표식으로 지운다. 사진을 올리고 덮어쓰고 지운다 |
-| AC-03, AC-04 | 다른 계정은 `id`나 경로를 알아도 읽기·수정·삭제, 사진 받기·덮어쓰기·올리기·삭제를 못 한다 |
-| AC-05, AC-06 | 다른 계정 세션으로 A 소유 내용을 만들거나 고치거나 upsert하지 못한다. 소유자를 A로 적은 생성, A의 식물에 붙이는 생성도 거부한다 |
-| AC-07 | 로그인 안 한 요청은 읽기·생성·수정·삭제와 사진 접근이 모두 거부된다 |
-| 서버 열 | 기기가 보낸 `server_version`·`created_at`은 무시되고, 수정과 표식 삭제마다 버전이 오른다. 같은 `request_id`는 두 번 들어가지 않는다 |
-| 구조 | 모든 `public` 테이블에 RLS와 공통 열이 있고, anon 권한과 물리 삭제 권한이 없다. 나중에 테이블을 더해도 이 규칙을 지켜야 통과한다 |
+| AC-01, AC-02 | 본인은 다섯 테이블에 만들고 `read_own_rows`로 읽고 고치고(upsert 포함) 표식으로 지운다. 사진을 올리고 덮어쓰고 지운다 |
+| AC-03, AC-04 | 다른 계정은 `id`나 경로를 알아도 읽기·수정·삭제, 사진 받기·덮어쓰기·올리기·삭제를 못 한다. 테이블 `GET`·`PATCH`·`DELETE` 등은 대상과 상관없이 거부되고, 사진 한 건 삭제는 없는 키와 같은 권한 오류다 |
+| AC-05, AC-06 | 다른 계정 세션으로 A 소유 내용을 만들거나 고치거나 upsert하지 못한다(없는 `id`도 같은 오류). 소유자를 A로 적은 생성, A의 식물에 붙이는 생성도 거부한다 |
+| AC-07 | 로그인 안 한 요청은 읽기·생성·수정·삭제, `read_own_rows`, 사진 접근이 모두 거부된다 |
+| 서버 열 | 기기가 보낸 `server_version`·`created_at`은 무시되고, 수정·upsert·표식 삭제마다 버전이 오른다. 같은 `request_id`는 두 번 들어가지 않는다 |
+| 구조 | 모든 `public` 테이블에 RLS와 공통 열이 있고, anon 권한과 물리 삭제 권한이 없다. anon은 `public` 함수를 못 부른다. 사전 요청 검사가 걸려 있고 모든 테이블 경로에 적용된다. 나중에 테이블을 더해도 이 규칙을 지켜야 통과한다 |
+
+HTTP 경로는 `scripts/supabase_access_e2e.py`가 실제 Auth·REST·Storage로 확인한다. `supabase start` 뒤 저장소 어디서나 실행한다(Python 3 표준 라이브러리만 쓴다). 두 계정을 이메일로 가입시켜 Mailpit에서 확인하고, B와 로그인 안 한 요청의 거부 응답이 없는 대상에 대한 응답과 상태·본문까지 같은지, 그 뒤 A의 행과 사진 바이트가 그대로인지 본다. 시험 계정과 행은 남으므로 `supabase db reset`으로 지운다.
+
+```sh
+python3 scripts/supabase_access_e2e.py   # 마지막 줄 ALL PASS, 실패가 있으면 exit 1
+```
