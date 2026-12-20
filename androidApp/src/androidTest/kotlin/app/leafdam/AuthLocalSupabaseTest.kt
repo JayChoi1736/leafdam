@@ -22,6 +22,7 @@ import app.leafdam.ui.MESSAGE_SIGNED_OUT
 import app.leafdam.ui.authProblemMessage
 import app.leafdam.ui.confirmationSentMessage
 import app.leafdam.ui.reauthMessage
+import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.postgrest
 import java.io.File
 import java.net.HttpURLConnection
@@ -43,9 +44,9 @@ import org.junit.Test
 /**
  * The real app against the local Supabase (docs/auth-client.md): sign-up, confirming the address from
  * the local Mailpit inbox, sign-in, restoring the session after a restart, sign-out, and signing in
- * again after the server revoked the session. Needs server settings in the build; without them it is
- * skipped. scripts/auth_e2e_local.sh builds with the running stack's settings, runs only this class
- * and fails if it was skipped.
+ * again after the server revoked the session (another account is refused there first). Needs server
+ * settings in the build; without them it is skipped. scripts/auth_e2e_local.sh builds with the running
+ * stack's settings, runs only this class and fails if it was skipped.
  */
 class AuthLocalSupabaseTest {
     @get:Rule
@@ -240,6 +241,22 @@ class AuthLocalSupabaseTest {
         compose.onNodeWithTag("reauth-message").assertTextEquals(reauthMessage(account))
         compose.onNodeWithTag("account-email-input").assertTextEquals(email)
         compose.onNodeWithTag("sign-up").assertDoesNotExist()
+
+        // Another confirmed account on this screen is refused: its session is never stored, used or shown (ACC-02).
+        val otherEmail = "other-${UUID.randomUUID().toString().take(8)}@leafdam.test"
+        assertEquals(200, http("POST", "$api/auth/v1/signup", """{"email":"$otherEmail","password":"$password"}""").first)
+        confirmFromMail(otherEmail)
+        type("account-email-input", otherEmail)
+        type("account-password", password)
+        tap("sign-in")
+        awaitText("account-message", authProblemMessage(AuthProblem.OtherAccount, "로그인", account))
+        compose.onNodeWithTag("reauth-message").assertTextEquals(reauthMessage(account))
+        compose.onNodeWithTag("sign-out").assertDoesNotExist()
+        assertNull("the other account's session is never stored", storedSession())
+        assertEquals("$userId\n$email", runBlocking { KeystoreSecretStore(context).read("reauth") })
+        assertNull(LeafdamEnvironment.accounts(context)!!.supabase.auth.currentSessionOrNull())
+
+        type("account-email-input", email)
         type("account-password", password)
         tap("sign-in")
         awaitText("account-summary", "로그인: $email")

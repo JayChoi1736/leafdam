@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The app's account flow on an emulator against the running local Supabase (docs/auth-client.md):
 # sign-up, confirmation from the local Mailpit inbox, sign-in, session restored after a restart,
-# sign-out, and signing in again after the server revoked the session (AuthLocalSupabaseTest).
+# sign-out, and signing in again after the server revoked the session, refusing another account on
+# that screen first (AuthLocalSupabaseTest).
 #
 # Needs `supabase start` first, JDK 17+ and an Android SDK (ANDROID_HOME). The stack's URL and public
 # anon key go to the build through environment variables only; nothing is written to the repository.

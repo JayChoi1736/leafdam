@@ -268,9 +268,11 @@ class AccountsTest {
     fun anotherAccountStaysOutWhileItsRefusalIsSlowOrCanceled() = realTime {
         val accounts = waitingForA()
         val logoutAnswered = CompletableDeferred<Unit>()
+        val logoutDone = CompletableDeferred<String?>()
         server.handler = { request ->
             if (request.url.encodedPath.endsWith("/logout")) {
                 logoutAnswered.await()
+                logoutDone.complete(request.headers[HttpHeaders.Authorization])
                 respond("", HttpStatusCode.NoContent)
             } else {
                 json(sessionJson(B, "b@example.com"))
@@ -288,6 +290,7 @@ class AccountsTest {
                 logoutAnswered.complete(Unit)
             }
         }
+        assertEquals("Bearer ${jwt(B)}", withTimeout(5_000) { logoutDone.await() }, "B's session is still ended on the server")
         assertEquals(listOf<AccountState>(reauthA), states.distinct(), "B is never shown as signed in")
         assertTrue(secrets.written.value.none { B in it }, "B's session never reached the device store")
         accounts.close()

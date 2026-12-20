@@ -10,13 +10,17 @@ import io.github.jan.supabase.auth.exception.AuthWeakPasswordException
 import io.github.jan.supabase.auth.providers.Google
 import io.github.jan.supabase.auth.providers.builtin.Email
 import io.github.jan.supabase.auth.providers.builtin.IDToken
+import io.github.jan.supabase.auth.status.SessionSource
 import io.github.jan.supabase.auth.status.SessionStatus
+import io.github.jan.supabase.auth.user.UserSession
 import io.github.jan.supabase.createSupabaseClient
 import io.github.jan.supabase.exceptions.RestException
 import io.github.jan.supabase.logging.LogLevel
 import io.github.jan.supabase.postgrest.Postgrest
 import io.github.jan.supabase.storage.Storage
 import io.ktor.client.engine.HttpClientEngine
+import io.ktor.client.request.bearerAuth
+import io.ktor.client.request.parameter
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -151,20 +155,22 @@ class Accounts(
     suspend fun awaitReady(): AccountState = state.first { it != AccountState.Loading }
 
     suspend fun signUp(email: String, password: String): AuthOutcome = attempt {
-        auth.signUpWith(Email) {
-            this.email = email
-            this.password = password
-        }
         // Confirmations are on (supabase/config.toml), so sign-up gives no session.
-        if (auth.currentSessionOrNull() != null) afterSignIn() else AuthOutcome.ConfirmationSent(email)
+        admit(SessionSource.SignUp(Email)) { take ->
+            Email.signUp(supabase, take) {
+                this.email = email
+                this.password = password
+            }
+        } ?: AuthOutcome.ConfirmationSent(email)
     }
 
     suspend fun signIn(email: String, password: String): AuthOutcome = attempt {
-        auth.signInWith(Email) {
-            this.email = email
-            this.password = password
-        }
-        afterSignIn()
+        admit(SessionSource.SignIn(Email)) { take ->
+            Email.login(supabase, take) {
+                this.email = email
+                this.password = password
+            }
+        } ?: AuthOutcome.Failed(AuthProblem.Unknown)
     }
 
     suspend fun signInWithGoogle(google: GoogleIdTokens): AuthOutcome = when (val result = google.request()) {
@@ -172,12 +178,13 @@ class Accounts(
         GoogleIdResult.NoAccount -> AuthOutcome.Failed(AuthProblem.GoogleNoAccount)
         GoogleIdResult.Failed -> AuthOutcome.Failed(AuthProblem.GoogleFailed)
         is GoogleIdResult.Token -> attempt {
-            auth.signInWith(IDToken) {
-                idToken = result.idToken
-                provider = Google
-                nonce = result.rawNonce
-            }
-            afterSignIn()
+            admit(SessionSource.SignIn(IDToken)) { take ->
+                IDToken.login(supabase, take) {
+                    idToken = result.idToken
+                    provider = Google
+                    nonce = result.rawNonce
+                }
+            } ?: AuthOutcome.Failed(AuthProblem.Unknown)
         }
     }
 
@@ -220,15 +227,42 @@ class Accounts(
         }
     }
 
-    private suspend fun afterSignIn(): AuthOutcome {
+    /**
+     * Runs [request], which hands the server's new session to `take`, and lets that session in only
+     * if it may become this device's session. While the device waits for one account to sign in
+     * again (ACC-02), another account's session is ended on the server and is never saved, made the
+     * client's session or shown. Null when the server answered without a session.
+     */
+    private suspend fun admit(
+        source: SessionSource,
+        request: suspend (take: suspend (UserSession) -> Unit) -> Unit,
+    ): AuthOutcome? {
+        var candidate: UserSession? = null
+        request { candidate = it }
+        val session = candidate ?: return null
         val expected = sessions.reauth()
-        val user = auth.currentUserOrNull()
-        if (expected != null && user?.id != expected.userId) {
-            sessions.signingOut { endSession() } // the marker stays, so the state goes back to ReauthRequired
+        if (expected != null && session.user?.id != expected.userId) {
+            // In this object's scope: leaving the screen must not leave that session open on the server.
+            scope.launch { revoke(session) }.join()
             return AuthOutcome.Failed(AuthProblem.OtherAccount)
         }
+        auth.importSession(session, source = source)
         sessions.clearReauth()
         return AuthOutcome.SignedIn
+    }
+
+    /** Ends [session] on the server (scope `local`) without importing it. Its tokens were only in memory. */
+    private suspend fun revoke(session: UserSession) {
+        try {
+            supabase.httpClient.post(auth.resolveUrl("logout")) {
+                bearerAuth(session.accessToken)
+                parameter("scope", "local")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Offline: the device drops the tokens anyway; the server session expires unused.
+        }
     }
 
     private suspend fun attempt(block: suspend () -> AuthOutcome): AuthOutcome = try {
