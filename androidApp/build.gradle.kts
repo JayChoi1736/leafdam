@@ -28,7 +28,6 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
-        isCoreLibraryDesugaringEnabled = true
     }
 
     testOptions {
@@ -56,7 +55,6 @@ dependencies {
     implementation(libs.androidx.activity.compose)
     // Reminder receivers run the database sync in a coroutine (WateringReminders).
     implementation(libs.kotlinx.coroutines.core)
-    coreLibraryDesugaring(libs.desugar.jdk.libs)
 
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.compose.ui.test.junit4)

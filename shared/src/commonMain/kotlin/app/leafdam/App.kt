@@ -104,11 +104,13 @@ const val APP_NAME = "잎담"
 const val APP_ROOT_TAG = "app-root"
 
 /**
- * Where "today" comes from. WD-1: the device's current zone, read again every time a screen
- * loads. Tests swap in a fixed instant and zone.
+ * Where "today" comes from. WD-1: the device's current zone, read again on every call
+ * ([todayUpdates] keeps the screens current, WD-7). Tests swap in a fixed instant and zone.
  */
 class AppClock(val nowMillis: () -> Long, val zone: () -> TimeZone) {
     fun todayEpochDay(): Long = epochDayAt(nowMillis(), zone())
+
+    fun today(): Today = zone().let { Today(epochDayAt(nowMillis(), it), it) }
 
     companion object {
         val System = AppClock({ Clock.System.now().toEpochMilliseconds() }, { TimeZone.currentSystemDefault() })
@@ -213,8 +215,9 @@ private val ErrorStyle = TextStyle(fontSize = 15.sp, color = ErrorColor)
  * detail with watering history and growth records, schedule edit, correcting or canceling the
  * latest record, and the growth record form with a photo from the system picker ([photos]).
  * Every screen reloads from [database] when it opens and whenever [refreshKey] changes (the
- * activity bumps it on each resume), so "today" follows the current zone after returning to
- * the app. Recomputing while the screen stays open (WD-7) is not decided and not done here.
+ * activity bumps it on each resume). Today's list, overdue marks and relative due dates follow
+ * [today], which the activity keeps current from [todayUpdates], so they change at once when
+ * midnight passes or the zone changes while a screen stays open (WD-7).
  */
 @Composable
 fun App(
@@ -223,6 +226,7 @@ fun App(
     navigator: Navigator,
     clock: AppClock,
     refreshKey: Int,
+    today: Today,
     notifications: NotificationUi = NotificationUi.None,
 ) {
     val plants = remember(database) { PlantRepository(database) }
@@ -234,7 +238,7 @@ fun App(
             .testTag(APP_ROOT_TAG),
     ) {
         when (val screen = navigator.current) {
-            Screen.Home -> HomeScreen(plants, schedules, watering, clock, refreshKey, navigator, notifications)
+            Screen.Home -> HomeScreen(plants, schedules, watering, clock, refreshKey, today, navigator, notifications)
             Screen.AddPlant -> PlantForm(
                 title = "식물 추가",
                 initial = null,
@@ -242,7 +246,7 @@ fun App(
                 navigator = navigator,
             )
             is Screen.PlantDetail ->
-                PlantDetailScreen(screen.plantId, plants, schedules, watering, growth, photos, clock, refreshKey, navigator)
+                PlantDetailScreen(screen.plantId, plants, schedules, watering, growth, photos, refreshKey, today, navigator)
             is Screen.EditPlant -> {
                 val plant = produceState<Plant?>(null, screen.plantId) { value = plants.get(screen.plantId) }.value
                 if (plant != null) {
@@ -254,19 +258,15 @@ fun App(
                     )
                 }
             }
-            is Screen.EditSchedule -> ScheduleForm(screen.plantId, plants, schedules, clock, navigator, notifications.onScheduleSaved)
-            is Screen.EditEvent -> EditEventScreen(screen.plantId, plants, schedules, watering, clock, navigator)
+            is Screen.EditSchedule ->
+                ScheduleForm(screen.plantId, plants, schedules, clock, today, navigator, notifications.onScheduleSaved)
+            is Screen.EditEvent -> EditEventScreen(screen.plantId, plants, schedules, watering, clock, today, navigator)
             is Screen.EditGrowth -> GrowthForm(screen.plantId, screen.recordId, plants, growth, photos, clock, navigator)
         }
     }
 }
 
-private data class HomeData(
-    val today: Long,
-    val plants: List<Plant>,
-    val schedules: Map<Long, WateringSchedule>,
-    val tasks: List<TodayTask>,
-)
+private data class HomeData(val plants: List<Plant>, val schedules: List<WateringSchedule>)
 
 @Composable
 private fun HomeScreen(
@@ -275,6 +275,7 @@ private fun HomeScreen(
     watering: WateringRepository,
     clock: AppClock,
     refreshKey: Int,
+    today: Today,
     navigator: Navigator,
     notifications: NotificationUi,
 ) {
@@ -283,10 +284,7 @@ private fun HomeScreen(
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val data = produceState<HomeData?>(null, refreshKey, reload) {
-        val allPlants = plants.getAll()
-        val allSchedules = schedules.getAll()
-        val today = clock.todayEpochDay()
-        value = HomeData(today, allPlants, allSchedules.associateBy { it.plantId }, todayTasks(allPlants, allSchedules, today))
+        value = HomeData(plants.getAll(), schedules.getAll())
     }.value
 
     fun close(task: TodayTask, kind: WateringEventKind) {
@@ -313,23 +311,26 @@ private fun HomeScreen(
     ScreenColumn {
         Title(APP_NAME)
         if (data == null) return@ScreenColumn
+        // WD-7: recomputed from the loaded rows as soon as today changes, with no reload.
+        val tasks = todayTasks(data.plants, data.schedules, today.epochDay)
+        val scheduleOf = data.schedules.associateBy { it.plantId }
         message?.let { BasicText(it, Modifier.testTag("action-message"), style = BodyStyle) }
         // N-1: the notice sits above today's list and never replaces it.
         if (notifications.blocked && data.schedules.isNotEmpty()) {
             BasicText(MESSAGE_NOTIFICATIONS_BLOCKED, Modifier.testTag("notifications-blocked"), style = ErrorStyle)
             ActionButton("알림 설정 열기", "notification-settings", onClick = notifications.onOpenSettings)
         }
-        Section("오늘 할 일 · ${formatEpochDay(data.today)}")
-        if (data.tasks.isEmpty()) {
+        Section("오늘 할 일 · ${formatEpochDay(today.epochDay)}")
+        if (tasks.isEmpty()) {
             BasicText("오늘 물 줄 식물이 없어요.", Modifier.testTag("today-empty"), style = SecondaryStyle)
         }
-        data.tasks.forEach { task ->
+        tasks.forEach { task ->
             val due = task.schedule.nextDueEpochDay
             val overdue = task.status == DueStatus.OVERDUE
             Card("today-item-${task.plant.id}", onClick = { navigator.open(Screen.PlantDetail(task.plant.id)) }) {
                 BasicText(task.plant.name, style = BodyStyle.copy(fontWeight = FontWeight.Bold))
                 BasicText(
-                    "물주기 ${if (overdue) "연체" else "오늘"} · ${formatEpochDay(due)} (${relativeDueLabel(due, data.today)})",
+                    "물주기 ${if (overdue) "연체" else "오늘"} · ${formatEpochDay(due)} (${relativeDueLabel(due, today.epochDay)})",
                     style = if (overdue) ErrorStyle else BodyStyle,
                 )
             }
@@ -354,13 +355,13 @@ private fun HomeScreen(
             Card("plant-item-${plant.id}", onClick = { navigator.open(Screen.PlantDetail(plant.id)) }) {
                 BasicText(plant.name, style = BodyStyle.copy(fontWeight = FontWeight.Bold))
                 plant.location?.let { BasicText("장소: $it", style = SecondaryStyle) }
-                val schedule = data.schedules[plant.id]
+                val schedule = scheduleOf[plant.id]
                 BasicText(
                     if (schedule == null) {
                         "물주기 일정 없음"
                     } else {
                         val due = schedule.nextDueEpochDay
-                        "다음 물주기 ${formatEpochDay(due)} (${relativeDueLabel(due, data.today)})"
+                        "다음 물주기 ${formatEpochDay(due)} (${relativeDueLabel(due, today.epochDay)})"
                     },
                     style = SecondaryStyle,
                 )
@@ -372,7 +373,6 @@ private fun HomeScreen(
 }
 
 private data class DetailData(
-    val today: Long,
     val plant: Plant?,
     val schedule: WateringSchedule?,
     val history: List<WateringEvent>,
@@ -388,13 +388,12 @@ private fun PlantDetailScreen(
     watering: WateringRepository,
     growth: GrowthRepository,
     photos: GrowthPhotos,
-    clock: AppClock,
     refreshKey: Int,
+    today: Today,
     navigator: Navigator,
 ) {
     val data = produceState<DetailData?>(null, plantId, refreshKey) {
         value = DetailData(
-            clock.todayEpochDay(),
             plants.get(plantId),
             schedules.scheduleFor(plantId),
             watering.historyFor(plantId).asReversed(),
@@ -418,9 +417,9 @@ private fun PlantDetailScreen(
                 val due = schedule.nextDueEpochDay
                 BasicText("주기: ${schedule.intervalDays}일마다", Modifier.testTag("detail-interval"), style = BodyStyle)
                 BasicText(
-                    "다음 물주기: ${formatEpochDay(due)} (${relativeDueLabel(due, data.today)})",
+                    "다음 물주기: ${formatEpochDay(due)} (${relativeDueLabel(due, today.epochDay)})",
                     Modifier.testTag("detail-next-due"),
-                    style = if (schedule.dueStatus(data.today) == DueStatus.OVERDUE) ErrorStyle else BodyStyle,
+                    style = if (schedule.dueStatus(today.epochDay) == DueStatus.OVERDUE) ErrorStyle else BodyStyle,
                 )
             }
             Spacer(Modifier.height(8.dp))
@@ -432,10 +431,9 @@ private fun PlantDetailScreen(
             if (data.history.isEmpty()) {
                 BasicText("아직 기록이 없어요.", Modifier.testTag("history-empty"), style = SecondaryStyle)
             }
-            val zone = clock.zone()
             data.history.forEachIndexed { index, event ->
                 BasicText(
-                    historyLine(event, zone),
+                    historyLine(event, today.zone),
                     Modifier.testTag("history-$index"),
                     style = if (event.isCanceled) SecondaryStyle else BodyStyle,
                 )
@@ -504,7 +502,7 @@ private fun PlantForm(title: String, initial: Plant?, onSave: suspend (PlantInpu
     }
 }
 
-private data class ScheduleFormData(val today: Long, val plant: Plant?, val schedule: WateringSchedule?)
+private data class ScheduleFormData(val plant: Plant?, val schedule: WateringSchedule?)
 
 @Composable
 private fun ScheduleForm(
@@ -512,11 +510,12 @@ private fun ScheduleForm(
     plants: PlantRepository,
     schedules: WateringScheduleRepository,
     clock: AppClock,
+    today: Today,
     navigator: Navigator,
     onSaved: () -> Unit,
 ) {
     val data = produceState<ScheduleFormData?>(null, plantId) {
-        value = ScheduleFormData(clock.todayEpochDay(), plants.get(plantId), schedules.scheduleFor(plantId))
+        value = ScheduleFormData(plants.get(plantId), schedules.scheduleFor(plantId))
     }.value ?: return
     val existing = data.schedule
     var interval by rememberSaveable { mutableStateOf(existing?.intervalDays?.toString() ?: "") }
@@ -546,7 +545,7 @@ private fun ScheduleForm(
         if (existing != null) {
             val due = existing.nextDueEpochDay
             BasicText(
-                "현재 다음 물주기: ${formatEpochDay(due)} (${relativeDueLabel(due, data.today)})",
+                "현재 다음 물주기: ${formatEpochDay(due)} (${relativeDueLabel(due, today.epochDay)})",
                 Modifier.testTag("schedule-current"),
                 style = SecondaryStyle,
             )
@@ -591,6 +590,7 @@ private fun EditEventScreen(
     schedules: WateringScheduleRepository,
     watering: WateringRepository,
     clock: AppClock,
+    today: Today,
     navigator: Navigator,
 ) {
     val data = produceState<EditEventData?>(null, plantId) {
@@ -610,7 +610,7 @@ private fun EditEventScreen(
             return@ScreenColumn
         }
         data.plant?.let { BasicText(it.name, style = BodyStyle.copy(fontWeight = FontWeight.Bold)) }
-        BasicText("고칠 기록: ${historyLine(event, clock.zone())}", Modifier.testTag("edit-target"), style = BodyStyle)
+        BasicText("고칠 기록: ${historyLine(event, today.zone)}", Modifier.testTag("edit-target"), style = BodyStyle)
         BasicText(
             "현재 다음 물주기: ${formatEpochDay(schedule.nextDueEpochDay)}",
             Modifier.testTag("edit-current-due"),
