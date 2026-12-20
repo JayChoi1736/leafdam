@@ -156,6 +156,9 @@ internal interface WateringEventDao {
             "WHERE id = :id AND canceled_at_epoch_ms IS NULL AND plant_id IN ($VISIBLE_PLANT_IDS)",
     )
     suspend fun correct(id: String, kind: String, dueAfter: Long, at: Long): Int
+
+    @Query("DELETE FROM watering_events WHERE id = :id AND plant_id IN ($VISIBLE_PLANT_IDS)")
+    suspend fun delete(id: String): Int
 }
 
 /**
@@ -410,6 +413,17 @@ val MIGRATION_9_10 = object : Migration(9, 10) {
 }
 
 /**
+ * V10 -> V11 lets a queued change delete its row on the server (docs/sync-conflicts.md, CF-4):
+ * `sync_queue.op`. Every change queued before was a write of the row as it is, so it becomes
+ * `upsert`; no other value changes. SQL matches schemas/.../11.json.
+ */
+val MIGRATION_10_11 = object : Migration(10, 11) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL("ALTER TABLE `sync_queue` ADD COLUMN `op` TEXT NOT NULL DEFAULT 'upsert'")
+    }
+}
+
+/**
  * Local store. Schema history lives in shared/schemas; bump [version] only together with a
  * Migration and a migration test. No destructive fallback: a missing migration must fail loudly
  * instead of wiping records (docs/local-schema-migration-recovery.md M-4, MF-04).
@@ -420,7 +434,7 @@ val MIGRATION_9_10 = object : Migration(9, 10) {
         GrowthRecordEntity::class, GrowthPhotoEntity::class, ActiveAccountEntity::class,
         SyncRowEntity::class, SyncQueueEntity::class,
     ],
-    version = 10,
+    version = 11,
 )
 @ConstructedBy(LeafdamDatabaseConstructor::class)
 abstract class LeafdamDatabase : RoomDatabase() {
@@ -447,6 +461,6 @@ fun RoomDatabase.Builder<LeafdamDatabase>.buildLeafdamDatabase(): LeafdamDatabas
         .setQueryCoroutineContext(Dispatchers.IO)
         .addMigrations(
             MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9,
-            MIGRATION_9_10,
+            MIGRATION_9_10, MIGRATION_10_11,
         )
         .build()

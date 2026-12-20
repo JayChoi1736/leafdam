@@ -659,6 +659,7 @@ class MainActivityTest {
 
         restart()
         tap("plant-item-1")
+        waitForTag("growth-0") // the reopened file is read after the screen opens
         text("growth-0").assertTextEquals("2027-01-10 · 수정됨", "물 300ml, 새 잎")
         tap("back")
         tap("plant-item-2")

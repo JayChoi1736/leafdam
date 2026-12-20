@@ -19,7 +19,8 @@ private const val CREATED_FROM = 1799708400000L
 /**
  * rpc/sync_write and rpc/read_own_rows in memory, with the rules of the server's migrations: a
  * write applies only on the row's current version (null for a new row), every applied write raises
- * the version and brings a tombstoned row back, every answer is kept under its request_id and
+ * the version and brings a tombstoned row back, a delete (op delete, needs a base version) makes
+ * a tombstone, every answer is kept under its request_id and
  * returned again for the same request, the same id with another request is refused (400), another
  * owner is refused (403), and a row under a plant the server does not have is refused (409,
  * 23503). A read gives the session's own rows, tombstones included.
@@ -162,14 +163,26 @@ class FakeSyncServer(session: String?) : SyncServer {
         }
         val key = table to rowData.getValue("id").jsonPrimitive.content
         val base = (request["base_version"] as? JsonPrimitive)?.longOrNull
+        val delete = request["op"]?.jsonPrimitive?.content == "delete"
+        if (delete && base == null) {
+            lastRefusal = 400
+            return null
+        }
         val current = rows[key]
         val answer = if ((base == null && current != null) || (base != null && current?.version() != base)) {
             answerJson("conflict", current)
         } else {
-            val written = JsonObject(
-                (current ?: mapOf("created_at" to JsonPrimitive(Instant.fromEpochMilliseconds(CREATED_FROM + ++created).toString()))) +
-                    rowData + ("server_version" to JsonPrimitive((current?.version() ?: 0) + 1)) + ("deleted_at" to JsonNull),
-            )
+            val written = if (delete) {
+                JsonObject(
+                    checkNotNull(current) + ("server_version" to JsonPrimitive(current.version() + 1)) +
+                        ("deleted_at" to JsonPrimitive("2027-01-12T00:00:00+00:00")),
+                )
+            } else {
+                JsonObject(
+                    (current ?: mapOf("created_at" to JsonPrimitive(Instant.fromEpochMilliseconds(CREATED_FROM + ++created).toString()))) +
+                        rowData + ("server_version" to JsonPrimitive((current?.version() ?: 0) + 1)) + ("deleted_at" to JsonNull),
+                )
+            }
             rows[key] = written
             answerJson("applied", written)
         }
