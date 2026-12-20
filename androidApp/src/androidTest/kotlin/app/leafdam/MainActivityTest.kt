@@ -6,6 +6,7 @@ import android.content.ContentValues
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -63,7 +64,15 @@ class MainActivityTest {
     private val zone = AtomicReference(TimeZone.of("Asia/Seoul"))
     private var scenario: ActivityScenario<MainActivity>? = null
 
+    /** The system zone before a test changed it with [shell]; restored afterwards. */
+    private var savedZone: String? = null
+
     private fun ms(iso: String) = Instant.parse(iso).toEpochMilliseconds()
+
+    private fun shell(command: String): String {
+        val pfd = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command)
+        return ParcelFileDescriptor.AutoCloseInputStream(pfd).bufferedReader().use { it.readText() }.trim()
+    }
 
     @Before
     fun freshInstall() {
@@ -77,6 +86,7 @@ class MainActivityTest {
 
     @After
     fun cleanUp() {
+        savedZone?.let { shell("cmd alarm set-timezone $it") }
         scenario?.close()
         LeafdamEnvironment.closeDatabase()
         context.deleteDatabase(LEAFDAM_DATABASE_FILE)
@@ -268,6 +278,67 @@ class MainActivityTest {
 
     private fun waitForGone(tag: String) {
         compose.waitUntil(5_000) { compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isEmpty() }
+    }
+
+    // --- WD-7: today recomputed at once while a screen stays open ------------------------------
+
+    @Test
+    fun midnightWhileTheListStaysOpenRecomputesTodayOverdueAndNextDue() {
+        // Seoul 2027-01-11 23:59:59. The clock stands still, so the next-midnight check repeats every second.
+        now.set(ms("2027-01-11T14:59:59Z"))
+        launch()
+        addPlant("몬스테라", "")
+        addPlant("스투키", "")
+        addPlant("고무나무", "")
+        setSchedule(1, "3", "0") // due 01-11
+        setSchedule(2, "3", "1") // due 01-12
+        setSchedule(3, "3", "2") // due 01-13
+        compose.onNodeWithText("오늘 할 일 · 2027-01-11").assertIsDisplayed()
+        text("today-item-1").assertTextContains("물주기 오늘 · 2027-01-11 (오늘)")
+        compose.onNodeWithTag("today-item-2").assertDoesNotExist()
+        text("plant-item-2").assertTextContains("다음 물주기 2027-01-12 (내일)")
+        text("plant-item-3").assertTextContains("다음 물주기 2027-01-13 (2일 후)")
+
+        // Midnight passes with the list open: no resume, no restart, no broadcast (MN-01).
+        now.set(ms("2027-01-11T15:00:00Z")) // Seoul 2027-01-12 00:00:00
+        waitForText("today-item-2", "물주기 오늘 · 2027-01-12 (오늘)")
+        assertEquals(Lifecycle.State.RESUMED, scenario!!.state)
+        compose.onNodeWithText("오늘 할 일 · 2027-01-12").assertIsDisplayed()
+        text("today-item-1").assertTextContains("물주기 연체 · 2027-01-11 (1일 지남)") // WD-6: stays until closed
+        compose.onNodeWithTag("today-item-3").assertDoesNotExist()
+        text("plant-item-1").assertTextContains("다음 물주기 2027-01-11 (1일 지남)")
+        text("plant-item-2").assertTextContains("다음 물주기 2027-01-12 (오늘)")
+        text("plant-item-3").assertTextContains("다음 물주기 2027-01-13 (내일)")
+    }
+
+    @Test
+    fun zoneChangeWhileAScreenStaysOpenRecomputesAtOnce() {
+        // A real system zone change below must differ from the current one, whatever the emulator started with.
+        savedZone = shell("getprop persist.sys.timezone").ifBlank { "GMT" }
+        shell("cmd alarm set-timezone Asia/Seoul")
+        launch() // Seoul 2027-01-12 08:00
+        addPlant("몬스테라", "")
+        setSchedule(1, "3", "0") // due 01-12, today in Seoul
+        tap("plant-item-1")
+        text("detail-next-due").assertTextEquals("다음 물주기: 2027-01-12 (오늘)")
+
+        // The zone changes while the detail screen stays open. Only the system TIMEZONE_CHANGED broadcast
+        // can trigger this: the next Seoul midnight is 16 hours and the one-minute check 60 s away.
+        zone.set(TimeZone.of("America/Los_Angeles"))
+        shell("cmd alarm set-timezone America/Los_Angeles")
+        waitForText("detail-next-due", "(내일)")
+        text("detail-next-due").assertTextEquals("다음 물주기: 2027-01-12 (내일)")
+        tap("back")
+        compose.onNodeWithText("오늘 할 일 · 2027-01-11").assertIsDisplayed()
+        text("today-empty").assertIsDisplayed()
+        text("plant-item-1").assertTextContains("다음 물주기 2027-01-12 (내일)")
+
+        // Back to Seoul while the list stays open.
+        zone.set(TimeZone.of("Asia/Seoul"))
+        shell("cmd alarm set-timezone Asia/Seoul")
+        waitForText("today-item-1", "물주기 오늘 · 2027-01-12 (오늘)")
+        assertEquals(Lifecycle.State.RESUMED, scenario!!.state)
+        compose.onNodeWithText("오늘 할 일 · 2027-01-12").assertIsDisplayed()
     }
 
     @Test

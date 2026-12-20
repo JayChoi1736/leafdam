@@ -8,8 +8,8 @@ import kotlin.time.Instant
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 
-// Rules: docs/watering-date-timezone-rules.md (WR-1~WR-9, decided WD-1~WD-6).
-// When to recompute while a screen stays open (WD-7) is not decided and is left to callers.
+// Rules: docs/watering-date-timezone-rules.md (WR-1~WR-9, decided WD-1~WD-7).
+// WD-7 (recompute at once while a screen stays open) is app.leafdam.todayUpdates.
 
 /**
  * Calendar date (epoch day) of [epochMillis] in [zone], using the zone's tz rules (WR-2, WR-3).

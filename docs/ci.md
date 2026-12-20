@@ -14,6 +14,8 @@
 
 세 job 모두 `ubuntu-latest`, Temurin JDK 21, 러너에 설치된 Android SDK로 실행한다. 로컬에서는 JDK 17 이상과 Android SDK(`ANDROID_HOME` 또는 `local.properties`의 `sdk.dir`)가 필요하다.
 
+앱의 최소 Android 버전은 API 26(Android 8.0)이다(`gradle/libs.versions.toml`의 `android-minSdk`). `java.time`이 기본으로 있어 core library desugaring을 쓰지 않는다.
+
 ## 참고
 
 - `:shared:testAndroidHostTest`는 `shared/src/commonTest`를 JVM에서 실행한다. 에뮬레이터가 필요 없다.
