@@ -8,6 +8,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import app.leafdam.data.AccountPartitions
 import app.leafdam.data.CloseResult
 import app.leafdam.data.LEAFDAM_DATABASE_FILE
+import app.leafdam.data.Partition
 import app.leafdam.data.PlantRepository
 import app.leafdam.data.WateringEventKind
 import app.leafdam.data.WateringRepository
@@ -258,4 +259,39 @@ class WateringRemindersTest {
         Thread.sleep(500) // a repeated post would be on screen by now
         assertEquals(emptyList<Int>(), shownIds())
     }
+
+    /**
+     * ACC-05: A's reminder, left in the tray and recomputed on A [daysLater] days after it was shown, is taken
+     * back once [switch] makes another partition active. The record that stops a repeat is kept only two days
+     * past the due day, so from the third day only the tray still knows the reminder is there.
+     */
+    private fun reminderLeftInTheTrayIsTakenBack(daysLater: Int, switch: suspend AccountPartitions.() -> Unit) {
+        val partitions = AccountPartitions(database)
+        runBlocking { partitions.signedIn("user-a") }
+        val p1 = seed(3, "2027-01-12")
+        now.set(ms("2027-01-12T00:00:00Z")) // Seoul 09:00
+        sync()
+        awaitShownIds(listOf(p1.hashCode()))
+
+        now.set(ms("2027-01-12T00:00:00Z") + daysLater * 86_400_000L)
+        sync()
+        awaitShownIds(listOf(p1.hashCode())) // still on A, not dismissed, not shown again
+        assertEquals(daysLater <= 2, Occurrence(p1, day("2027-01-12")) in WateringReminders.notified(context))
+
+        runBlocking { partitions.switch() }
+        sync()
+        awaitShownIds(emptyList())
+    }
+
+    @Test
+    fun aReminderShownTodayIsTakenBackOnSignOut() =
+        reminderLeftInTheTrayIsTakenBack(0) { show(Partition.Guest) }
+
+    @Test
+    fun aReminderShownThreeDaysAgoIsTakenBackOnSignOut() =
+        reminderLeftInTheTrayIsTakenBack(3) { show(Partition.Guest) }
+
+    @Test
+    fun aReminderShownThreeDaysAgoIsTakenBackForAnotherAccount() =
+        reminderLeftInTheTrayIsTakenBack(3) { signedIn("user-b") }
 }
