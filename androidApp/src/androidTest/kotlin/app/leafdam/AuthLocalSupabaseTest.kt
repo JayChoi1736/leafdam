@@ -17,7 +17,9 @@ import app.leafdam.auth.KeystoreSecretStore
 import app.leafdam.auth.ReauthAccount
 import app.leafdam.auth.SECRET_STORE_DIR
 import app.leafdam.auth.ServerConfig
+import app.leafdam.data.AccountPartitions
 import app.leafdam.data.LEAFDAM_DATABASE_FILE
+import app.leafdam.data.Partition
 import app.leafdam.ui.MESSAGE_SIGNED_OUT
 import app.leafdam.ui.authProblemMessage
 import app.leafdam.ui.confirmationSentMessage
@@ -210,8 +212,73 @@ class AuthLocalSupabaseTest {
         assertEquals("the server refuses the signed-out session's refresh token: $answer", 400, status)
 
         restart()
-        awaitTextOrTag("plant-item-1")
+        awaitTextOrTag("plants-empty") // A's plant is kept for A, out of sight while signed out
+        compose.onNodeWithTag("plant-item-1").assertDoesNotExist()
         compose.onNodeWithTag("open-account").assertTextEquals("로그인 · 가입")
+
+        tap("open-account")
+        type("account-email-input", email)
+        type("account-password", password)
+        tap("sign-in")
+        awaitText("account-summary", "로그인: $email")
+        awaitTextOrTag("plant-item-1")
+    }
+
+    /**
+     * Two real accounts on one device (ACC-05, docs/account-partition.md): each sees only its own
+     * plants, including after the other signed in and out in between and after a restart.
+     */
+    @Test
+    fun twoAccountsOnOneDeviceNeverSeeEachOthersPlants() {
+        val emailA = "a-${UUID.randomUUID().toString().take(8)}@leafdam.test"
+        val emailB = "b-${UUID.randomUUID().toString().take(8)}@leafdam.test"
+        for (email in listOf(emailA, emailB)) {
+            assertEquals(200, http("POST", "$api/auth/v1/signup", """{"email":"$email","password":"$password"}""").first)
+            confirmFromMail(email)
+        }
+        fun signIn(email: String) {
+            tap("open-account")
+            type("account-email-input", email)
+            type("account-password", password)
+            tap("sign-in")
+            awaitText("account-summary", "로그인: $email")
+            val userId = storedSession()!!.getJSONObject("user").getString("id")
+            compose.waitUntil(20_000) {
+                runBlocking { AccountPartitions(LeafdamEnvironment.database(context)).active() } == Partition.Account(userId)
+            }
+        }
+        fun signOut() {
+            tap("open-account")
+            tap("sign-out")
+            awaitText("account-message", MESSAGE_SIGNED_OUT)
+            tap("back")
+            awaitTextOrTag("plants-empty")
+        }
+
+        launch()
+        signIn(emailA)
+        addPlant("몬스테라")
+        val userA = storedSession()!!.getJSONObject("user").getString("id")
+        signOut()
+
+        signIn(emailB)
+        awaitTextOrTag("plants-empty")
+        compose.onNodeWithTag("plant-item-1").assertDoesNotExist()
+        tap("add-plant")
+        type("plant-name", "스투키")
+        tap("save")
+        awaitTextOrTag("plant-item-2")
+        val userB = storedSession()!!.getJSONObject("user").getString("id")
+        assertFalse("two different accounts", userA == userB)
+        signOut()
+
+        signIn(emailA)
+        awaitTextOrTag("plant-item-1")
+        compose.onNodeWithTag("plant-item-2").assertDoesNotExist()
+        restart()
+        awaitText("account-summary", "로그인: $emailA")
+        awaitTextOrTag("plant-item-1")
+        compose.onNodeWithTag("plant-item-2").assertDoesNotExist()
     }
 
     @Test

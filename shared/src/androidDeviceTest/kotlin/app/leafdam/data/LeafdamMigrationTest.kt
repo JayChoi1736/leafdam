@@ -261,7 +261,7 @@ class LeafdamMigrationTest {
         }
         latest.close()
 
-        assertEquals(8L, userVersion())
+        assertEquals(9L, userVersion())
     }
 
     @Test
@@ -294,7 +294,7 @@ class LeafdamMigrationTest {
         plants.forEach { assertNull(WateringScheduleRepository(latest).scheduleFor(it.id)) }
         latest.close()
 
-        assertEquals(8L, userVersion())
+        assertEquals(9L, userVersion())
         assertEquals(plants, readPlantsRaw())
         assertEquals(legacy.map { it.asStoredCompleted() }, readStoredEventsRaw())
     }
@@ -332,7 +332,7 @@ class LeafdamMigrationTest {
         assertEquals(schedules.single(), WateringScheduleRepository(v4).scheduleFor(1))
         v4.close()
 
-        assertEquals(8L, userVersion())
+        assertEquals(9L, userVersion())
         assertEquals(plants, readPlantsRaw())
         assertEquals(legacy.map { it.asStoredCompleted() }, readStoredEventsRaw())
         assertEquals(schedules, readSchedulesRaw())
@@ -432,7 +432,7 @@ class LeafdamMigrationTest {
         history.forEach { assertFalse(it.historyDay(TimeZone.of("America/Los_Angeles")).isFixed) }
         v5.close()
 
-        assertEquals(8L, userVersion())
+        assertEquals(9L, userVersion())
         assertEquals(plants, readPlantsRaw())
         assertEquals(v4Events, readStoredEventsRaw()) // recorded_epoch_day and recorded_zone_id are NULL
         assertEquals(schedules, readSchedulesRaw())
@@ -541,7 +541,7 @@ class LeafdamMigrationTest {
         assertEquals(schedules, WateringScheduleRepository(v6).getAll())
         v6.close()
 
-        assertEquals(8L, userVersion())
+        assertEquals(9L, userVersion())
         assertEquals(plants, readPlantsRaw())
         assertEquals(events, readStoredEventsRaw())
         assertEquals(schedules, readSchedulesRaw())
@@ -653,7 +653,7 @@ class LeafdamMigrationTest {
         assertEquals(EditResult.Refused(EditRefusal.UNKNOWN_CLOSED_DUE), watering.correct("e3", COMPLETED, 1))
         v7.close()
 
-        assertEquals(8L, userVersion())
+        assertEquals(9L, userVersion())
         assertEquals(plants, readPlantsRaw())
         assertEquals(events, readStoredEventsRaw())
         assertEquals(schedules, readSchedulesRaw())
@@ -762,7 +762,7 @@ class LeafdamMigrationTest {
         assertEquals(emptyList(), GrowthRepository(v8).recordsFor(3))
         v8.close()
 
-        assertEquals(8L, userVersion())
+        assertEquals(9L, userVersion())
         assertEquals(plants, readPlantsRaw())
         assertEquals(events, readStoredEventsRaw())
         assertEquals(v7Columns, readV7ColumnsRaw())
@@ -811,5 +811,127 @@ class LeafdamMigrationTest {
         assertEquals(v7Columns, readV7ColumnsRaw())
         assertEquals(schedules, readSchedulesRaw())
         assertEquals(7L, userVersion())
+    }
+
+    /** Every row of [table] as text, columns in table order, rows by rowid: the bytes a migration must not change. */
+    private fun rowsRaw(table: String): List<List<String?>> = withRawConnection { connection ->
+        connection.prepare("SELECT * FROM `$table` ORDER BY rowid").use { statement ->
+            buildList {
+                while (statement.step()) {
+                    add((0 until statement.getColumnCount()).map { if (statement.isNull(it)) null else statement.getText(it) })
+                }
+            }
+        }
+    }
+
+    private val v8Tables = listOf("plants", "watering_events", "watering_schedules", "growth_records", "growth_photos")
+
+    /**
+     * A V8 file as the last release before account partitions left it: plants with an id gap,
+     * legacy and closed history, a schedule, growth records with and without a photo. SQL from
+     * schemas/.../8.json.
+     */
+    private fun seedV8(): Map<String, List<List<String?>>> {
+        seedV7()
+        withRawConnection { connection ->
+            connection.execSQL(
+                "CREATE TABLE IF NOT EXISTS `growth_records` (`id` TEXT NOT NULL, `plant_id` INTEGER NOT NULL, " +
+                    "`epoch_day` INTEGER NOT NULL, `memo` TEXT NOT NULL, `created_at_epoch_ms` INTEGER NOT NULL, " +
+                    "`updated_at_epoch_ms` INTEGER, PRIMARY KEY(`id`), " +
+                    "FOREIGN KEY(`plant_id`) REFERENCES `plants`(`id`) ON UPDATE NO ACTION ON DELETE NO ACTION )",
+            )
+            connection.execSQL("CREATE INDEX IF NOT EXISTS `index_growth_records_plant_id` ON `growth_records` (`plant_id`)")
+            connection.execSQL(
+                "CREATE TABLE IF NOT EXISTS `growth_photos` (`id` TEXT NOT NULL, `record_id` TEXT NOT NULL, " +
+                    "`source_uri` TEXT NOT NULL, `mime_type` TEXT, `byte_size` INTEGER NOT NULL, " +
+                    "`added_at_epoch_ms` INTEGER NOT NULL, PRIMARY KEY(`id`), " +
+                    "FOREIGN KEY(`record_id`) REFERENCES `growth_records`(`id`) ON UPDATE NO ACTION ON DELETE NO ACTION )",
+            )
+            connection.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_growth_photos_record_id` ON `growth_photos` (`record_id`)")
+            connection.execSQL(
+                "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'c87bfb9cd2f5e527452951c207466b17')",
+            )
+            connection.execSQL("INSERT INTO growth_records VALUES ('g-1', 1, 20830, '새 잎 2장', 1799708400000, NULL)")
+            connection.execSQL("INSERT INTO growth_records VALUES ('g-2', 3, 20829, '', 1799708500000, 1799708600000)")
+            connection.execSQL(
+                "INSERT INTO growth_photos VALUES ('p-1', 'g-2', 'content://media/picker/0/7', 'image/jpeg', 2048, 1799708500000)",
+            )
+            connection.execSQL("PRAGMA user_version = 8")
+        }
+        return v8Tables.associateWith(::rowsRaw)
+    }
+
+    @Test
+    fun v8RecordsAreKeptAndGoToTheFirstAccountThatSignsInAfterMigratingToV9() = runBlocking {
+        val v8 = seedV8()
+        assertEquals(listOf("1", "3"), v8.getValue("plants").map { it[0] })
+
+        val v9 = openLatest()
+        // No account is active after the migration, so everything shows as before.
+        val partitions = AccountPartitions(v9)
+        assertEquals(Partition.Guest, partitions.active())
+        val plants = PlantRepository(v9).getAll()
+        assertEquals(listOf(Plant(1, "몬스테라", "거실"), Plant(3, "스투키")), plants)
+        val watering = WateringRepository(v9)
+        val growth = GrowthRepository(v9)
+        val schedules = WateringScheduleRepository(v9).getAll()
+        val history = plants.associate { it.id to watering.historyFor(it.id) }
+        val records = plants.associate { it.id to growth.recordsFor(it.id) }
+        assertEquals(listOf("e1", "e2"), history.getValue(1).map { it.id })
+        assertEquals(listOf("e3"), history.getValue(3).map { it.id })
+        assertEquals("p-1", records.getValue(3).single().photo?.id)
+
+        // The first account to sign in takes all of it over (AB-1); the next one sees none of it.
+        assertEquals(2, partitions.signedIn("user-a"))
+        assertEquals(plants, PlantRepository(v9).getAll())
+        assertEquals(schedules, WateringScheduleRepository(v9).getAll())
+        assertEquals(history, plants.associate { it.id to watering.historyFor(it.id) })
+        assertEquals(records, plants.associate { it.id to growth.recordsFor(it.id) })
+        assertEquals("e2", watering.editableEvent(1)?.id, "a V8 event stays editable for its account")
+        partitions.show(Partition.Guest)
+        assertEquals(0, partitions.signedIn("user-b"))
+        assertEquals(emptyList(), PlantRepository(v9).getAll())
+        assertEquals(emptyList(), WateringScheduleRepository(v9).getAll())
+        assertEquals(emptyList(), watering.historyFor(1))
+        assertEquals(emptyList(), growth.recordsFor(3))
+        v9.close()
+
+        // On disk every V8 value is unchanged; plants only gained their owner.
+        assertEquals(9L, userVersion())
+        assertEquals(v8.getValue("plants").map { it + "user-a" }, rowsRaw("plants"))
+        (v8Tables - "plants").forEach { assertEquals(v8.getValue(it), rowsRaw(it), it) }
+        assertEquals(listOf(listOf("0", "user-b")), rowsRaw("active_account"))
+    }
+
+    @Test
+    fun recordsAddedAfterV9MigrationStayWithTheirAccountAcrossReopening() = runBlocking {
+        val v8 = seedV8()
+        val first = openLatest()
+        AccountPartitions(first).signedIn("user-a")
+        val added = PlantRepository(first).add("고무나무")
+        first.close()
+
+        val reopened = openLatest()
+        assertEquals(Partition.Account("user-a"), AccountPartitions(reopened).active())
+        assertEquals(listOf("몬스테라", "스투키", "고무나무"), PlantRepository(reopened).getAll().map { it.name })
+        AccountPartitions(reopened).signedIn("user-b")
+        assertNull(PlantRepository(reopened).get(added.id))
+        reopened.close()
+        (v8Tables - "plants").forEach { assertEquals(v8.getValue(it), rowsRaw(it), it) }
+    }
+
+    @Test
+    fun missingV8ToV9MigrationFailsWithoutTouchingV8Records() = runBlocking {
+        val v8 = seedV8()
+
+        val withoutMigration = Room.databaseBuilder<LeafdamDatabase>(context, dbFile.absolutePath)
+            .setDriver(BundledSQLiteDriver())
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
+            .build()
+        assertFailsWith<IllegalStateException> { PlantRepository(withoutMigration).getAll() }
+        withoutMigration.close()
+
+        assertEquals(8L, userVersion())
+        v8Tables.forEach { assertEquals(v8.getValue(it), rowsRaw(it), it) }
     }
 }

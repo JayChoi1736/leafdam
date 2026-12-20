@@ -17,13 +17,46 @@ import app.leafdam.auth.AccountState
 import app.leafdam.auth.Accounts
 import app.leafdam.auth.AuthOutcome
 import app.leafdam.auth.GoogleIdTokens
+import app.leafdam.data.AccountPartitions
+import app.leafdam.data.Partition
+import app.leafdam.data.UnsentChanges
 import app.leafdam.ui.MESSAGE_ACCOUNT_OFFLINE
 import app.leafdam.ui.MESSAGE_SIGNED_OUT
+import app.leafdam.ui.NOTE_CONTINUE_SIGNED_OUT
+import app.leafdam.ui.NOTE_SIGN_OUT_ANYWAY
 import app.leafdam.ui.authProblemMessage
 import app.leafdam.ui.confirmationSentMessage
 import app.leafdam.ui.parseCredentials
 import app.leafdam.ui.reauthMessage
+import app.leafdam.ui.unsentLeftMessage
+import app.leafdam.ui.unsentNotice
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+
+/**
+ * Keeps the active partition on the account state for as long as it is collected
+ * (docs/account-partition.md): a sign-in shows that account's records and takes over records made
+ * without an account, signing out shows those, and re-authentication keeps the waiting account's.
+ * When an account is signed in with a connection, its own waiting changes are sent with its own
+ * session (CF-5: an account's changes left behind at sign-out go out when it signs in again). A new
+ * state cancels whatever the last one still runs, so a slow send never holds back a switch.
+ */
+suspend fun followAccounts(state: StateFlow<AccountState>, partitions: AccountPartitions, unsent: UnsentChanges) {
+    state.collectLatest { current ->
+        partitions.follow(current)
+        if (current is AccountState.SignedIn && !current.offline && current.userId.isNotBlank()) {
+            try {
+                unsent.send(current.userId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Still waiting; the change queue retries on its own.
+            }
+        }
+    }
+}
 
 /** The account line on the home screen: sign-in entry, the signed-in address, or the re-auth notice. */
 @Composable
@@ -47,10 +80,22 @@ internal fun AccountSummary(accounts: Accounts, navigator: Navigator) {
 /**
  * Email sign-up and sign-in, Google sign-in when [google] is set, sign-out, and signing in again
  * after the session ended (docs/auth-client.md). Failures keep what was typed and say that local
- * records are untouched; nothing here writes local records.
+ * records are untouched; nothing here writes records, only which partition is shown.
+ *
+ * Signing out (CF-5, docs/account-partition.md): when the account has changes the server has not
+ * confirmed ([unsent]), the screen says how many and offers "동기화 후 로그아웃" first; it signs
+ * out only once nothing is left. "그래도 로그아웃" signs out at once and leaves those changes in the
+ * account's partition. Either way the guest partition is shown before the session ends, so the
+ * account's records are never on screen without its session.
  */
 @Composable
-internal fun AccountScreen(accounts: Accounts?, google: GoogleIdTokens?, navigator: Navigator) {
+internal fun AccountScreen(
+    accounts: Accounts?,
+    google: GoogleIdTokens?,
+    navigator: Navigator,
+    partitions: AccountPartitions,
+    unsent: UnsentChanges,
+) {
     if (accounts == null) {
         ScreenColumn {
             Title("계정")
@@ -68,27 +113,35 @@ internal fun AccountScreen(accounts: Accounts?, google: GoogleIdTokens?, navigat
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val reauth = (state as? AccountState.ReauthRequired)?.account
+    val signedIn = state as? AccountState.SignedIn
+    // Unsent changes of the signed-in account while the sign-out question is open; null when closed.
+    var unsentWaiting by rememberSaveable(signedIn?.userId) { mutableStateOf<Int?>(null) }
     LaunchedEffect(reauth) {
         if (reauth?.email != null) email = reauth.email
     }
 
-    fun run(action: String, block: suspend () -> AuthOutcome) {
+    /** Runs [block] once at a time and shows the message it returns. */
+    fun act(block: suspend () -> String?) {
         if (busy) return // a second tap before the first request ends is dropped
         busy = true
         message = null
         scope.launch {
-            val outcome = block()
-            message = when (outcome) {
-                AuthOutcome.SignedIn -> null
-                is AuthOutcome.ConfirmationSent -> confirmationSentMessage(outcome.email)
-                AuthOutcome.SignedOut -> MESSAGE_SIGNED_OUT
-                is AuthOutcome.Failed -> authProblemMessage(outcome.problem, action, reauth)
-            }
+            message = block()
             busy = false
-            if (outcome == AuthOutcome.SignedIn) {
-                password = ""
-                if (navigator.current == Screen.Account) navigator.back()
-            }
+        }
+    }
+
+    fun run(action: String, block: suspend () -> AuthOutcome) = act {
+        val outcome = block()
+        if (outcome == AuthOutcome.SignedIn) {
+            password = ""
+            if (navigator.current == Screen.Account) navigator.back()
+        }
+        when (outcome) {
+            AuthOutcome.SignedIn -> null
+            is AuthOutcome.ConfirmationSent -> confirmationSentMessage(outcome.email)
+            AuthOutcome.SignedOut -> MESSAGE_SIGNED_OUT
+            is AuthOutcome.Failed -> authProblemMessage(outcome.problem, action, reauth)
         }
     }
 
@@ -101,6 +154,15 @@ internal fun AccountScreen(accounts: Accounts?, google: GoogleIdTokens?, navigat
         run(action) { call(checked, password) }
     }
 
+    /** Hides the account's records first, then ends the session. */
+    suspend fun signOut(): String {
+        partitions.show(Partition.Guest)
+        password = ""
+        unsentWaiting = null
+        accounts.signOut(google)
+        return MESSAGE_SIGNED_OUT
+    }
+
     ScreenColumn {
         when (val current = state) {
             AccountState.Loading -> Title("계정")
@@ -109,10 +171,37 @@ internal fun AccountScreen(accounts: Accounts?, google: GoogleIdTokens?, navigat
                 BasicText("로그인한 계정: ${current.email ?: "이메일 없는 계정"}", Modifier.testTag("account-email"), style = BodyStyle)
                 if (current.offline) BasicText(MESSAGE_ACCOUNT_OFFLINE, Modifier.testTag("account-offline"), style = SecondaryStyle)
                 message?.let { BasicText(it, Modifier.testTag("account-message"), style = BodyStyle) }
-                ActionButton("로그아웃", "sign-out", enabled = !busy) {
-                    run("로그아웃") {
-                        password = ""
-                        accounts.signOut(google)
+                val waiting = unsentWaiting
+                if (waiting == null) {
+                    ActionButton("로그아웃", "sign-out", enabled = !busy) {
+                        act {
+                            val count = unsentCount(unsent, current.userId)
+                            if (count == 0) {
+                                signOut()
+                            } else {
+                                unsentWaiting = count
+                                null
+                            }
+                        }
+                    }
+                } else {
+                    BasicText(unsentNotice(waiting), Modifier.testTag("unsent-notice"), style = BodyStyle)
+                    ActionButton("동기화 후 로그아웃", "sync-then-sign-out", enabled = !busy, primary = true) {
+                        act {
+                            val left = sendForSignOut(unsent, current.userId, waiting)
+                            if (left == 0) {
+                                signOut()
+                            } else {
+                                unsentWaiting = left
+                                unsentLeftMessage(left)
+                            }
+                        }
+                    }
+                    BasicText(NOTE_SIGN_OUT_ANYWAY, Modifier.testTag("sign-out-anyway-note"), style = SecondaryStyle)
+                    ActionButton("그래도 로그아웃", "sign-out-anyway", enabled = !busy) { act { signOut() } }
+                    ActionButton("로그아웃하지 않기", "sign-out-cancel", enabled = !busy) {
+                        unsentWaiting = null
+                        message = null
                     }
                 }
             }
@@ -142,13 +231,36 @@ internal fun AccountScreen(accounts: Accounts?, google: GoogleIdTokens?, navigat
                     }
                 }
                 if (reauth != null) {
-                    // Dismisses the notice without signing in; the records stay on this device.
+                    // Hides the expired account's records without signing in; they stay on this device.
+                    BasicText(NOTE_CONTINUE_SIGNED_OUT, Modifier.testTag("continue-signed-out-note"), style = SecondaryStyle)
                     ActionButton("로그인하지 않고 계속 쓰기", "forget-account", enabled = !busy) {
-                        scope.launch { accounts.forgetExpiredAccount() }
+                        act {
+                            partitions.show(Partition.Guest)
+                            accounts.forgetExpiredAccount()
+                            null
+                        }
                     }
                 }
             }
         }
         ActionButton("목록으로", "back") { navigator.back() }
     }
+}
+
+/** A count that cannot be read is not zero: the question is asked with an unknown count of at least one. */
+private suspend fun unsentCount(unsent: UnsentChanges, userId: String): Int = try {
+    unsent.count(userId)
+} catch (e: CancellationException) {
+    throw e
+} catch (e: Exception) {
+    1
+}
+
+/** A failed send leaves everything waiting. */
+private suspend fun sendForSignOut(unsent: UnsentChanges, userId: String, waiting: Int): Int = try {
+    unsent.send(userId)
+} catch (e: CancellationException) {
+    throw e
+} catch (e: Exception) {
+    waiting
 }

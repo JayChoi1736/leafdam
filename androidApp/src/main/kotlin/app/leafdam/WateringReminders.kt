@@ -29,7 +29,7 @@ import kotlinx.coroutines.sync.withLock
 /**
  * Watering reminders on Android (docs/notifications.md). Every entry point (app start and resume, schedule
  * changes, the reminder alarm, boot, zone or clock change) calls [sync], which recomputes every schedule
- * from the database with the current clock and zone:
+ * of the active partition (docs/account-partition.md) from the database with the current clock and zone:
  *
  * - one alarm per plant, keyed by plant id, so setting it again replaces the old one (N-3);
  * - when the rule says "now", the reminder is shown if notifications are allowed; the occurrence is
@@ -120,6 +120,9 @@ object WateringReminders {
         }
         val scheduled = schedules.map { it.plantId }.toSet()
         previousAlarms.filterNot { it in scheduled }.forEach { cancelAlarm(app, it) }
+        // Shown reminders of plants outside the active partition (another account's, after a switch) are taken back (ACC-03, ACC-05).
+        val manager = app.getSystemService(NotificationManager::class.java)
+        notified.map { it.plantId }.filterNot { it in scheduled }.toSet().forEach { manager.cancel(it.hashCode()) }
 
         val oldest = epochDayAt(now, zone) - KEEP_NOTIFIED_DAYS
         notified.removeAll { it.dueEpochDay < oldest }

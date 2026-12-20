@@ -2,7 +2,6 @@ package app.leafdam.data
 
 import android.content.Context
 import androidx.room.Room
-import androidx.sqlite.SQLiteException
 import androidx.test.platform.app.InstrumentationRegistry
 import app.leafdam.data.WateringEventKind.COMPLETED
 import app.leafdam.data.WateringEventKind.SKIPPED
@@ -124,7 +123,7 @@ class WateringRepositoryTest {
         val db = open()
         val watering = WateringRepository(db)
 
-        assertFailsWith<SQLiteException> { watering.record(event("e1", plantId = 404, SNOOZED, 1_797_400_000_000)) }
+        assertFailsWith<IllegalStateException> { watering.record(event("e1", plantId = 404, SNOOZED, 1_797_400_000_000)) }
 
         assertEquals(emptyList(), watering.historyFor(404))
         db.close()

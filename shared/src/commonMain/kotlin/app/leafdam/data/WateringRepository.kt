@@ -1,7 +1,5 @@
 package app.leafdam.data
 
-import androidx.room.immediateTransaction
-import androidx.room.useWriterConnection
 import app.leafdam.schedule.DueStatus
 import app.leafdam.schedule.dueStatus
 import app.leafdam.schedule.epochDayAt
@@ -110,15 +108,16 @@ fun WateringEvent.dueAfterIfKind(kind: WateringEventKind, intervalDays: Int): Lo
     return WateringSchedule(plantId, intervalDays, closedDue).nextDueAfter(kind, actionDay)
 }
 
-/** Saves and reads watering history from the local store only; no remote calls. */
+/** Saves and reads watering history of the active partition's plants from the local store only; no remote calls. */
 class WateringRepository(private val database: LeafdamDatabase) {
     private val dao = database.wateringEventDao()
     private val schedules = database.wateringScheduleDao()
+    private val plants = database.plantDao()
 
     /**
      * Stores [event] once, without touching the schedule. Saving an event whose id is already
      * stored changes nothing, even if the other fields (kind included) differ, and returns false.
-     * Fails if [event] names a plant that does not exist. Rejects a blank id, a
+     * Fails if [event] names a plant that is not in the active partition. Rejects a blank id, a
      * [RecordedDate.Legacy] date, and a fixed date that is not the date of
      * [WateringEvent.occurredAtEpochMillis] in its zone. The V7 fields of [event] are ignored.
      * Screens use [close].
@@ -133,7 +132,10 @@ class WateringRepository(private val database: LeafdamDatabase) {
         val entity = WateringEventEntity(
             event.id, event.plantId, event.occurredAtEpochMillis, event.kind.stored, date.epochDay, date.zoneId,
         )
-        return dao.insert(entity) != -1L
+        return database.write {
+            checkNotNull(plants.getById(event.plantId)) { "No plant with id ${event.plantId}" }
+            dao.insert(entity) != -1L
+        }
     }
 
     /**
@@ -154,7 +156,7 @@ class WateringRepository(private val database: LeafdamDatabase) {
         zone: TimeZone,
     ): CloseResult {
         require(eventId.isNotBlank()) { "Watering event id must not be blank" }
-        return write {
+        return database.write {
             dao.getById(eventId)?.toEvent()?.let { stored ->
                 require(stored.plantId == plantId) { "Event id '$eventId' belongs to another plant" }
                 val dueAfter = stored.dueAfterEpochDay ?: return@write CloseResult.AlreadyClosed
@@ -181,7 +183,7 @@ class WateringRepository(private val database: LeafdamDatabase) {
      * open again. Only the plant's latest active event can be canceled, and only while the
      * schedule still has the due date it set. Canceling twice returns [EditResult.Unchanged].
      */
-    suspend fun cancel(eventId: String, nowMillis: Long): EditResult = write {
+    suspend fun cancel(eventId: String, nowMillis: Long): EditResult = database.write {
         val event = dao.getById(eventId)?.toEvent() ?: return@write EditResult.Refused(EditRefusal.NOT_FOUND)
         if (event.isCanceled) return@write EditResult.Unchanged
         val schedule = editRefusal(event)?.let { return@write EditResult.Refused(it) } ?: scheduleOf(event)
@@ -197,7 +199,7 @@ class WateringRepository(private val database: LeafdamDatabase) {
      * day ([dueAfterIfKind]). Same limits as [cancel]. The same kind again returns
      * [EditResult.Unchanged].
      */
-    suspend fun correct(eventId: String, kind: WateringEventKind, nowMillis: Long): EditResult = write {
+    suspend fun correct(eventId: String, kind: WateringEventKind, nowMillis: Long): EditResult = database.write {
         val event = dao.getById(eventId)?.toEvent() ?: return@write EditResult.Refused(EditRefusal.NOT_FOUND)
         if (!event.isCanceled && event.kind == kind) return@write EditResult.Unchanged
         val schedule = editRefusal(event)?.let { return@write EditResult.Refused(it) } ?: scheduleOf(event)
@@ -227,10 +229,6 @@ class WateringRepository(private val database: LeafdamDatabase) {
 
     private suspend fun scheduleOf(event: WateringEvent): WateringSchedule =
         checkNotNull(schedules.getForPlant(event.plantId)).toSchedule()
-
-    /** Runs [block] in one write transaction; DAO calls inside it use that transaction. */
-    private suspend fun <T> write(block: suspend () -> T): T =
-        database.useWriterConnection { connection -> connection.immediateTransaction { block() } }
 
     private fun WateringScheduleEntity.toSchedule() = WateringSchedule(plantId, intervalDays, nextDueEpochDay)
 
