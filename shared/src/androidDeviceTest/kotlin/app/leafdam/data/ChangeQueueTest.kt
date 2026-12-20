@@ -376,7 +376,7 @@ class ChangeQueueTest {
 
     /** Sync runs only for a signed-in account with a connection, and a new connection sends what waited. */
     @Test
-    fun sendWhileOnlineSendsOnlyWhileSignedInAndConnected() = runBlocking {
+    fun syncWhileOnlineSendsOnlyWhileSignedInAndConnected() = runBlocking {
         val db = open()
         AccountPartitions(db).signedIn(A)
         val queue = queueOf(db)
@@ -384,7 +384,7 @@ class ChangeQueueTest {
         val online = MutableStateFlow(false)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
-            scope.launch { sendWhileOnline(queue, accounts, online) }
+            scope.launch { syncWhileOnline(queue, accounts, online) }
             PlantRepository(db).add("몬스테라")
             delay(1_000)
             assertEquals(emptyList(), server.received, "offline: not even tried")

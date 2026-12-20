@@ -37,7 +37,7 @@ import app.leafdam.data.SupabaseSyncServer
 import app.leafdam.data.UnsentChanges
 import app.leafdam.data.buildLeafdamDatabase
 import app.leafdam.data.leafdamDatabaseBuilder
-import app.leafdam.data.sendWhileOnline
+import app.leafdam.data.syncWhileOnline
 import io.ktor.client.engine.HttpClientEngine
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -117,8 +117,8 @@ object LeafdamEnvironment {
 }
 
 class MainActivity : ComponentActivity() {
-    /** Bumped on every resume so screens reload from the database after the app comes back. */
-    private var resumeCount by mutableIntStateOf(0)
+    /** Bumped on every resume and after the server's changes came in, so screens reload from the database. */
+    private var refreshCount by mutableIntStateOf(0)
 
     /** Reminders cannot be shown now. Read again on every resume and after the permission answer. */
     private var notificationsBlocked by mutableStateOf(false)
@@ -144,12 +144,16 @@ class MainActivity : ComponentActivity() {
         // airplane mode leaves changes "waiting" instead of failing them; followAccounts sends only a test's fake.
         val sendOnSignIn = if (queue != null) UnsentChanges.None else unsent
         if (accounts != null) lifecycleScope.launch { followAccounts(accounts.state, AccountPartitions(database), sendOnSignIn) }
-        // Sync without a live subscription (SV-3): each time the app comes to the screen or the device gets a
-        // connection, everything waiting goes out; while on screen, each new change and each due retry too.
+        // Sync without a live subscription (SV-3): each time the app comes to the screen, the device gets a
+        // connection or an account signs in, everything waiting goes out and then the server's changes come in
+        // (docs/sync-pull.md); while on screen, each new change and each due retry goes out too.
         if (accounts != null && queue != null) {
             lifecycleScope.launch {
                 repeatOnLifecycle(Lifecycle.State.STARTED) {
-                    sendWhileOnline(queue, accounts.state, LeafdamEnvironment.online(this@MainActivity))
+                    syncWhileOnline(queue, accounts.state, LeafdamEnvironment.online(this@MainActivity)) { pulled ->
+                        pulled.droppedPhotoIds.forEach { photos.delete(it) }
+                        if (pulled.changed) refreshCount++ // the screens show what came in
+                    }
                 }
             }
         }
@@ -163,8 +167,8 @@ class MainActivity : ComponentActivity() {
         setContent {
             val navigator = rememberSaveable(saver = Navigator.Saver) { Navigator() }
             BackHandler(enabled = navigator.canGoBack) { navigator.back() }
-            // Each resume: the zone, clock or permission may have changed while the app was away.
-            LaunchedEffect(resumeCount) { WateringReminders.sync(applicationContext) }
+            // Each resume (and pull): the zone, clock or permission may have changed while the app was away.
+            LaunchedEffect(refreshCount) { WateringReminders.sync(applicationContext) }
             // Every schedule write (save, complete, snooze, skip, record edit) moves or closes an occurrence,
             // and another partition has other plants to remind about.
             LaunchedEffect(database) {
@@ -176,7 +180,7 @@ class MainActivity : ComponentActivity() {
                 photos,
                 navigator,
                 clock,
-                resumeCount,
+                refreshCount,
                 today.value,
                 NotificationUi(notificationsBlocked, ::openNotificationSettings, ::onScheduleSaved),
                 accounts,
@@ -189,7 +193,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         notificationsBlocked = !WateringReminders.canPost(this)
-        resumeCount++
+        refreshCount++
     }
 
     /** NP-1: the first schedule save asks for the permission once; a denial leaves the notice on today's list. */

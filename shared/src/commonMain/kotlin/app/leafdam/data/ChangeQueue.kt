@@ -199,7 +199,7 @@ internal interface SyncDao {
 }
 
 @OptIn(ExperimentalUuidApi::class)
-private fun newUuid(): String = Uuid.random().toString()
+internal fun newUuid(): String = Uuid.random().toString()
 
 /**
  * Queues the change of local row [localId] of [table], a row of plant [plantId], for the plant's
@@ -322,6 +322,12 @@ interface SyncServer {
 
     /** Sends rpc/sync_write [request] (`table_name`, `op`, `base_version`, `row_data`) under [requestId]. */
     suspend fun write(requestId: String, request: JsonObject): WriteOutcome
+
+    /**
+     * Every row of the session's account, tombstones included, one array per table
+     * (rpc/read_own_rows); null when the server gave no answer that could be read.
+     */
+    suspend fun readOwnRows(): JsonObject?
 }
 
 /** Reads a sync_write answer: `{"status", "server_version", "row"}`. */
@@ -342,7 +348,8 @@ fun writeOutcomeOf(answer: String): WriteOutcome {
  * sends the queue in order, one request per row change, never with another account's session
  * (I-2). A resend repeats the first request with the same request_id, so the server never writes
  * it twice. A failed send waits [syncRetryDelayMillis], doubling each time. Answers that keep
- * another version on the server are kept as [SyncState.CONFLICT] for the user.
+ * another version on the server are kept as [SyncState.CONFLICT] for the user. [pull] brings the
+ * server's changes the other way (docs/sync-pull.md).
  */
 class ChangeQueue(
     private val database: LeafdamDatabase,
@@ -399,17 +406,32 @@ class ChangeQueue(
     suspend fun nextRetryAt(userId: String): Long? = dao.nextRetryAt(userId)
 
     /**
-     * Keeps [userId]'s changes going out while collected, with no live subscription (SV-3): all of
-     * them at once first (the app came to the screen or got a connection), then each change as it
-     * is saved, and failed ones when their wait is over. Cancel it when the account signs out or
-     * the connection drops.
+     * Brings the rows of [userId] the server changed since this device last saw them, by
+     * `server_version`, into [userId]'s partition (docs/sync-pull.md): a new device gets the
+     * account's records, another device's changes and deletions come in, and nothing this device
+     * has not sent yet is overwritten. Reads only with [userId]'s own session and writes only rows
+     * of [userId], whichever partition is shown (I-1, I-2). Waits for a send under way, so the two
+     * never interleave. Returns null when the server was not read (another session, no answer).
      */
-    suspend fun keepSending(userId: String): Unit = coroutineScope {
+    suspend fun pull(userId: String): PullResult? = sending.withLock {
+        if (server.sessionUserId() != userId) return@withLock null
+        val answer = server.readOwnRows() ?: return@withLock null
+        database.applyServerRows(userId, serverSnapshotOf(answer))
+    }
+
+    /**
+     * Keeps [userId]'s changes going out while collected, with no live subscription (SV-3): all of
+     * them at once first (the app came to the screen or got a connection), then [afterFirstSend],
+     * then each change as it is saved, and failed ones when their wait is over. Cancel it when the
+     * account signs out or the connection drops.
+     */
+    suspend fun keepSending(userId: String, afterFirstSend: suspend () -> Unit = {}): Unit = coroutineScope {
         val changed = Channel<Unit>(Channel.CONFLATED)
         // Watching starts before the first send, and its first signal comes once it watches, so a
         // change saved while this starts is never missed.
         launch { database.invalidationTracker.createFlow("sync_queue").collect { changed.trySend(Unit) } }
         send(userId, early = true)
+        afterFirstSend()
         while (true) {
             val wait = nextRetryAt(userId)?.let { (it - nowMillis()).coerceAtLeast(0) }
             if (wait == null) changed.receive() else withTimeoutOrNull(wait) { changed.receive() }
@@ -464,18 +486,32 @@ class ChangeQueue(
 }
 
 /**
- * Sends the signed-in account's changes for as long as it is collected and the device has a
- * connection ([online]); a new connection, a new account or a new collection (the app came back to
- * the screen) sends everything waiting at once. Nothing runs while signed out, waiting to sign in
- * again, or offline.
+ * Keeps the signed-in account in step with the server for as long as it is collected and the
+ * device has a connection ([online]), with no live subscription (SV-3). Each time that starts (the
+ * app came to the screen, a new connection, a sign-in), everything waiting goes out first, then the
+ * server's changes come in once ([ChangeQueue.pull], handed to [onPulled]); after that each change
+ * goes out as it is saved. Nothing runs while signed out, waiting to sign in again, or offline.
  */
-suspend fun sendWhileOnline(queue: ChangeQueue, accounts: StateFlow<AccountState>, online: Flow<Boolean>) {
+suspend fun syncWhileOnline(
+    queue: ChangeQueue,
+    accounts: StateFlow<AccountState>,
+    online: Flow<Boolean>,
+    onPulled: suspend (PullResult) -> Unit = {},
+) {
     combine(accounts, online) { state, connected ->
         (state as? AccountState.SignedIn)?.takeIf { connected && !it.offline && it.userId.isNotBlank() }?.userId
     }.distinctUntilChanged().collectLatest { userId ->
         if (userId == null) return@collectLatest
         try {
-            queue.keepSending(userId)
+            queue.keepSending(userId) {
+                try {
+                    queue.pull(userId)?.let { onPulled(it) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // Sending goes on; the next entry, connection or sign-in reads the server again.
+                }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

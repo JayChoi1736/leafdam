@@ -1,5 +1,7 @@
 package app.leafdam.data
 
+import kotlin.time.Instant
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -11,15 +13,46 @@ import kotlinx.serialization.json.long
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
+/** Rows get created_at from 2027-01-11T23:00:00Z on, a millisecond apart, in the order they are created. */
+private const val CREATED_FROM = 1799708400000L
+
 /**
- * rpc/sync_write in memory, with the rules of the server's sync_write migration: a write applies
- * only on the row's current version (null for a new row), every applied write raises the version,
- * every answer is kept under its request_id and returned again for the same request, the same id
- * with another request is refused (400), another owner is refused (403), and a row under a plant
- * the server does not have is refused (409, 23503).
+ * rpc/sync_write and rpc/read_own_rows in memory, with the rules of the server's migrations: a
+ * write applies only on the row's current version (null for a new row), every applied write raises
+ * the version and brings a tombstoned row back, every answer is kept under its request_id and
+ * returned again for the same request, the same id with another request is refused (400), another
+ * owner is refused (403), and a row under a plant the server does not have is refused (409,
+ * 23503). A read gives the session's own rows, tombstones included.
+ *
+ * The server itself is a client with [session]; [client] gives more devices of their own, each
+ * with its own session and connection, on the same rows.
  */
-class FakeSyncServer(var session: String?) : SyncServer {
-    /** False: every request fails without reaching the server (airplane mode). */
+class FakeSyncServer(session: String?) : SyncServer {
+    /** One device's way to the server: its own session and connection. */
+    inner class Client(@Volatile var session: String?) : SyncServer {
+        /** False: every request fails without reaching the server (airplane mode). */
+        @Volatile
+        var reachable = true
+
+        override fun sessionUserId(): String? = session
+
+        override suspend fun write(requestId: String, request: JsonObject): WriteOutcome =
+            if (reachable && this@FakeSyncServer.reachable) writeNow(session, requestId, request) else WriteOutcome.Unreachable
+
+        override suspend fun readOwnRows(): JsonObject? =
+            if (reachable && this@FakeSyncServer.reachable) readNow(session) else null
+    }
+
+    private val own = Client(session)
+
+    /** The session of the server's own client. */
+    var session: String?
+        get() = own.session
+        set(value) {
+            own.session = value
+        }
+
+    /** False: every request of every client fails without reaching the server (airplane mode). */
     @Volatile
     var reachable = true
 
@@ -31,29 +64,56 @@ class FakeSyncServer(var session: String?) : SyncServer {
     @Volatile
     var failWith: Int? = null
 
+    /** A broken server: reads answer with every account's rows, not only the session's. */
+    @Volatile
+    var readsLeakOtherAccounts = false
+
     /** Every request that reached the server, in order: (request_id, request). */
     val received = mutableListOf<Pair<String, JsonObject>>()
 
-    /** The server's rows by (table, id), with their server_version. */
+    /** How many reads reached the server. */
+    @Volatile
+    var reads = 0
+        private set
+
+    /** The server's rows by (table, id), with their server_version and deleted_at. */
     val rows = mutableMapOf<Pair<String, String>, JsonObject>()
 
-    private val answers = mutableMapOf<String, Pair<JsonObject, String>>()
+    private val answers = mutableMapOf<Pair<String?, String>, Pair<JsonObject, String>>()
 
-    override fun sessionUserId(): String? = session
+    fun client(session: String?): Client = Client(session)
 
-    override suspend fun write(requestId: String, request: JsonObject): WriteOutcome = writeNow(requestId, request)
+    override fun sessionUserId(): String? = own.sessionUserId()
+
+    override suspend fun write(requestId: String, request: JsonObject): WriteOutcome = own.write(requestId, request)
+
+    override suspend fun readOwnRows(): JsonObject? = own.readOwnRows()
 
     @Synchronized
-    private fun writeNow(requestId: String, request: JsonObject): WriteOutcome {
-        if (!reachable) return WriteOutcome.Unreachable
+    private fun writeNow(session: String?, requestId: String, request: JsonObject): WriteOutcome {
         failWith?.let { return WriteOutcome.Refused(it) }
         received += requestId to request
-        val answer = judge(requestId, request) ?: return WriteOutcome.Refused(lastRefusal)
+        val answer = judge(session, requestId, request) ?: return WriteOutcome.Refused(lastRefusal)
         if (loseNextAnswer) {
             loseNextAnswer = false
             return WriteOutcome.Unreachable
         }
         return writeOutcomeOf(answer)
+    }
+
+    @Synchronized
+    private fun readNow(session: String?): JsonObject? {
+        if (failWith != null || session == null) return null
+        reads++
+        return buildJsonObject {
+            for (table in listOf("plants", "watering_schedules", "care_events", "growth_records", "growth_photos")) {
+                val mine = rows.filterKeys { it.first == table }.values
+                    .filter { readsLeakOtherAccounts || it["user_id"]?.jsonPrimitive?.content == session }
+                    .sortedBy { it.getValue("id").jsonPrimitive.content }
+                    .map { JsonObject(mapOf("deleted_at" to JsonNull) + it) }
+                put(table, JsonArray(mine))
+            }
+        }
     }
 
     /** Another device of the same account changes a row: its version goes up by one. */
@@ -63,22 +123,34 @@ class FakeSyncServer(var session: String?) : SyncServer {
         rows[table to id] = JsonObject(row + (column to JsonPrimitive(value)) + ("server_version" to JsonPrimitive(row.version() + 1)))
     }
 
+    /** Another device deletes a row (sync_write op delete): a tombstone with the next version. */
+    @Synchronized
+    fun deleteElsewhere(table: String, id: String) {
+        val row = rows.getValue(table to id)
+        rows[table to id] = JsonObject(
+            row + ("deleted_at" to JsonPrimitive("2027-01-12T00:00:00+00:00")) + ("server_version" to JsonPrimitive(row.version() + 1)),
+        )
+    }
+
     /** The rows of [table] the server keeps. */
     @Synchronized
     fun rowsOf(table: String): List<JsonObject> = rows.filterKeys { it.first == table }.values.toList()
 
     private var lastRefusal = 400
 
+    /** Rows created so far; each new row's created_at is a millisecond later than the one before. */
+    private var created = 0L
+
     private fun JsonObject.version(): Long = getValue("server_version").jsonPrimitive.long
 
-    private fun judge(requestId: String, request: JsonObject): String? {
-        answers[requestId]?.let { (prior, answer) ->
+    private fun judge(session: String?, requestId: String, request: JsonObject): String? {
+        answers[session to requestId]?.let { (prior, answer) ->
             if (prior != request) lastRefusal = 400
             return answer.takeIf { prior == request }
         }
         val table = request.getValue("table_name").jsonPrimitive.content
         val rowData = request.getValue("row_data").jsonObject
-        if (rowData["user_id"]?.jsonPrimitive?.content != session) {
+        if (session == null || rowData["user_id"]?.jsonPrimitive?.content != session) {
             lastRefusal = 403
             return null
         }
@@ -94,11 +166,14 @@ class FakeSyncServer(var session: String?) : SyncServer {
         val answer = if ((base == null && current != null) || (base != null && current?.version() != base)) {
             answerJson("conflict", current)
         } else {
-            val written = JsonObject((current ?: emptyMap()) + rowData + ("server_version" to JsonPrimitive((current?.version() ?: 0) + 1)))
+            val written = JsonObject(
+                (current ?: mapOf("created_at" to JsonPrimitive(Instant.fromEpochMilliseconds(CREATED_FROM + ++created).toString()))) +
+                    rowData + ("server_version" to JsonPrimitive((current?.version() ?: 0) + 1)) + ("deleted_at" to JsonNull),
+            )
             rows[key] = written
             answerJson("applied", written)
         }
-        answers[requestId] = request to answer
+        answers[session to requestId] = request to answer
         return answer
     }
 
