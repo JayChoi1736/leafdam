@@ -81,7 +81,6 @@ private val NEXT_DUE = LocalDate.parse("2027-01-15").toEpochDays()
 /** The tables a restore writes, for "nothing restored" and "nothing added" checks. */
 private val RESTORED_TABLES = listOf("plants", "watering_schedules", "watering_events", "growth_records", "growth_photos", "sync_rows", "sync_queue")
 
-/** Every local table, for "what the device holds stays" checks. */
 private val LOCAL_TABLES = RESTORED_TABLES + listOf("care_schedules", "care_completions", "active_account")
 
 /**
@@ -479,7 +478,6 @@ class AccountRestoreScreenTest {
         reinstall()
         signIn(EMAIL_A)
         makeRecords("스투키", "b")
-        // Every row of every table and every kept photo file, as it is before the first try.
         fun held(): Map<String, List<String>> = LOCAL_TABLES.associateWith { rows("SELECT * FROM $it").sorted() } +
             ("photo files" to keptPhotos.listFiles().orEmpty().map { "${it.name} ${sha256Hex(it.readBytes())}" }.sorted())
         val before = held()

@@ -19,7 +19,7 @@ enum class RestoreRefusal {
     /** The manifest's account_hash is not the signed-in account's. */
     OTHER_ACCOUNT,
 
-    /** The file could not be read again or the device could not store it. */
+    /** The file could not be read or the device could not store it. */
     FAILED,
 }
 

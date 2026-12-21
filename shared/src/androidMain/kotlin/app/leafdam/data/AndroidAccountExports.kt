@@ -74,6 +74,7 @@ class AndroidAccountExports(
     private val nowMillis: () -> Long,
 ) : AccountExports {
     private val resolver = context.applicationContext.contentResolver
+    private val cacheDir = context.applicationContext.cacheDir
 
     @Composable
     override fun rememberSaver(onPicked: (String?) -> Unit): (String) -> Unit {
@@ -115,9 +116,12 @@ class AndroidAccountExports(
         return { launcher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) }
     }
 
-    /** Leaving the screen does not stop a restore that started. The picked file is only read, never written or deleted. */
+    /**
+     * Leaving the screen does not stop a restore that started. The picked file is only read, never
+     * written or deleted; its copy is kept in the cache folder until the restore ends.
+     */
     override suspend fun restore(userId: String, sourceUri: String): RestoreOutcome = withContext(Dispatchers.IO + NonCancellable) {
-        restoreAccountExport(database, photos, userId) {
+        restoreAccountExport(database, photos, userId, cacheDir) {
             try {
                 resolver.openInputStream(Uri.parse(sourceUri))
             } catch (e: SecurityException) {

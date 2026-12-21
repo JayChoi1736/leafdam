@@ -7,6 +7,9 @@ import androidx.test.platform.app.InstrumentationRegistry
 import app.leafdam.data.WateringEventKind.COMPLETED
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
@@ -53,8 +56,8 @@ private val LOCAL_TABLES = listOf(
  * Restoring an account export (docs/export-format.md) into a real Room file: a reinstalled device
  * gets A's records and photo files back as the same export, they reach the server once through the
  * change queue, restoring again or onto the device that made it adds nothing, and a file of another
- * account, a damaged or changed one, another version or a source that cannot be read again writes
- * nothing at all.
+ * account, a damaged or changed one, another version or a source that cannot be read writes nothing
+ * at all.
  */
 class AccountRestoreTest {
     private val context: Context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -73,6 +76,18 @@ class AccountRestoreTest {
 
     private val server = FakeSyncServer(session = A)
     private val opened = mutableListOf<LeafdamDatabase>()
+    private val scratch = File(context.cacheDir, "account-restore-test")
+
+    @BeforeTest
+    fun emptyScratch() {
+        scratch.deleteRecursively()
+        assertTrue(scratch.mkdirs())
+    }
+
+    @AfterTest
+    fun noCopyOfAFileIsLeft() {
+        assertEquals(emptyList(), scratch.list().orEmpty().toList())
+    }
 
     @BeforeTest
     @AfterTest
@@ -89,7 +104,7 @@ class AccountRestoreTest {
         val queue = ChangeQueue(db, server.client(A), files) { morning }
 
         suspend fun restore(zip: ByteArray, userId: String = A, photos: PhotoFiles = files): RestoreOutcome =
-            restoreAccountExport(db, photos, userId) { ByteArrayInputStream(zip) }
+            restoreAccountExport(db, photos, userId, scratch) { ByteArrayInputStream(zip) }
 
         suspend fun export(): ByteArray {
             val out = ByteArrayOutputStream()
@@ -206,7 +221,7 @@ class AccountRestoreTest {
         }
     }
 
-    /** A ZIP of [entries] in this order; not [compressed]: each entry's bytes are in the file as they are. */
+    /** A ZIP of [entries] in this order. [compressed] false stores each entry's bytes in the file as they are. */
     private fun zipOf(entries: List<Pair<String, ByteArray>>, compressed: Boolean = true): ByteArray {
         val out = ByteArrayOutputStream()
         ZipOutputStream(out).use { zip ->
@@ -414,6 +429,7 @@ class AccountRestoreTest {
             "a data.json byte changed" to rebuilt(zip, "data.json") { it.withOneByteChanged() },
             "an extra entry" to zipOf(entries.dropLast(1) + ("photos/extra.png" to png) + entries.last()),
             "no manifest" to zipOf(entries.filter { it.first != "manifest.json" }),
+            "a ZIP with no entries" to byteArrayOf(0x50, 0x4b, 0x05, 0x06) + ByteArray(18),
             "cut in half" to zip.copyOf(zip.size / 2),
             "not a ZIP" to "leafdam".encodeToByteArray(),
             "an empty file" to ByteArray(0),
@@ -481,38 +497,31 @@ class AccountRestoreTest {
     }
 
     @Test
-    fun aSourceThatCannotBeReadAgainOrChangedWritesNothingAndLeavesNoFile() = runBlocking {
+    fun aSourceThatCannotBeReadOrAPhotoThatCannotBeStoredWritesNothingAndLeavesNoFile() = runBlocking {
         val zip = source().export()
         val fresh = fresh()
         val before = fresh.dump()
 
         var opens = 0
-        val once = restoreAccountExport(fresh.db, fresh.files, A) { if (opens++ == 0) ByteArrayInputStream(zip) else null }
-        assertEquals(RestoreOutcome.Refused(RestoreRefusal.FAILED), once)
-        assertEquals(2, opens)
-        assertEquals(before, fresh.dump())
-        assertTrue(fresh.files.files.isEmpty())
-
-        opens = 0
-        assertEquals(RestoreOutcome.Refused(RestoreRefusal.FAILED), restoreAccountExport(fresh.db, fresh.files, A) { opens++; null })
+        assertEquals(RestoreOutcome.Refused(RestoreRefusal.FAILED), restoreAccountExport(fresh.db, fresh.files, A, scratch) { opens++; null })
         assertEquals(1, opens)
 
-        // The file changed between the two reads: the first photo was stored and is deleted again.
-        val stored = mutableListOf<String>()
-        val recording = object : PhotoFiles by fresh.files {
-            override suspend fun store(photoId: String, bytes: ByteArray): Boolean = fresh.files.store(photoId, bytes).also { stored += photoId }
+        val half = ByteArrayInputStream(zip, 0, zip.size / 2)
+        val breaksOff = object : InputStream() {
+            override fun read(): Int = half.read().also { if (it < 0) throw IOException("the source is gone") }
         }
-        val secondPhoto = entriesOf(zip)[2].first
-        val changed = rebuilt(zip, secondPhoto) { it.withOneByteChanged() }
+        assertEquals(RestoreOutcome.Refused(RestoreRefusal.FAILED), restoreAccountExport(fresh.db, fresh.files, A, scratch) { breaksOff })
+        assertEquals(-1, half.read(), "it was read until it broke off")
+
         opens = 0
-        val outcome = restoreAccountExport(fresh.db, recording, A) { ByteArrayInputStream(if (opens++ == 0) zip else changed) }
-        assertEquals(RestoreOutcome.Refused(RestoreRefusal.DAMAGED), outcome)
-        assertEquals(1, stored.size)
+        val noFolder = File(scratch, "missing")
+        assertEquals(RestoreOutcome.Refused(RestoreRefusal.FAILED), restoreAccountExport(fresh.db, fresh.files, A, noFolder) { opens++; ByteArrayInputStream(zip) })
+        assertEquals(0, opens)
         assertEquals(before, fresh.dump())
         assertTrue(fresh.files.files.isEmpty())
 
         // The device cannot store the second photo.
-        stored.clear()
+        val stored = mutableListOf<String>()
         val full = object : PhotoFiles by fresh.files {
             override suspend fun store(photoId: String, bytes: ByteArray): Boolean {
                 stored += photoId
@@ -523,6 +532,10 @@ class AccountRestoreTest {
         assertEquals(2, stored.size)
         assertEquals(before, fresh.dump())
         assertTrue(fresh.files.files.isEmpty())
+
+        opens = 0
+        assertIs<RestoreOutcome.Restored>(restoreAccountExport(fresh.db, fresh.files, A, scratch) { opens++; ByteArrayInputStream(zip) })
+        assertEquals(1, opens, "the source is opened once")
     }
 
     @Test
