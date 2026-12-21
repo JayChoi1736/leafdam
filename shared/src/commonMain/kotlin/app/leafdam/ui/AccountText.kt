@@ -51,6 +51,25 @@ fun confirmationSentMessage(email: String) = "확인 메일을 $email 주소로 
 fun reauthMessage(account: ReauthAccount) =
     "로그인이 만료됐어요. $KEPT_LOCAL ${account.email ?: "같은"} 계정으로 다시 로그인해 주세요."
 
+/** TW-2: the server deleted the account (here or on another device); its records are gone from this device too. */
+fun deletedMessage(account: ReauthAccount) =
+    "계정이 삭제되었습니다. ${account.email ?: "이 계정"}의 기록과 사진은 서버와 이 기기에서 모두 지웠어요."
+
+/** Above the re-authentication of "계정 탈퇴" (docs/withdrawal.md): what goes, at once and for good. */
+const val WITHDRAW_WARNING =
+    "탈퇴하면 이 계정의 식물, 물주기 기록, 성장 기록과 사진이 서버와 이 기기에서 바로 지워지고 되돌릴 수 없어요. " +
+        "다른 기기에서 아직 보내지 않은 기록도 서버에 올라가지 않고 지워져요."
+
+const val WITHDRAW_REAUTH = "본인 확인을 위해 비밀번호를 다시 입력해 주세요. 인터넷에 연결되어 있어야 해요."
+const val WITHDRAW_REAUTH_GOOGLE =
+    "본인 확인을 위해 비밀번호를 다시 입력하거나, Google로 로그인한 계정이면 Google 계정을 다시 선택해 주세요. 인터넷에 연결되어 있어야 해요."
+
+/** Why "계정 탈퇴" did not go through; nothing was deleted, here or on the server. */
+fun withdrawProblemMessage(problem: AuthProblem, email: String?): String = when (problem) {
+    AuthProblem.OtherAccount -> "다른 계정이에요. 탈퇴하지 않았어요. ${email ?: "지금 로그인한"} 계정으로 확인해 주세요."
+    else -> authProblemMessage(problem, "탈퇴")
+}
+
 /** [action]: "로그인" or "가입". */
 fun authProblemMessage(problem: AuthProblem, action: String, expected: ReauthAccount? = null): String = when (problem) {
     AuthProblem.WrongCredentials -> "이메일 또는 비밀번호가 맞지 않아요. $KEPT_LOCAL 다시 입력해 주세요."

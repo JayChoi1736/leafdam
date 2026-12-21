@@ -12,6 +12,8 @@ import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
+import app.leafdam.auth.AuthProblem
+import app.leafdam.auth.ReauthAccount
 import app.leafdam.auth.SECRET_STORE_DIR
 import app.leafdam.auth.ServerConfig
 import app.leafdam.data.AccountPartitions
@@ -20,8 +22,11 @@ import app.leafdam.data.Partition
 import app.leafdam.data.UnsentChanges
 import app.leafdam.ui.MESSAGE_SIGNED_OUT
 import app.leafdam.ui.NOTE_SIGN_OUT_ANYWAY
+import app.leafdam.ui.WITHDRAW_WARNING
+import app.leafdam.ui.deletedMessage
 import app.leafdam.ui.unsentLeftMessage
 import app.leafdam.ui.unsentNotice
+import app.leafdam.ui.withdrawProblemMessage
 import io.github.jan.supabase.auth.auth
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -46,6 +51,7 @@ private const val USER_A = "11111111-1111-1111-1111-111111111111"
 private const val USER_B = "22222222-2222-2222-2222-222222222222"
 private const val EMAIL_A = "a@leafdam.test"
 private const val EMAIL_B = "b@leafdam.test"
+private const val WRONG_PASSWORD = "wrong-password"
 
 /**
  * Two accounts on one device through the real activity and Room file (docs/account-partition.md):
@@ -89,11 +95,27 @@ class AccountSwitchTest {
         return "$header.$payload.c2ln"
     }
 
-    /** Password sign-in answers with a session of the account the email names; sign-out is accepted. */
+    /** Every delete-account request: the Authorization header it carried. */
+    private val deletions = CopyOnWriteArrayList<String?>()
+
+    /**
+     * Password sign-in answers with a session of the account the email names (a wrong password is
+     * refused); sign-out is accepted; delete-account deletes the account.
+     */
     private val fakeServer = MockEngine { request ->
         val body = (request.body as? OutgoingContent.ByteArrayContent)?.bytes()?.decodeToString().orEmpty()
         when {
             request.url.encodedPath.endsWith("/logout") -> respond("", HttpStatusCode.NoContent)
+            request.url.encodedPath.endsWith("/functions/v1/delete-account") -> {
+                deletions += request.headers[HttpHeaders.Authorization]
+                respond("""{"status":"deleted"}""", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+            }
+            request.url.encodedPath.endsWith("/token") && request.url.parameters["grant_type"] == "password" &&
+                "\"password\":\"$WRONG_PASSWORD\"" in body -> respond(
+                """{"code":400,"error_code":"invalid_credentials","msg":"Invalid login credentials"}""",
+                HttpStatusCode.BadRequest,
+                headersOf(HttpHeaders.ContentType, "application/json"),
+            )
             request.url.encodedPath.endsWith("/token") && request.url.parameters["grant_type"] == "password" -> {
                 val email = Regex("\"email\":\"([^\"]+)\"").find(body)!!.groupValues[1]
                 val userId = mapOf(EMAIL_A to USER_A, EMAIL_B to USER_B).getValue(email)
@@ -332,5 +354,60 @@ class AccountSwitchTest {
         assertEquals(0, unsent.waiting[USER_A])
         awaitNoTag("sign-out")
         assertEverySendUsedItsOwnSession()
+    }
+
+    /**
+     * "계정 탈퇴" (docs/withdrawal.md): what goes and that it cannot be undone are shown first; a
+     * wrong password deletes nothing; the right one signs A in again and the server deletes A with
+     * that session. A's records and unsent changes leave this device at once, B's stay; the notice
+     * survives a restart until it is acknowledged, then the device is signed out.
+     */
+    @Test
+    fun withdrawingSignsInAgainThenRemovesOnlyThatAccountFromTheDevice() {
+        launch()
+        signIn(EMAIL_B)
+        addPlant("스투키", 1)
+        signOut()
+        signIn(EMAIL_A)
+        addPlant("몬스테라", 2)
+        assertEquals(1, localRowsOf(context, USER_A).first)
+        assertTrue("A has changes waiting", localRowsOf(context, USER_A).second > 0)
+
+        tap("open-account")
+        tap("withdraw-open")
+        awaitText("withdraw-warning", WITHDRAW_WARNING)
+        type("withdraw-password", WRONG_PASSWORD)
+        tap("withdraw-confirm")
+        awaitText("account-message", withdrawProblemMessage(AuthProblem.WrongCredentials, EMAIL_A))
+        assertEquals("nothing was asked to be deleted", emptyList<String?>(), deletions.toList())
+        compose.onNodeWithTag("account-email").assertTextEquals("로그인한 계정: $EMAIL_A")
+        tap("withdraw-cancel")
+        awaitNoTag("withdraw-confirm")
+        awaitTag("sign-out")
+        assertEquals(1, localRowsOf(context, USER_A).first)
+
+        tap("withdraw-open")
+        type("withdraw-password", "local-only-pw")
+        tap("withdraw-confirm")
+        awaitText("account-deleted", deletedMessage(ReauthAccount(USER_A, EMAIL_A)))
+        assertEquals(listOf<String?>("Bearer ${jwt(USER_A)}"), deletions.toList())
+        compose.waitUntil(10_000) { localRowsOf(context, USER_A) == (0 to 0) }
+        assertEquals(Partition.Guest, activePartition())
+        assertEquals("B's plant stays", 1, localRowsOf(context, USER_B).first)
+
+        // Until it is acknowledged the notice stays, also on home after a restart.
+        restart()
+        awaitText("account-deleted-notice", deletedMessage(ReauthAccount(USER_A, EMAIL_A)))
+        assertHomeShows()
+        tap("deleted-ack")
+        awaitText("open-account", "로그인 · 가입")
+        awaitNoTag("account-deleted-notice")
+        restart()
+        awaitText("open-account", "로그인 · 가입")
+        assertHomeShows()
+
+        signIn(EMAIL_B)
+        assertHomeShows(1)
+        assertEquals(listOf<String?>("Bearer ${jwt(USER_A)}"), deletions.toList())
     }
 }

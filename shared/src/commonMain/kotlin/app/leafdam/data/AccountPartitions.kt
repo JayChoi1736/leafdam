@@ -18,7 +18,8 @@ sealed interface Partition {
  * was made, or to no account (guest); its schedule, watering history and growth records follow it.
  * Every repository reads and writes only the active partition, which is kept in the database so
  * reminders started by the system see the same one. Switching never deletes or moves another
- * account's records: they stay on the device until that account signs in again (CF-5, AB-3).
+ * account's records: they stay on the device until that account signs in again (CF-5, AB-3). Only
+ * an account the server deleted is removed ([removeAccount], docs/withdrawal.md).
  */
 class AccountPartitions(private val database: LeafdamDatabase) {
     private val dao = database.partitionDao()
@@ -52,14 +53,41 @@ class AccountPartitions(private val database: LeafdamDatabase) {
     /**
      * Shows the partition [state] stands for: a signed-in account (taking over guest records), the
      * account waiting to sign in again (its own records, AB-2 kept as before), or guest when signed
-     * out. Loading changes nothing, so the last partition stays until the stored session is read.
+     * out. An account the server deleted shows guest and is removed ([removeAccount]); the caller
+     * deletes the photo files whose ids this returns. Loading changes nothing, so the last
+     * partition stays until the stored session is read.
      */
-    suspend fun follow(state: AccountState) {
+    suspend fun follow(state: AccountState): List<String> {
         when (state) {
             AccountState.Loading -> Unit
             AccountState.SignedOut -> show(Partition.Guest)
             is AccountState.SignedIn -> if (state.userId.isNotBlank()) signedIn(state.userId)
             is AccountState.ReauthRequired -> show(Partition.Account(state.account.userId))
+            is AccountState.Deleted -> return removeAccount(state.account.userId)
+        }
+        return emptyList()
+    }
+
+    /**
+     * Removes every record of [userId] from this device, for an account the server deleted (TW-2,
+     * CF-6): plants, schedules, watering history, growth records, photo metadata, the changes still
+     * waiting to be sent, which can therefore never bring the account back, and the server ids. One
+     * transaction; guest is shown if [userId] was. Returns the ids of the photos whose files must
+     * go too. Safe to repeat.
+     */
+    suspend fun removeAccount(userId: String): List<String> {
+        require(userId.isNotBlank()) { "user id must not be blank" }
+        return database.write {
+            val photos = dao.photoIdsOf(userId)
+            if (dao.active()?.userId == userId) dao.setActive(ActiveAccountEntity(userId = null))
+            dao.forgetServerIdsOf(userId)
+            dao.deleteChangesOf(userId)
+            dao.deletePhotosOf(userId)
+            dao.deleteGrowthRecordsOf(userId)
+            dao.deleteEventsOf(userId)
+            dao.deleteSchedulesOf(userId)
+            dao.deletePlantsOf(userId)
+            photos
         }
     }
 

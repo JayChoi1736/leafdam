@@ -31,12 +31,17 @@ private const val PHOTO_TRANSFER_MILLIS = 120_000L
  * (docs/supabase-local.md "버전 비교 쓰기", "클라이언트 API와 거부 응답"). The server checks that
  * `row_data.user_id` is the session's user (AC-05), so even a session that changed between the
  * check and the request cannot write another account's row; it reads only the session's own rows.
+ * When the server refuses the session itself (HTTP 401: it ended on another device or its account
+ * was deleted, docs/withdrawal.md), [onSessionRefused] runs before the refusal is returned.
  *
  * Photo files go to the private growth-photos bucket through the Storage API with the same
  * session (docs/photo-storage.md). Storage answers most refusals with HTTP 400 and the real status
  * in the body's `statusCode`, which is what is read here.
  */
-class SupabaseSyncServer(private val supabase: SupabaseClient) : SyncServer {
+class SupabaseSyncServer(
+    private val supabase: SupabaseClient,
+    private val onSessionRefused: suspend () -> Unit = {},
+) : SyncServer {
     private val storage = "${supabase.supabaseHttpUrl}/storage/v1"
 
     override fun sessionUserId(): String? = supabase.auth.currentSessionOrNull()?.user?.id
@@ -50,6 +55,7 @@ class SupabaseSyncServer(private val supabase: SupabaseClient) : SyncServer {
     } catch (e: CancellationException) {
         throw e
     } catch (e: RestException) {
+        if (e.statusCode == 401) onSessionRefused()
         WriteOutcome.Refused(e.statusCode)
     } catch (e: Exception) {
         WriteOutcome.Unreachable // no answer (HttpRequestException, timeout) or an answer that could not be read
@@ -60,6 +66,7 @@ class SupabaseSyncServer(private val supabase: SupabaseClient) : SyncServer {
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
+        if (e is RestException && e.statusCode == 401) onSessionRefused()
         null // refused, no answer, or an answer that could not be read: the next pull reads again
     }
 

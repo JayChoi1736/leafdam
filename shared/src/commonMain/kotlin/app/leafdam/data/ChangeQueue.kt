@@ -706,8 +706,13 @@ class ChangeQueue(
                     setAside(item) -> Unit
                     else -> dao.conflict(item.seq, outcome.answer)
                 }
-                // The record already has another live photo on the server, put there by another device.
                 is WriteOutcome.Refused -> when {
+                    // The session itself was refused (ended elsewhere, account deleted): no later change would go either.
+                    outcome.status == 401 -> {
+                        failed(item)
+                        break
+                    }
+                    // 409 for a photo: the record already has another live photo on the server, put there by another device.
                     item.table != SyncTable.PHOTOS.stored || outcome.status != 409 -> failed(item)
                     setAside(item) -> Unit
                     else -> dao.conflict(item.seq, """{"status":"conflict","row":null}""")

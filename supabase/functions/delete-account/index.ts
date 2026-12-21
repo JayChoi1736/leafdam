@@ -7,7 +7,8 @@
 // 2. With the service key: the photo objects through the Storage API (bytes included), then the
 //    records (rpc/finish_withdrawal refuses while an object is left), then the auth user. A failed
 //    step stops the run; the account stays withdrawn and refused, and a call with the service key
-//    as bearer finishes every withdrawal left. ponytail: run that call on a schedule in production.
+//    as bearer finishes every withdrawal left. In production that call runs on a schedule
+//    (an operations decision, docs/withdrawal.md).
 //
 // Answers to the account: 200 {"status": "deleted"} when everything is gone, 202 {"status":
 // "withdrawn"} when the rest waits for that retry, else begin_withdrawal's error as PostgREST gave it

@@ -21,6 +21,11 @@ import io.github.jan.supabase.storage.Storage
 import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.parameter
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.contentType
+import io.ktor.http.isSuccess
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,7 +36,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.io.IOException
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 /** The account as the screens see it. */
 sealed interface AccountState {
@@ -48,6 +57,13 @@ sealed interface AccountState {
      * Local records stay; the app asks [account] to sign in again.
      */
     data class ReauthRequired(val account: ReauthAccount) : AccountState
+
+    /**
+     * The server deleted [account] (withdrawal on this or another device, TW-2). Its session is gone
+     * and the app removes its records from this device, tells the user, then goes on signed out
+     * ([Accounts.acknowledgeDeleted]). Kept across restarts until then.
+     */
+    data class Deleted(val account: ReauthAccount) : AccountState
 }
 
 /** Why a sign-in, sign-up or sign-out did not go through. None of them touches local records (I-5). */
@@ -75,6 +91,9 @@ sealed interface AuthOutcome {
     data class ConfirmationSent(val email: String) : AuthOutcome
 
     data object SignedOut : AuthOutcome
+
+    /** The server deleted the account ([Accounts.withdraw]); the state is [AccountState.Deleted]. */
+    data object Deleted : AuthOutcome
 
     data class Failed(val problem: AuthProblem) : AuthOutcome
 }
@@ -148,7 +167,36 @@ class Accounts(
         SessionStatus.Initializing -> null
         is SessionStatus.Authenticated -> status.session.user.let { AccountState.SignedIn(it?.id.orEmpty(), it?.email) }
         is SessionStatus.RefreshFailure -> sessions.current?.let { AccountState.SignedIn(it.userId, it.email, offline = true) }
-        is SessionStatus.NotAuthenticated -> sessions.reauth()?.let { AccountState.ReauthRequired(it) } ?: AccountState.SignedOut
+        is SessionStatus.NotAuthenticated -> sessions.deleted()?.let { AccountState.Deleted(it) } ?: endedState()
+    }
+
+    /**
+     * The session ended without a sign-out. A refused refresh looks the same whether the account
+     * signed out everywhere or was deleted, so the server is asked whether the ended session was
+     * the account's when it was deleted (rpc/session_withdrawn, TW-2). Without an answer the device
+     * waits to sign in again and asks again on the next start.
+     */
+    private suspend fun endedState(): AccountState {
+        val account = sessions.reauth() ?: return AccountState.SignedOut
+        val sessionId = sessions.reauthSessionId() ?: return AccountState.ReauthRequired(account)
+        if (withdrawnOnServer(sessionId) != true) return AccountState.ReauthRequired(account)
+        sessions.markDeleted(account)
+        sessions.clearReauth()
+        return AccountState.Deleted(account)
+    }
+
+    /** Whether session [sessionId] was live when its account was deleted; null without an answer. */
+    private suspend fun withdrawnOnServer(sessionId: String): Boolean? = try {
+        // No session goes with it: the session ended, and the id alone is what the device knows.
+        val response = supabase.httpClient.post("${supabase.supabaseHttpUrl}/rest/v1/rpc/session_withdrawn") {
+            contentType(ContentType.Application.Json)
+            setBody(buildJsonObject { put("session_id", sessionId) }.toString())
+        }
+        if (response.status.isSuccess()) response.bodyAsText().trim().toBooleanStrictOrNull() else null
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        null
     }
 
     /** Waits until the stored session has been read. */
@@ -210,6 +258,144 @@ class Accounts(
     suspend fun forgetExpiredAccount() {
         sessions.clearReauth()
         if (auth.currentSessionOrNull() == null) mutableState.value = AccountState.SignedOut
+    }
+
+    /**
+     * Deletes the signed-in account on the server at once, with no grace period (docs/withdrawal.md).
+     * First the account signs in again (AU-4): with [password] for an email account, else with
+     * [google]; another account is refused. That fresh session asks the server's delete-account
+     * function to delete it. Once the server has withdrawn the account, every session of it ends, so
+     * this device forgets its session too and shows [AccountState.Deleted]; removing the local
+     * records follows that state. Anything that fails before then changes nothing, here or on the
+     * server. When the answer is lost, the device asks whether the deletion went through.
+     */
+    suspend fun withdraw(password: String?, google: GoogleIdTokens?): AuthOutcome {
+        val signedIn = state.value as? AccountState.SignedIn ?: return AuthOutcome.Failed(AuthProblem.Unknown)
+        val account = ReauthAccount(signedIn.userId, signedIn.email)
+        val fresh = when (val again = reauthenticate(account, password, google)) {
+            is Reauthenticated.Session -> again.session
+            is Reauthenticated.Refused -> return AuthOutcome.Failed(again.problem)
+        }
+        val answer = try {
+            val response = supabase.httpClient.post("${supabase.supabaseHttpUrl}/functions/v1/delete-account") {
+                bearerAuth(fresh.accessToken)
+                contentType(ContentType.Application.Json)
+                setBody("{}")
+            }
+            response.status.value to response.bodyAsText()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+        val deleted = when {
+            answer == null -> sessionIdOf(fresh.accessToken)?.let { withdrawnOnServer(it) } == true
+            answer.first == 200 || answer.first == 202 -> true
+            else -> answer.first == 401 && "account_deleted" in answer.second
+        }
+        if (!deleted) {
+            return AuthOutcome.Failed(
+                when {
+                    answer == null -> AuthProblem.Network
+                    answer.first == 429 -> AuthProblem.TooManyRequests
+                    answer.first >= 500 -> AuthProblem.Server
+                    else -> AuthProblem.Unknown
+                },
+            )
+        }
+        accountDeleted(account)
+        try {
+            google?.clear()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // The picker state is a convenience; the account is already gone.
+        }
+        return AuthOutcome.Deleted
+    }
+
+    private sealed interface Reauthenticated {
+        class Session(val session: UserSession) : Reauthenticated
+
+        data class Refused(val problem: AuthProblem) : Reauthenticated
+    }
+
+    /** Signs [account] in again and makes that session the client's; another account's session is ended at once. */
+    private suspend fun reauthenticate(account: ReauthAccount, password: String?, google: GoogleIdTokens?): Reauthenticated {
+        var candidate: UserSession? = null
+        val source = SessionSource.SignIn(if (password != null) Email else IDToken)
+        try {
+            if (password != null) {
+                val email = account.email ?: return Reauthenticated.Refused(AuthProblem.WrongCredentials)
+                Email.login(supabase, { candidate = it }) {
+                    this.email = email
+                    this.password = password
+                }
+            } else {
+                val token = when (val result = google?.request()) {
+                    is GoogleIdResult.Token -> result
+                    GoogleIdResult.Canceled -> return Reauthenticated.Refused(AuthProblem.GoogleCanceled)
+                    GoogleIdResult.NoAccount -> return Reauthenticated.Refused(AuthProblem.GoogleNoAccount)
+                    GoogleIdResult.Failed, null -> return Reauthenticated.Refused(AuthProblem.GoogleFailed)
+                }
+                IDToken.login(supabase, { candidate = it }) {
+                    idToken = token.idToken
+                    provider = Google
+                    nonce = token.rawNonce
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return Reauthenticated.Refused(problemOf(e))
+        }
+        val session = candidate ?: return Reauthenticated.Refused(AuthProblem.Unknown)
+        if (session.user?.id != account.userId) {
+            scope.launch { revoke(session) }.join()
+            return Reauthenticated.Refused(AuthProblem.OtherAccount)
+        }
+        auth.importSession(session, source = source)
+        return Reauthenticated.Session(session)
+    }
+
+    /**
+     * The server deleted [account]: remembered first, so a restart still shows it, then the session
+     * is dropped on this device only (the server ended it already) without a re-authentication marker.
+     */
+    private suspend fun accountDeleted(account: ReauthAccount) {
+        sessions.markDeleted(account)
+        sessions.signingOut { auth.clearSession() }
+        sessions.clearReauth()
+        mutableState.value = AccountState.Deleted(account)
+    }
+
+    /** The user has seen that the account was deleted, and its records left this device; the app goes on signed out. */
+    suspend fun acknowledgeDeleted() {
+        sessions.clearDeleted()
+        if (auth.currentSessionOrNull() == null) mutableState.value = AccountState.SignedOut
+    }
+
+    private val refusals = Mutex()
+
+    /**
+     * The server refused the client's session on a request (HTTP 401): it ended on another device,
+     * or its account was deleted (TW-1). Refreshes now instead of at the token's expiry. A refused
+     * refresh ends the session as supabase-kt does on its own refresh, which leads to
+     * [AccountState.Deleted] or [AccountState.ReauthRequired]; without a connection nothing changes.
+     */
+    suspend fun sessionRefused() {
+        refusals.withLock {
+            if (auth.currentSessionOrNull() == null) return
+            try {
+                auth.refreshCurrentSession()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: RestException) {
+                if (e.statusCode < 500) auth.clearSession()
+            } catch (e: Exception) {
+                // No answer: the next refusal or the automatic refresh tries again.
+            }
+        }
     }
 
     suspend fun close() {

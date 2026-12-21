@@ -251,6 +251,9 @@ class AuthLocalSupabaseTest {
         tap("sign-in")
         awaitText("account-summary", "로그인: $email")
         val userId = storedSession()!!.getJSONObject("user").getString("id")
+        val endedSession = storedSession()!!.getString("access_token").split('.')[1].let { payload ->
+            JSONObject(String(android.util.Base64.decode(payload, android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING))).getString("session_id")
+        }
 
         // Another device of the same user signs out everywhere: the server revokes this device's session too.
         val (signedIn, other) = http("POST", "$api/auth/v1/token?grant_type=password", """{"email":"$email","password":"$password"}""")
@@ -281,7 +284,8 @@ class AuthLocalSupabaseTest {
         compose.onNodeWithTag("reauth-message").assertTextEquals(reauthMessage(account))
         compose.onNodeWithTag("sign-out").assertDoesNotExist()
         assertNull("the other account's session is never stored", storedSession())
-        assertEquals("$userId\n$email", runBlocking { KeystoreSecretStore(context).read("reauth") })
+        // The marker names the account and the ended session, which the app asked the server about (docs/withdrawal.md).
+        assertEquals("$userId\n$email\n$endedSession", runBlocking { KeystoreSecretStore(context).read("reauth") })
         assertNull(LeafdamEnvironment.accounts(context)!!.supabase.auth.currentSessionOrNull())
 
         type("account-email-input", email)

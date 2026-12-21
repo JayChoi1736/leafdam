@@ -2,6 +2,7 @@ package app.leafdam.data
 
 import android.content.Context
 import androidx.room.Room
+import androidx.room.useReaderConnection
 import androidx.test.platform.app.InstrumentationRegistry
 import app.leafdam.auth.AccountState
 import app.leafdam.auth.ReauthAccount
@@ -17,6 +18,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlin.time.Instant
 
 /**
@@ -191,6 +193,81 @@ class AccountPartitionsTest {
         partitions.follow(AccountState.SignedOut)
         assertEquals(Partition.Guest, partitions.activeFlow().first())
         assertEquals(emptyList(), PlantRepository(db).getAll())
+        db.close()
+    }
+
+    private suspend fun LeafdamDatabase.count(sql: String): Int = useReaderConnection { connection ->
+        connection.usePrepared(sql) { it.step(); it.getLong(0).toInt() }
+    }
+
+    private suspend fun LeafdamDatabase.serverIds(): Set<Pair<String, String>> = useReaderConnection { connection ->
+        connection.usePrepared("SELECT table_name, local_id FROM sync_rows") {
+            buildSet { while (it.step()) add(it.getText(0) to it.getText(1)) }
+        }
+    }
+
+    /** Rows of the local tables and the queue that belong to [userId]'s plants or changes. */
+    private suspend fun LeafdamDatabase.rowsOf(userId: String): Map<String, Int> {
+        val plants = "SELECT id FROM plants WHERE user_id = '$userId'"
+        val records = "SELECT id FROM growth_records WHERE plant_id IN ($plants)"
+        return mapOf(
+            "plants" to count("SELECT COUNT(*) FROM plants WHERE user_id = '$userId'"),
+            "schedules" to count("SELECT COUNT(*) FROM watering_schedules WHERE plant_id IN ($plants)"),
+            "events" to count("SELECT COUNT(*) FROM watering_events WHERE plant_id IN ($plants)"),
+            "growth" to count("SELECT COUNT(*) FROM growth_records WHERE plant_id IN ($plants)"),
+            "photos" to count("SELECT COUNT(*) FROM growth_photos WHERE record_id IN ($records)"),
+            "queue" to count("SELECT COUNT(*) FROM sync_queue WHERE user_id = '$userId'"),
+        )
+    }
+
+    /**
+     * TW-2, CF-6: an account the server deleted leaves this device entirely: its plants, schedules,
+     * history, growth notes, photo metadata, unsent changes and server ids. Another account's and
+     * guest records stay; removing again changes nothing.
+     */
+    @Test
+    fun aDeletedAccountLeavesNothingBehindAndOthersStay() = runBlocking {
+        val db = open()
+        val partitions = AccountPartitions(db)
+        partitions.signedIn("user-b")
+        plantWithHistory(db, "스투키", "b")
+        val seenByB = seen(db)
+        partitions.signedIn("user-a")
+        val monstera = plantWithHistory(db, "몬스테라", "a")
+        val photo = GrowthPhoto("p-a", "content://media/external/images/media/1", "image/png", 10, morning)
+        assertIs<GrowthSaveResult.Saved>(GrowthRepository(db).save("g-a2", monstera.id, due, "사진", photo, morning))
+        partitions.show(Partition.Guest)
+        PlantRepository(db).add("게스트 화분")
+
+        val before = db.rowsOf("user-a")
+        assertEquals(mapOf("plants" to 1, "schedules" to 1, "events" to 1, "growth" to 2, "photos" to 1), before - "queue")
+        assertTrue(before.getValue("queue") > 0, "A has changes waiting: $before")
+        val ofA = setOf(
+            "plants" to "${monstera.id}", "watering_schedules" to "${monstera.id}", "care_events" to "w-a",
+            "growth_records" to "g-a", "growth_records" to "g-a2", "growth_photos" to "p-a",
+        )
+        val serverIds = db.serverIds()
+        assertTrue(serverIds.containsAll(ofA), "A's rows have server ids: $serverIds")
+        val bRows = db.rowsOf("user-b")
+
+        assertEquals(listOf("p-a"), partitions.removeAccount("user-a"), "the photo whose file goes too")
+        assertEquals(mapOf("plants" to 0, "schedules" to 0, "events" to 0, "growth" to 0, "photos" to 0, "queue" to 0), db.rowsOf("user-a"))
+        assertEquals(serverIds - ofA, db.serverIds(), "A's server ids are gone, B's stay")
+        assertEquals(0, db.count("SELECT COUNT(*) FROM growth_photos"), "no photo metadata is left")
+        assertEquals(bRows, db.rowsOf("user-b"))
+        assertEquals(Partition.Guest, partitions.active())
+        assertEquals(listOf("게스트 화분"), PlantRepository(db).getAll().map { it.name }, "guest records stay")
+        assertEquals(emptyList(), partitions.removeAccount("user-a"), "removing again finds nothing")
+        partitions.show(Partition.Account("user-b"))
+        assertEquals(seenByB, seen(db, monstera.id))
+
+        // The account state does the same while B is shown: B leaves too, and guest is shown.
+        assertEquals(emptyList(), partitions.follow(AccountState.Deleted(ReauthAccount("user-b", "b@example.com"))))
+        assertEquals(Partition.Guest, partitions.active())
+        assertEquals(listOf("게스트 화분"), PlantRepository(db).getAll().map { it.name })
+        assertEquals(1, db.count("SELECT COUNT(*) FROM plants"))
+        assertEquals(0, db.count("SELECT COUNT(*) FROM sync_queue"))
+        assertEquals(0, db.count("SELECT COUNT(*) FROM sync_rows"))
         db.close()
     }
 }

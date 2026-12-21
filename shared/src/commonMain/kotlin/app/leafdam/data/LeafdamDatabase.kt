@@ -86,6 +86,51 @@ internal interface PartitionDao {
     /** Gives every plant made without an account, with the records under it, to [userId]. Returns how many plants moved. */
     @Query("UPDATE plants SET user_id = :userId WHERE user_id IS NULL")
     suspend fun adoptGuestPlants(userId: String): Int
+
+    // Removing an account the server deleted (AccountPartitions.removeAccount): children before parents.
+
+    @Query(
+        "SELECT id FROM growth_photos WHERE record_id IN " +
+            "(SELECT id FROM growth_records WHERE plant_id IN (SELECT id FROM plants WHERE user_id = :userId)) " +
+            "UNION SELECT local_id FROM sync_queue WHERE user_id = :userId AND table_name = 'growth_photos'",
+    )
+    suspend fun photoIdsOf(userId: String): List<String>
+
+    /** Server ids of the account's rows, and of rows only its waiting changes still name. */
+    @Query(
+        "DELETE FROM sync_rows WHERE " +
+            "(table_name IN ('plants', 'watering_schedules') AND local_id IN (SELECT CAST(id AS TEXT) FROM plants WHERE user_id = :userId)) " +
+            "OR (table_name = 'care_events' AND local_id IN " +
+            "(SELECT id FROM watering_events WHERE plant_id IN (SELECT id FROM plants WHERE user_id = :userId))) " +
+            "OR (table_name = 'growth_records' AND local_id IN " +
+            "(SELECT id FROM growth_records WHERE plant_id IN (SELECT id FROM plants WHERE user_id = :userId))) " +
+            "OR (table_name = 'growth_photos' AND local_id IN (SELECT id FROM growth_photos WHERE record_id IN " +
+            "(SELECT id FROM growth_records WHERE plant_id IN (SELECT id FROM plants WHERE user_id = :userId)))) " +
+            "OR EXISTS (SELECT 1 FROM sync_queue q WHERE q.user_id = :userId " +
+            "AND q.table_name = sync_rows.table_name AND q.local_id = sync_rows.local_id)",
+    )
+    suspend fun forgetServerIdsOf(userId: String)
+
+    @Query("DELETE FROM sync_queue WHERE user_id = :userId")
+    suspend fun deleteChangesOf(userId: String)
+
+    @Query(
+        "DELETE FROM growth_photos WHERE record_id IN " +
+            "(SELECT id FROM growth_records WHERE plant_id IN (SELECT id FROM plants WHERE user_id = :userId))",
+    )
+    suspend fun deletePhotosOf(userId: String)
+
+    @Query("DELETE FROM growth_records WHERE plant_id IN (SELECT id FROM plants WHERE user_id = :userId)")
+    suspend fun deleteGrowthRecordsOf(userId: String)
+
+    @Query("DELETE FROM watering_events WHERE plant_id IN (SELECT id FROM plants WHERE user_id = :userId)")
+    suspend fun deleteEventsOf(userId: String)
+
+    @Query("DELETE FROM watering_schedules WHERE plant_id IN (SELECT id FROM plants WHERE user_id = :userId)")
+    suspend fun deleteSchedulesOf(userId: String)
+
+    @Query("DELETE FROM plants WHERE user_id = :userId")
+    suspend fun deletePlantsOf(userId: String)
 }
 
 /**

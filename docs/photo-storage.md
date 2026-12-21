@@ -2,7 +2,7 @@
 
 성장 기록 사진을 계정의 비공개 저장소(로컬 Supabase Storage `growth-photos`)에 올리고, 실패하면 다시 올리고, 새 기기에서 다시 받는다. 사진 실패 인수 명세([photo-upload-failure-acceptance.md](photo-upload-failure-acceptance.md))의 P-1~P-5를 지킨다. 기록 텍스트의 전송·내려받기는 [sync-push.md](sync-push.md), [sync-pull.md](sync-pull.md)와 같은 큐·같은 내려받기를 쓴다.
 
-범위 밖: 공개 URL, 사진 편집, 이어 올리기, 탈퇴 때 사진 삭제(탈퇴 카드), 다른 기기의 미업로드 사진 자리표시.
+범위 밖: 공개 URL, 사진 편집, 이어 올리기, 다른 기기의 미업로드 사진 자리표시. 탈퇴 때 사진 삭제는 [withdrawal.md](withdrawal.md)다.
 
 ## 서버 (`supabase/migrations/20261221120000_photo_storage.sql`)
 

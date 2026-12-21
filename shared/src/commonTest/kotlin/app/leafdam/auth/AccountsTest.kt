@@ -54,10 +54,10 @@ class MemorySecrets : SecretStore {
     }
 }
 
-private class Seen(val path: String, val grantType: String?, val body: String, val authorization: String?)
+internal class Seen(val path: String, val grantType: String?, val body: String, val authorization: String?)
 
 /** A fake Supabase Auth server. [handler] answers each request; throwing IOException means no network. */
-private class FakeServer(
+internal class FakeServer(
     var handler: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData = { error("unexpected ${it.url}") },
 ) {
     val seen = MutableStateFlow<List<Seen>>(emptyList())
@@ -71,24 +71,26 @@ private class FakeServer(
     val paths get() = seen.value.map { it.path + (it.grantType?.let { g -> "?$g" } ?: "") }
 }
 
-private val config = ServerConfig("http://127.0.0.1:54321", "test-anon-key", "")
+internal val config = ServerConfig("http://127.0.0.1:54321", "test-anon-key", "")
 
-private fun jwt(userId: String): String {
+/** A Supabase-shaped access token of [userId]; [sessionId] goes into `session_id` when given. */
+internal fun jwt(userId: String, sessionId: String? = null): String {
     val header = Base64.UrlSafe.encode("""{"alg":"HS256","typ":"JWT"}""".encodeToByteArray()).trimEnd('=')
-    val payload = Base64.UrlSafe.encode("""{"sub":"$userId","role":"authenticated"}""".encodeToByteArray()).trimEnd('=')
+    val session = sessionId?.let { ""","session_id":"$it"""" }.orEmpty()
+    val payload = Base64.UrlSafe.encode("""{"sub":"$userId","role":"authenticated"$session}""".encodeToByteArray()).trimEnd('=')
     return "$header.$payload.c2ln"
 }
 
-private fun userJson(userId: String, email: String) = """{"id":"$userId","aud":"authenticated","role":"authenticated","email":"$email"}"""
+internal fun userJson(userId: String, email: String) = """{"id":"$userId","aud":"authenticated","role":"authenticated","email":"$email"}"""
 
-private fun sessionJson(userId: String, email: String, refresh: String = "refresh-$userId") =
-    """{"access_token":"${jwt(userId)}","token_type":"bearer","expires_in":3600,"refresh_token":"$refresh","user":${userJson(userId, email)}}"""
+internal fun sessionJson(userId: String, email: String, refresh: String = "refresh-$userId", sessionId: String? = null) =
+    """{"access_token":"${jwt(userId, sessionId)}","token_type":"bearer","expires_in":3600,"refresh_token":"$refresh","user":${userJson(userId, email)}}"""
 
 /** A stored session whose access token expired an hour ago, so the client refreshes it at once. */
-private fun expiredStoredSession(userId: String, email: String): String = sessionJson.encodeToString(
+internal fun expiredStoredSession(userId: String, email: String, sessionId: String? = null): String = sessionJson.encodeToString(
     UserSession.serializer(),
     UserSession(
-        accessToken = jwt(userId),
+        accessToken = jwt(userId, sessionId),
         refreshToken = "refresh-$userId",
         expiresIn = 3600,
         tokenType = "bearer",
@@ -97,22 +99,22 @@ private fun expiredStoredSession(userId: String, email: String): String = sessio
     ),
 )
 
-private fun MockRequestHandleScope.json(body: String, status: HttpStatusCode = HttpStatusCode.OK) =
+internal fun MockRequestHandleScope.json(body: String, status: HttpStatusCode = HttpStatusCode.OK) =
     respond(body, status, headersOf(HttpHeaders.ContentType, "application/json"))
 
-private fun MockRequestHandleScope.authError(code: String, status: HttpStatusCode = HttpStatusCode.BadRequest) =
+internal fun MockRequestHandleScope.authError(code: String, status: HttpStatusCode = HttpStatusCode.BadRequest) =
     json("""{"code":${status.value},"error_code":"$code","msg":"$code"}""", status)
 
-private const val A = "11111111-1111-1111-1111-111111111111"
-private const val B = "22222222-2222-2222-2222-222222222222"
+internal const val A = "11111111-1111-1111-1111-111111111111"
+internal const val B = "22222222-2222-2222-2222-222222222222"
 
 /** Real time: supabase-kt runs its own coroutines on Dispatchers.Default. */
-private fun realTime(block: suspend () -> Unit) = runTest { withContext(Dispatchers.Default) { withTimeout(20_000) { block() } } }
+internal fun realTime(block: suspend () -> Unit) = runTest { withContext(Dispatchers.Default) { withTimeout(20_000) { block() } } }
 
-private suspend fun Accounts.awaitState(predicate: (AccountState) -> Boolean): AccountState = state.first(predicate)
+internal suspend fun Accounts.awaitState(predicate: (AccountState) -> Boolean): AccountState = state.first(predicate)
 
 /** Runs [block] and returns every state the screens could have seen meanwhile (an unconfined collector). */
-private suspend fun Accounts.statesDuring(block: suspend () -> Unit): List<AccountState> = coroutineScope {
+internal suspend fun Accounts.statesDuring(block: suspend () -> Unit): List<AccountState> = coroutineScope {
     val seen = MutableStateFlow<List<AccountState>>(emptyList())
     val collector = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
         state.collect { s -> seen.update { it + s } }
@@ -122,7 +124,7 @@ private suspend fun Accounts.statesDuring(block: suspend () -> Unit): List<Accou
     seen.value
 }
 
-private val reauthA = AccountState.ReauthRequired(ReauthAccount(A, "a@example.com"))
+internal val reauthA = AccountState.ReauthRequired(ReauthAccount(A, "a@example.com"))
 
 class AccountsTest {
     private val secrets = MemorySecrets()
@@ -409,7 +411,7 @@ class AccountsTest {
     }
 }
 
-private class FakeGoogle(private val result: GoogleIdResult) : GoogleIdTokens {
+internal class FakeGoogle(private val result: GoogleIdResult) : GoogleIdTokens {
     var cleared = 0
 
     override suspend fun request() = result

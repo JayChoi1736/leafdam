@@ -106,13 +106,15 @@ object LeafdamEnvironment {
 
     /**
      * The one change queue of the process (docs/sync-push.md), sending with the account client's
-     * session; null when no server is configured.
+     * session; null when no server is configured. A request the server refuses for the session
+     * itself makes the account client check it at once (docs/withdrawal.md).
      */
     @Synchronized
     fun changeQueue(context: Context): ChangeQueue? {
         val client = accounts(context) ?: return null
-        return changeQueue ?: ChangeQueue(database(context), SupabaseSyncServer(client.supabase), AndroidGrowthPhotos(context)) { clock.nowMillis() }
-            .also { changeQueue = it }
+        return changeQueue ?: ChangeQueue(database(context), SupabaseSyncServer(client.supabase) { client.sessionRefused() }, AndroidGrowthPhotos(context)) {
+            clock.nowMillis()
+        }.also { changeQueue = it }
     }
 }
 
@@ -140,10 +142,13 @@ class MainActivity : ComponentActivity() {
         // The Google button shows only with a web client ID (docs/auth-client.md).
         val google = if (config.googleEnabled) LeafdamEnvironment.googleSignIn(this, config.googleWebClientId) else null
         // The active partition follows the account (docs/account-partition.md); without a server it stays as stored.
+        // An account the server deleted leaves this device with its photo files (docs/withdrawal.md).
         // The change queue sends on sign-in itself, but only with a connection (below), so a sign-in restored in
         // airplane mode leaves changes "waiting" instead of failing them; followAccounts sends only a test's fake.
         val sendOnSignIn = if (queue != null) UnsentChanges.None else unsent
-        if (accounts != null) lifecycleScope.launch { followAccounts(accounts.state, AccountPartitions(database), sendOnSignIn) }
+        if (accounts != null) {
+            lifecycleScope.launch { followAccounts(accounts.state, AccountPartitions(database), sendOnSignIn) { photos.delete(it) } }
+        }
         // Sync without a live subscription (SV-3): each time the app comes to the screen, the device gets a
         // connection or an account signs in, everything waiting goes out and then the server's changes come in
         // (docs/sync-pull.md), then the files of photos this device lacks (docs/photo-storage.md); while on

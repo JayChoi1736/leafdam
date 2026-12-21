@@ -20,16 +20,23 @@ import app.leafdam.auth.GoogleIdTokens
 import app.leafdam.data.AccountPartitions
 import app.leafdam.data.Partition
 import app.leafdam.data.UnsentChanges
+import app.leafdam.ui.ERROR_PASSWORD
 import app.leafdam.ui.MESSAGE_ACCOUNT_OFFLINE
 import app.leafdam.ui.MESSAGE_SIGNED_OUT
+import app.leafdam.ui.MIN_PASSWORD_LENGTH
 import app.leafdam.ui.NOTE_CONTINUE_SIGNED_OUT
 import app.leafdam.ui.NOTE_SIGN_OUT_ANYWAY
+import app.leafdam.ui.WITHDRAW_REAUTH
+import app.leafdam.ui.WITHDRAW_REAUTH_GOOGLE
+import app.leafdam.ui.WITHDRAW_WARNING
 import app.leafdam.ui.authProblemMessage
 import app.leafdam.ui.confirmationSentMessage
+import app.leafdam.ui.deletedMessage
 import app.leafdam.ui.parseCredentials
 import app.leafdam.ui.reauthMessage
 import app.leafdam.ui.unsentLeftMessage
 import app.leafdam.ui.unsentNotice
+import app.leafdam.ui.withdrawProblemMessage
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -39,13 +46,20 @@ import kotlinx.coroutines.launch
  * Keeps the active partition on the account state for as long as it is collected
  * (docs/account-partition.md): a sign-in shows that account's records and takes over records made
  * without an account, signing out shows those, and re-authentication keeps the waiting account's.
- * When an account is signed in with a connection, its own waiting changes are sent with its own
- * session (CF-5: an account's changes left behind at sign-out go out when it signs in again). A new
- * state cancels whatever the last one still runs, so a slow send never holds back a switch.
+ * An account the server deleted is removed from this device with its photo files ([deletePhoto],
+ * docs/withdrawal.md). When an account is signed in with a connection, its own waiting changes are
+ * sent with its own session (CF-5: an account's changes left behind at sign-out go out when it
+ * signs in again). A new state cancels whatever the last one still runs, so a slow send never holds
+ * back a switch.
  */
-suspend fun followAccounts(state: StateFlow<AccountState>, partitions: AccountPartitions, unsent: UnsentChanges) {
+suspend fun followAccounts(
+    state: StateFlow<AccountState>,
+    partitions: AccountPartitions,
+    unsent: UnsentChanges,
+    deletePhoto: suspend (String) -> Unit = {},
+) {
     state.collectLatest { current ->
-        partitions.follow(current)
+        partitions.follow(current).forEach { deletePhoto(it) }
         if (current is AccountState.SignedIn && !current.offline && current.userId.isNotBlank()) {
             try {
                 unsent.send(current.userId)
@@ -58,10 +72,11 @@ suspend fun followAccounts(state: StateFlow<AccountState>, partitions: AccountPa
     }
 }
 
-/** The account line on the home screen: sign-in entry, the signed-in address, or the re-auth notice. */
+/** The account line on the home screen: sign-in entry, the signed-in address, the re-auth or deletion notice. */
 @Composable
-internal fun AccountSummary(accounts: Accounts, navigator: Navigator) {
+internal fun AccountSummary(accounts: Accounts, navigator: Navigator, forgetDeleted: suspend (String) -> Unit) {
     val state by accounts.state.collectAsState()
+    val scope = rememberCoroutineScope()
     when (val current = state) {
         AccountState.Loading -> Unit
         AccountState.SignedOut -> ActionButton("로그인 · 가입", "open-account") { navigator.open(Screen.Account) }
@@ -73,6 +88,10 @@ internal fun AccountSummary(accounts: Accounts, navigator: Navigator) {
         is AccountState.ReauthRequired -> {
             BasicText(reauthMessage(current.account), Modifier.testTag("reauth-notice"), style = ErrorStyle)
             ActionButton("다시 로그인", "open-account") { navigator.open(Screen.Account) }
+        }
+        is AccountState.Deleted -> {
+            BasicText(deletedMessage(current.account), Modifier.testTag("account-deleted-notice"), style = ErrorStyle)
+            ActionButton("확인", "deleted-ack") { scope.launch { forgetDeleted(current.account.userId) } }
         }
     }
 }
@@ -87,6 +106,11 @@ internal fun AccountSummary(accounts: Accounts, navigator: Navigator) {
  * out only once nothing is left. "그래도 로그아웃" signs out at once and leaves those changes in the
  * account's partition. Either way the guest partition is shown before the session ends, so the
  * account's records are never on screen without its session.
+ *
+ * Deleting the account (docs/withdrawal.md): "계정 탈퇴" says what goes and that it cannot be undone,
+ * then asks for the password again (or the Google account) and deletes the account on the server at
+ * once. Offline or with a wrong password nothing changes. Once the server deleted it, here or on
+ * another device, the screen says so and [forgetDeleted] removes what is left on this device.
  */
 @Composable
 internal fun AccountScreen(
@@ -95,6 +119,7 @@ internal fun AccountScreen(
     navigator: Navigator,
     partitions: AccountPartitions,
     unsent: UnsentChanges,
+    forgetDeleted: suspend (String) -> Unit = {},
 ) {
     if (accounts == null) {
         ScreenColumn {
@@ -116,6 +141,8 @@ internal fun AccountScreen(
     val signedIn = state as? AccountState.SignedIn
     // Unsent changes of the signed-in account while the sign-out question is open; null when closed.
     var unsentWaiting by rememberSaveable(signedIn?.userId) { mutableStateOf<Int?>(null) }
+    // The account deletion section is open.
+    var withdrawing by rememberSaveable(signedIn?.userId) { mutableStateOf(false) }
     LaunchedEffect(reauth) {
         if (reauth?.email != null) email = reauth.email
     }
@@ -141,6 +168,7 @@ internal fun AccountScreen(
             AuthOutcome.SignedIn -> null
             is AuthOutcome.ConfirmationSent -> confirmationSentMessage(outcome.email)
             AuthOutcome.SignedOut -> MESSAGE_SIGNED_OUT
+            AuthOutcome.Deleted -> null
             is AuthOutcome.Failed -> authProblemMessage(outcome.problem, action, reauth)
         }
     }
@@ -172,7 +200,31 @@ internal fun AccountScreen(
                 if (current.offline) BasicText(MESSAGE_ACCOUNT_OFFLINE, Modifier.testTag("account-offline"), style = SecondaryStyle)
                 message?.let { BasicText(it, Modifier.testTag("account-message"), style = BodyStyle) }
                 val waiting = unsentWaiting
-                if (waiting == null) {
+                if (withdrawing) {
+                    WithdrawSection(
+                        password = password,
+                        passwordError = passwordError,
+                        busy = busy,
+                        googleEnabled = google != null && accounts.config.googleEnabled,
+                        onPassword = {
+                            password = it
+                            passwordError = null
+                        },
+                        onPasswordConfirm = {
+                            passwordError = if (password.length >= MIN_PASSWORD_LENGTH) null else ERROR_PASSWORD
+                            if (passwordError == null) {
+                                act { withdrawMessage(accounts.withdraw(password, null), current.email).also { password = "" } }
+                            }
+                        },
+                        onGoogleConfirm = { act { withdrawMessage(accounts.withdraw(null, google), current.email) } },
+                        onCancel = {
+                            withdrawing = false
+                            password = ""
+                            passwordError = null
+                            message = null
+                        },
+                    )
+                } else if (waiting == null) {
                     ActionButton("로그아웃", "sign-out", enabled = !busy) {
                         act {
                             val count = unsentCount(unsent, current.userId)
@@ -183,6 +235,11 @@ internal fun AccountScreen(
                                 null
                             }
                         }
+                    }
+                    ActionButton("계정 탈퇴", "withdraw-open", enabled = !busy) {
+                        withdrawing = true
+                        password = ""
+                        message = null
                     }
                 } else {
                     BasicText(unsentNotice(waiting), Modifier.testTag("unsent-notice"), style = BodyStyle)
@@ -202,6 +259,18 @@ internal fun AccountScreen(
                     ActionButton("로그아웃하지 않기", "sign-out-cancel", enabled = !busy) {
                         unsentWaiting = null
                         message = null
+                    }
+                }
+            }
+            is AccountState.Deleted -> {
+                Title("계정 삭제됨")
+                BasicText(deletedMessage(current.account), Modifier.testTag("account-deleted"), style = BodyStyle)
+                ActionButton("확인", "deleted-ack", enabled = !busy, primary = true) {
+                    act {
+                        password = ""
+                        forgetDeleted(current.account.userId)
+                        if (navigator.current == Screen.Account) navigator.back()
+                        null
                     }
                 }
             }
@@ -255,6 +324,34 @@ private suspend fun unsentCount(unsent: UnsentChanges, userId: String): Int = tr
 } catch (e: Exception) {
     1
 }
+
+/**
+ * "계정 탈퇴" (docs/withdrawal.md): what is deleted and that it cannot be undone, then the
+ * re-authentication that deletes the account: the password again, or the Google account.
+ */
+@Composable
+private fun WithdrawSection(
+    password: String,
+    passwordError: String?,
+    busy: Boolean,
+    googleEnabled: Boolean,
+    onPassword: (String) -> Unit,
+    onPasswordConfirm: () -> Unit,
+    onGoogleConfirm: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    BasicText("계정 탈퇴", Modifier.testTag("withdraw-title"), style = BodyStyle)
+    BasicText(WITHDRAW_WARNING, Modifier.testTag("withdraw-warning"), style = ErrorStyle)
+    BasicText(if (googleEnabled) WITHDRAW_REAUTH_GOOGLE else WITHDRAW_REAUTH, Modifier.testTag("withdraw-reauth"), style = SecondaryStyle)
+    LabeledField("비밀번호", password, "withdraw-password", passwordError, password = true, onValueChange = onPassword)
+    ActionButton("비밀번호 확인 후 탈퇴", "withdraw-confirm", enabled = !busy, onClick = onPasswordConfirm)
+    if (googleEnabled) ActionButton("Google 계정 확인 후 탈퇴", "withdraw-google", enabled = !busy, onClick = onGoogleConfirm)
+    ActionButton("탈퇴하지 않기", "withdraw-cancel", enabled = !busy, primary = true, onClick = onCancel)
+}
+
+/** What the account screen says after [Accounts.withdraw]; nothing once the account is deleted (the screen shows that). */
+private fun withdrawMessage(outcome: AuthOutcome, email: String?): String? =
+    (outcome as? AuthOutcome.Failed)?.let { withdrawProblemMessage(it.problem, email) }
 
 /** A failed send leaves everything waiting. */
 private suspend fun sendForSignOut(unsent: UnsentChanges, userId: String, waiting: Int): Int = try {
