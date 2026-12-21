@@ -1,0 +1,53 @@
+# 로컬 E2E: 1단계 완료 기준
+
+`scripts/e2e_local.sh` 하나로 로드맵 1단계(MVP) 완료 기준을 로컬 Supabase와 에뮬레이터에서 재현하고 종료 코드로 판정한다. 실기기, Play 내부 테스트, 실제 Supabase 프로젝트·Google OAuth·메일 발송은 범위 밖이다.
+
+## 실행
+
+```sh
+export JAVA_HOME=$(/usr/libexec/java_home -v 17) ANDROID_HOME=<Android SDK>
+./scripts/e2e_local.sh                      # 마지막 줄 ALL PASS, exit 0
+./scripts/e2e_local.sh MvpLocalSupabaseTest 'MainActivityTest#launchShowsEmptyStates'   # 일부만
+```
+
+1. `supabase status`로 스택을 확인하고, 꺼져 있으면 `supabase start`로 띄운다(키가 나오는 표준 출력은 버린다). 스크립트가 띄운 스택은 끝날 때 `supabase stop`으로 내린다.
+2. `supabase db reset`으로 migrations만 남긴다. **스택의 데이터가 지워진다.** `E2E_RESET=0`이면 건너뛴다(`scripts/supabase_photo_upgrade_e2e.py --app`이 업그레이드한 스택을 그대로 쓸 때).
+3. 스택 주소와 공개 anon 키를 환경 변수로만 빌드에 넘기고(`127.0.0.1` → `10.0.2.2`), Gradle 관리 에뮬레이터 `api34`에서 계측 테스트를 돌린다. 저장소에는 아무것도 쓰지 않는다.
+4. JUnit XML을 테스트 하나씩 읽어 아래 표를 출력한다. 실패, 건너뜀, 돌지 않은 테스트가 하나라도 있으면 exit 1이다. 인자로 `Class#method`를 줘도 그 테스트 하나로 판정한다.
+
+| 변수 | 뜻 |
+| --- | --- |
+| `SUPABASE_BIN` | CLI 경로. 없으면 `supabase`, 그다음 `~/.local/bin/supabase` |
+| `SUPABASE_WORKDIR` | 다른 디렉터리의 스택. 같은 `project_id` 스택을 다른 worktree가 쓰고 있으면 `supabase/`를 복사해 `project_id`와 포트를 바꾼 곳을 가리킨다 |
+| `E2E_RESET` | `0`이면 초기화하지 않는다 |
+| `E2E_ARGS` | 계측 인자 `key=value`를 공백으로 구분해 더한다 |
+
+## 두 기기
+
+기기 A(X)는 에뮬레이터의 실제 앱 화면이다. 기기 B(Y)는 같은 테스트 프로세스 안의 두 번째 클라이언트로, Room 파일, 사진 폴더, 세션(메모리 저장소의 별도 supabase-kt 클라이언트), 변경 큐가 모두 따로다. 비행기 모드는 에뮬레이터 전체를 끊으므로 Y의 HTTP도 끊긴다. 오프라인 동안 Y는 로컬에만 저장하고 연결이 돌아온 뒤 보낸다.
+
+`MvpLocalSupabaseTest`는 X와 Y의 Room 행을 서버 ID로 이름 붙인 줄로 만들어(`plant`, `schedule`, `event`, `growth`, `photo`, 사진은 파일 SHA-256) 서버 `read_own_rows`의 살아 있는 행(사진은 Storage 객체 SHA-256)과 줄마다 비교한다. 세 곳이 같고 종류별 개수가 기대값과 같아야 통과한다. 서버 ID가 없는 행은 `unsent`로 나와 불일치가 된다.
+
+## 시나리오와 결과
+
+2026-12-21, dev `ab9e0f0` 위의 `ft/mvp-e2e`, 스크립트가 띄우고 내린 로컬 스택(CLI 3.7.0), API 34 에뮬레이터. 두 번 실행해 두 번 모두 36개 실행, 36개 통과, 건너뜀 0, exit 0이었다(Gradle 7분 59초, 8분 4초).
+
+| ID | 완료 기준 | 테스트 | 결과 |
+| --- | --- | --- | --- |
+| E-01 | 기기 A/B에서 등록·물주기·성장 사진 왕복 | `MvpLocalSupabaseTest#aPlantAWateringAndAGrowthPhotoGoFromEachDeviceToTheOther`: X의 식물·일정·완료·사진 기록이 빈 Y로, Y의 새 식물·완료·사진 기록이 X 화면으로. X·Y·서버 10행 일치, 사진 바이트 일치. `PullLocalSupabaseTest`, `PhotoLocalSupabaseTest` | PASS (3/3) |
+| E-02 | 비행기 모드에서 완료·수정 → 재연결 후 두 기기 일치·중복 없음·실패 재시도 | `MvpLocalSupabaseTest#changesOnBothDevicesWhileXIsOfflineMeetOnceAfterAFailedSendGoesAgain`: X 오프라인 완료·장소 수정·메모, Y 식물·메모 추가. 재연결 뒤 X의 첫 물주기 전송은 503, "동기화 실패" 뒤 같은 request_id로 다시 보내 서버 1건. X·Y·서버 6행 일치. `SyncLocalSupabaseTest`(재시작 뒤 대기 유지, 응답 유실 재전송) | PASS (2/2) |
+| E-03 | 같은 이력 동시 수정 | `ConflictLocalSupabaseTest` (CF-1, CF-4) | PASS (3/3) |
+| E-04 | 오프라인 삭제 대 수정 | `DeleteConflictLocalSupabaseTest` (CF-2, CF-3) | PASS (4/4) |
+| E-05 | 계정 전환·로그아웃·탈퇴 | `AuthLocalSupabaseTest`, `WithdrawalLocalSupabaseTest`, `AccountSwitchTest` | PASS (9/9) |
+| E-06 | 새 기기 복원 | `PullLocalSupabaseTest`, `PhotoLocalSupabaseTest`, E-01의 빈 Y | PASS (3/3) |
+| E-07 | 사진 권한 거부·업로드 실패 | `MainActivityTest#growthPhotoPickSurvivesCancelDenialUnreadableItemRecreateAndRestart`(읽기 권한 없는 항목), `PhotoLocalSupabaseTest`(업로드 끊김, 자동·수동 재시도) | PASS (2/2) |
+| E-08 | 알림 권한 거부 시 오늘 할 일 표시, 허용 뒤 재부팅·시간대 변경 재계산 | `NotificationPermissionDeniedTest`(NT-01a: 실제 시스템 대화상자에서 거부, 오늘 할 일에 식물과 안내·"알림 설정 열기", 알림 0건, 재시작 뒤 다시 묻지 않음), `WateringRemindersTest`(부팅·시간대 방송 재예약) | PASS (12/12) |
+| E-09 | 로그인 실패·네트워크 장애에 데이터 손실 없는 안내 | `MvpLocalSupabaseTest#aWrongPasswordAndASignInWithoutConnectionSaySoAndKeepEveryRecord`(틀린 비밀번호, 비행기 모드 로그인, 재시작 뒤 기록 유지, 연결 뒤 로그인하면 기록 1건이 서버로), `AuthLocalSupabaseTest`, `AccountScreenTest#aFailedSignInOrSignUpKeepsLocalRecordsAndWhatWasTyped`, `SyncLocalSupabaseTest` | PASS (6/6) |
+
+표의 테스트 수는 시나리오끼리 겹친다(같은 테스트가 여러 기준을 보인다).
+
+## 주의
+
+- **알림 권한 거부 테스트는 맨 앞에서만 돈다.** 허용된 런타임 권한을 회수하면 앱 프로세스가 죽고 계측도 함께 끝난다(API 34에서 `pm revoke` 직후 앱 PID가 사라짐을 확인). 그래서 `NotificationPermissionDeniedTest`는 권한을 한 번도 받지 않은 새 설치 프로세스가 필요하고, 스크립트가 필터 맨 앞에 둔다. 다른 클래스가 먼저 권한을 준 실행(예: 전체 `api34DebugAndroidTest`)에서는 건너뛴다.
+- `*LocalSupabaseTest`와 `MvpLocalSupabaseTest`는 서버 설정이 없는 빌드(CI, 일반 Gradle 실행)에서 건너뛴다. 이 스크립트만 서버 설정을 넣고 건너뜀을 실패로 본다.
+- 실제 재부팅은 하지 않는다. `WateringRemindersTest`가 부팅·시간대 방송을 받은 것처럼 재계산한다. API 26–33과 실기기는 확인하지 않았다.

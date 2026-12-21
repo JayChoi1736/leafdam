@@ -225,8 +225,8 @@ url = signed_url(a, kept_path)
 check("after: the old photo still downloads", url is not None and call("GET", url) == (200, kept_bytes))
 
 if "--app" in sys.argv[1:] and failures == 0:
-    # The app's own client on an empty emulator device, against this upgraded stack.
-    app_env = os.environ | {"SUPABASE_WORKDIR": str(WORKDIR),
+    # The app's own client on an empty emulator device, against this upgraded stack (kept, not reset).
+    app_env = os.environ | {"SUPABASE_WORKDIR": str(WORKDIR), "E2E_RESET": "0",
                             "E2E_ARGS": f"legacyEmail={a_email} legacyPassword={PASSWORD} legacyPath={kept_path}"}
     code = subprocess.run([str(ROOT / "scripts" / "e2e_local.sh"), "PhotoUpgradeE2eTest"], cwd=ROOT, env=app_env).returncode
     check("app: an empty device gets the old photo from its path and deletes it there (PhotoUpgradeE2eTest)",

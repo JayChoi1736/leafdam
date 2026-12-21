@@ -1,28 +1,69 @@
 #!/usr/bin/env bash
-# The app on an emulator against the running local Supabase: every class named on the command line,
-# or by default every *LocalSupabaseTest class (AuthLocalSupabaseTest: docs/auth-client.md,
-# docs/account-partition.md; SyncLocalSupabaseTest: docs/sync-push.md; PullLocalSupabaseTest: docs/sync-pull.md;
-# ConflictLocalSupabaseTest, DeleteConflictLocalSupabaseTest: docs/sync-conflicts.md; PhotoLocalSupabaseTest: docs/photo-storage.md;
-# WithdrawalLocalSupabaseTest: docs/withdrawal.md).
+# Phase 1 (MVP) completion criteria end to end on an emulator against the local Supabase
+# (docs/e2e-local.md). Starts the stack when it is not running, resets it to the migrations, runs the
+# app's instrumented tests on the Gradle managed emulator (api34) and judges each scenario E-01..E-09
+# by its tests. "Device B" in a test is a second client inside the test with its own Room file,
+# photo files and session.
 #
-# Needs `supabase start` first, JDK 17+ and an Android SDK (ANDROID_HOME). The stack's URL and public
-# anon key go to the build through environment variables only; nothing is written to the repository.
-# SUPABASE_BIN picks the CLI, SUPABASE_WORKDIR a stack started from another directory. E2E_ARGS adds
-# instrumentation arguments as space-separated key=value pairs (scripts/supabase_photo_upgrade_e2e.py --app).
-# Exits non-zero when a class fails or did not run (a skipped test is a failure here).
+# Without arguments: every scenario's tests plus every *LocalSupabaseTest class. With arguments: only
+# the named Class or Class#method entries. Exit 0 only when each of them ran and passed; a failure,
+# a skip or a test that did not run is exit 1.
+#
+# Needs Docker, the Supabase CLI (SUPABASE_BIN; default `supabase`, else ~/.local/bin/supabase), JDK 17+
+# and an Android SDK (ANDROID_HOME). SUPABASE_WORKDIR: a stack configured in another directory.
+# E2E_RESET=0 keeps the stack's data (scripts/supabase_photo_upgrade_e2e.py --app). E2E_ARGS adds
+# instrumentation arguments as space-separated key=value pairs. The stack's URL and public anon key
+# reach the build through environment variables only; nothing is written to the repository. A stack
+# this script started is stopped again when it ends.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 supabase=${SUPABASE_BIN:-$(command -v supabase || echo "$HOME/.local/bin/supabase")}
 workdir=${SUPABASE_WORKDIR:-$root}
 
+# ID|scenario (roadmap phase 1 completion criteria)|tests: Class is every test of the class, Class#method one test.
+scenarios='E-01|등록·물주기·성장 사진 왕복 (기기 A↔B)|MvpLocalSupabaseTest#aPlantAWateringAndAGrowthPhotoGoFromEachDeviceToTheOther PullLocalSupabaseTest PhotoLocalSupabaseTest
+E-02|네트워크 차단 중 완료·수정 → 재연결 후 두 기기 일치·중복 없음·실패 재시도|MvpLocalSupabaseTest#changesOnBothDevicesWhileXIsOfflineMeetOnceAfterAFailedSendGoesAgain SyncLocalSupabaseTest
+E-03|같은 이력 동시 수정|ConflictLocalSupabaseTest
+E-04|오프라인 삭제 대 수정|DeleteConflictLocalSupabaseTest
+E-05|계정 전환·로그아웃·탈퇴|AuthLocalSupabaseTest WithdrawalLocalSupabaseTest AccountSwitchTest
+E-06|새 기기 복원|PullLocalSupabaseTest PhotoLocalSupabaseTest MvpLocalSupabaseTest#aPlantAWateringAndAGrowthPhotoGoFromEachDeviceToTheOther
+E-07|사진 권한 거부·업로드 실패|MainActivityTest#growthPhotoPickSurvivesCancelDenialUnreadableItemRecreateAndRestart PhotoLocalSupabaseTest
+E-08|알림 권한 거부 시 오늘 할 일 표시, 허용 뒤 재부팅·시간대 변경 재예약|NotificationPermissionDeniedTest WateringRemindersTest
+E-09|로그인 실패·네트워크 장애 안내 (기록 유지)|MvpLocalSupabaseTest#aWrongPasswordAndASignInWithoutConnectionSaySoAndKeepEveryRecord AuthLocalSupabaseTest AccountScreenTest#aFailedSignInOrSignUpKeepsLocalRecordsAndWhatWasTyped SyncLocalSupabaseTest'
+
+wanted=""
+want() { case " $wanted " in *" $1 "*) ;; *) wanted="$wanted $1" ;; esac; }
 if [ "$#" -gt 0 ]; then
-  classes=("$@")
+  for test in "$@"; do want "$test"; done
 else
-  classes=()
+  # First on the fresh install: it needs a process where the notification permission was never granted.
+  want NotificationPermissionDeniedTest
+  while IFS='|' read -r _ _ tests; do
+    for test in $tests; do want "$test"; done
+  done <<< "$scenarios"
   for file in "$root"/androidApp/src/androidTest/kotlin/app/leafdam/*LocalSupabaseTest.kt; do
-    classes+=("$(basename "$file" .kt)")
+    [ -e "$file" ] || continue
+    want "$(basename "$file" .kt)"
   done
+fi
+# The runner given Class and Class#method runs only the method, so a whole class drops its single tests.
+filter=""
+for test in $wanted; do
+  case "$test" in *"#"*) case " $wanted " in *" ${test%%#*} "*) continue ;; esac ;; esac
+  filter="$filter,app.leafdam.$test"
+done
+
+started=0
+finish() { if [ "$started" = 1 ]; then "$supabase" stop --workdir "$workdir" >/dev/null 2>&1 || true; fi; }
+trap finish EXIT
+if ! "$supabase" status --workdir "$workdir" >/dev/null 2>&1; then
+  echo "starting the local Supabase ($workdir)"
+  started=1
+  "$supabase" start --workdir "$workdir" >/dev/null # its output lists the stack's keys
+fi
+if [ "${E2E_RESET:-1}" != 0 ]; then
+  "$supabase" db reset --workdir "$workdir"
 fi
 
 status=$("$supabase" status -o env --workdir "$workdir")
@@ -42,7 +83,6 @@ LEAFDAM_SUPABASE_URL=$(emulator_host "$api")
 export LEAFDAM_SUPABASE_ANON_KEY=$anon_key
 export LEAFDAM_GOOGLE_WEB_CLIENT_ID=""
 
-filter=$(printf 'app.leafdam.%s,' "${classes[@]}")
 extra=()
 for arg in ${E2E_ARGS:-}; do
   extra+=("-Pandroid.testInstrumentationRunnerArguments.$arg")
@@ -50,27 +90,81 @@ done
 results="$root/androidApp/build/outputs/androidTest-results/managedDevice/debug/api34"
 rm -rf "$results"
 cd "$root"
+gradle_status=0
 ./gradlew :androidApp:api34DebugAndroidTest --no-daemon \
-  "-Pandroid.testInstrumentationRunnerArguments.class=${filter%,}" \
+  "-Pandroid.testInstrumentationRunnerArguments.class=${filter#,}" \
   "-Pandroid.testInstrumentationRunnerArguments.mailpitUrl=$(emulator_host "$mailpit")" \
-  ${extra[@]+"${extra[@]}"}
+  ${extra[@]+"${extra[@]}"} || gradle_status=$?
 
-report=$(find "$results" -name 'TEST-*.xml' | head -n 1)
+report=$(find "$results" -name 'TEST-*.xml' 2>/dev/null | head -n 1)
 if [ -z "$report" ]; then
-  echo "no test report under $results" >&2
+  echo "no test report under $results (gradle exit $gradle_status)" >&2
   exit 1
 fi
-failed=0
-for class in "${classes[@]}"; do
-  suite=$(grep -o "<testsuite name=\"app.leafdam.$class\"[^>]*>" "$report" || true)
-  count() { printf '%s' "$suite" | sed -n "s/.* $1=\"\([0-9]*\)\".*/\1/p"; }
-  echo "$class: tests=$(count tests) skipped=$(count skipped) failures=$(count failures) errors=$(count errors)"
-  if [ -z "$suite" ] || [ "$(count tests)" -lt 1 ] || [ "$(count skipped)" != 0 ] || [ "$(count failures)" != 0 ] || [ "$(count errors)" != 0 ]; then
-    failed=1
+# One line per test that ran: Class#method passed|failed|skipped.
+outcomes=$(awk '
+  function attr(name) {
+    if (!match($0, " " name "=\"[^\"]*\"")) return ""
+    return substr($0, RSTART + length(name) + 3, RLENGTH - length(name) - 4)
+  }
+  /<testcase / {
+    test = attr("classname") "#" attr("name"); sub(/^app\.leafdam\./, "", test); state = "passed"
+    if ($0 ~ /\/>[[:space:]]*$/) { print test, state; test = "" }
+    next
+  }
+  /<skipped/ { state = "skipped" }
+  /<failure|<error/ { state = "failed" }
+  /<\/testcase>/ { if (test != "") print test, state; test = "" }
+' "$report")
+
+# passed|failed|skipped|missing and the count for one entry (a class: all its tests).
+judge() {
+  local lines
+  case "$1" in
+    *"#"*) lines=$(printf '%s\n' "$outcomes" | awk -v t="$1" '$1 == t') ;;
+    *) lines=$(printf '%s\n' "$outcomes" | awk -v c="$1#" 'index($1, c) == 1') ;;
+  esac
+  local count
+  count=$(printf '%s' "$lines" | grep -c . || true)
+  if [ "$count" = 0 ]; then echo "missing 0"
+  elif printf '%s\n' "$lines" | grep -q ' failed$'; then echo "failed $count"
+  elif printf '%s\n' "$lines" | grep -q ' skipped$'; then echo "skipped $count"
+  else echo "passed $count"
   fi
+}
+
+failed=0
+for test in $wanted; do
+  read -r state count <<< "$(judge "$test")"
+  echo "$test: $state ($count)"
+  [ "$state" = passed ] || failed=1
 done
-if [ "$failed" != 0 ]; then
-  echo "FAIL" >&2
+if printf '%s\n' "$outcomes" | grep -qv ' passed$'; then
+  printf '%s\n' "$outcomes" | grep -v ' passed$' >&2
+  failed=1
+fi
+total=$(printf '%s\n' "$outcomes" | grep -c . || true)
+passed=$(printf '%s\n' "$outcomes" | grep -c ' passed$' || true)
+echo "tests: $total ran, $passed passed"
+
+if [ "$#" = 0 ]; then
+  echo
+  echo "| ID | 결과 | 시나리오 | 테스트 |"
+  echo "| --- | --- | --- | --- |"
+  while IFS='|' read -r id title tests; do
+    verdict=PASS
+    cells=""
+    for test in $tests; do
+      read -r state count <<< "$(judge "$test")"
+      [ "$state" = passed ] || verdict=FAIL
+      cells="$cells${cells:+, }\`$test\` $state $count"
+    done
+    echo "| $id | $verdict | $title | $cells |"
+  done <<< "$scenarios"
+fi
+
+if [ "$failed" != 0 ] || [ "$gradle_status" != 0 ]; then
+  echo "FAIL (gradle exit $gradle_status)" >&2
   exit 1
 fi
 echo "ALL PASS"
