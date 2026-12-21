@@ -28,6 +28,7 @@ import app.leafdam.ui.MESSAGE_SIGNED_OUT
 import app.leafdam.ui.MIN_PASSWORD_LENGTH
 import app.leafdam.ui.NOTE_CONTINUE_SIGNED_OUT
 import app.leafdam.ui.NOTE_EXPORT
+import app.leafdam.ui.NOTE_RESTORE
 import app.leafdam.ui.NOTE_SIGN_OUT_ANYWAY
 import app.leafdam.ui.WITHDRAW_REAUTH
 import app.leafdam.ui.WITHDRAW_REAUTH_GOOGLE
@@ -38,6 +39,7 @@ import app.leafdam.ui.deletedMessage
 import app.leafdam.ui.exportMessage
 import app.leafdam.ui.parseCredentials
 import app.leafdam.ui.reauthMessage
+import app.leafdam.ui.restoreMessage
 import app.leafdam.ui.unsentLeftMessage
 import app.leafdam.ui.unsentNotice
 import app.leafdam.ui.withdrawProblemMessage
@@ -127,6 +129,12 @@ internal fun AccountSummary(accounts: Accounts, navigator: Navigator, forgetDele
  * Exporting (docs/export-format.md): with [exports] set, a signed-in account gets "기록 내보내기",
  * which opens the system "save as" picker with [exportName] and writes only that account's records
  * and photos to the picked file. Canceling the picker writes nothing; nothing is sent anywhere.
+ *
+ * Restoring (docs/export-format.md): with [exports] set, a signed-in account also gets "기록 복원하기",
+ * which opens the system "open" picker and restores the picked export into that account. The file is
+ * checked whole before anything is written, rows already here stay as they are, and the restored
+ * rows wait in the change queue like any other change. Canceling the picker restores nothing; the
+ * picked file is only read.
  */
 @Composable
 internal fun AccountScreen(
@@ -207,6 +215,13 @@ internal fun AccountScreen(
         act { exportMessage(exports.write(account.userId, target)) }
     }
 
+    // As with the export, the account is read when the picker answers.
+    val open = exports?.rememberOpener { uri ->
+        val source = uri ?: return@rememberOpener
+        val account = accounts.state.value as? AccountState.SignedIn ?: return@rememberOpener
+        act { restoreMessage(exports.restore(account.userId, source)) }
+    }
+
     /** Hides the account's records first, then ends the session. */
     suspend fun signOut(): String {
         partitions.show(Partition.Guest)
@@ -264,6 +279,10 @@ internal fun AccountScreen(
                     if (save != null) {
                         ActionButton("기록 내보내기", "export", enabled = !busy) { save(exportName) }
                         BasicText(NOTE_EXPORT, Modifier.testTag("export-note"), style = SecondaryStyle)
+                    }
+                    if (open != null) {
+                        ActionButton("기록 복원하기", "restore", enabled = !busy) { open() }
+                        BasicText(NOTE_RESTORE, Modifier.testTag("restore-note"), style = SecondaryStyle)
                     }
                     ActionButton("계정 탈퇴", "withdraw-open", enabled = !busy) {
                         withdrawing = true

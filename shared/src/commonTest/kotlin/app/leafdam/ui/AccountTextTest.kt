@@ -4,6 +4,8 @@ import app.leafdam.auth.AuthProblem
 import app.leafdam.auth.ReauthAccount
 import app.leafdam.auth.ServerConfig
 import app.leafdam.data.ExportOutcome
+import app.leafdam.data.RestoreOutcome
+import app.leafdam.data.RestoreRefusal
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -71,6 +73,51 @@ class AccountTextTest {
         assertEquals(MESSAGE_EXPORT_FAILED, exportMessage(ExportOutcome.Failed))
         assertEquals("내보내지 못했어요. 기록은 그대로예요. 다시 시도해 주세요.", MESSAGE_EXPORT_FAILED)
         assertTrue("어디로도 보내지 않아요" in NOTE_EXPORT)
+    }
+
+    @Test
+    fun restoreSaysWhatWasAddedWhatWasKeptAndWhyAFileWasRefused() {
+        assertEquals(
+            "기록을 복원했어요. 식물 3개, 사진 2장.",
+            restoreMessage(RestoreOutcome.Restored(plants = 3, photos = 2, added = 17, kept = 0, photosWithoutFile = 0)),
+        )
+        assertEquals(
+            "기록을 복원했어요. 식물 2개, 사진 0장. 이미 있는 기록 12개는 그대로 두었어요.",
+            restoreMessage(RestoreOutcome.Restored(plants = 2, photos = 0, added = 5, kept = 12, photosWithoutFile = 0)),
+        )
+        assertEquals(
+            "기록을 복원했어요. 식물 1개, 사진 1장. 이미 있는 기록 4개는 그대로 두었어요. 파일이 없는 사진 2장은 복원하지 못했어요.",
+            restoreMessage(RestoreOutcome.Restored(plants = 1, photos = 1, added = 6, kept = 4, photosWithoutFile = 2)),
+        )
+        assertEquals(
+            "기록을 복원했어요. 식물 1개, 사진 0장. 파일이 없는 사진 1장은 복원하지 못했어요.",
+            restoreMessage(RestoreOutcome.Restored(plants = 1, photos = 0, added = 3, kept = 0, photosWithoutFile = 1)),
+        )
+        assertEquals(
+            "새로 복원할 기록이 없어요. 바꾼 것이 없어요.",
+            restoreMessage(RestoreOutcome.Restored(plants = 0, photos = 0, added = 0, kept = 17, photosWithoutFile = 0)),
+        )
+        assertEquals(
+            "새로 복원할 기록이 없어요. 바꾼 것이 없어요. 파일이 없는 사진 1장은 복원하지 못했어요.",
+            restoreMessage(RestoreOutcome.Restored(plants = 0, photos = 0, added = 0, kept = 16, photosWithoutFile = 1)),
+        )
+        assertEquals(
+            "잎담에서 내보낸 파일이 아니거나 손상된 파일이에요. 아무것도 복원하지 않았어요.",
+            restoreMessage(RestoreOutcome.Refused(RestoreRefusal.DAMAGED)),
+        )
+        assertEquals(
+            "이 앱이 읽을 수 없는 버전의 파일이에요. 아무것도 복원하지 않았어요. 앱을 업데이트한 뒤 다시 시도해 주세요.",
+            restoreMessage(RestoreOutcome.Refused(RestoreRefusal.UNSUPPORTED_VERSION)),
+        )
+        assertEquals(
+            "다른 계정에서 내보낸 파일이에요. 아무것도 복원하지 않았어요. 내보낸 계정으로 로그인한 뒤 다시 시도해 주세요.",
+            restoreMessage(RestoreOutcome.Refused(RestoreRefusal.OTHER_ACCOUNT)),
+        )
+        assertEquals("복원하지 못했어요. 기록은 그대로예요. 다시 시도해 주세요.", restoreMessage(RestoreOutcome.Refused(RestoreRefusal.FAILED)))
+        assertEquals(
+            "잎담에서 내보낸 ZIP 파일을 골라 이 계정의 기록과 사진을 되살려요. 이미 있는 기록은 바꾸지 않고 없는 기록만 더해요. 더한 기록은 이 계정의 서버에도 올라가요.",
+            NOTE_RESTORE,
+        )
     }
 
     @Test
