@@ -162,5 +162,6 @@ python3 scripts/supabase_access_e2e.py   # 마지막 줄 ALL PASS, 실패가 있
 마이그레이션이 이미 있는 데이터를 바꾸거나 막으면 새 DB의 `db reset`만으로는 드러나지 않는다. 사진 마이그레이션은 `scripts/supabase_photo_upgrade_e2e.py`가 직전 버전 DB에 이전 규칙의 사진(`<user_id>/<사진 id>.jpg`)과 메모를 실제 API로 넣고 `supabase migration up`으로 올린 뒤 보존·다운로드를 확인한다([photo-storage.md](photo-storage.md) "테스트"). `db reset`으로 스택 데이터를 지우므로 자기 스택에서만 돌린다.
 
 ```sh
-SUPABASE_WORKDIR=<내 스택> python3 scripts/supabase_photo_upgrade_e2e.py   # 마지막 줄 ALL PASS
+SUPABASE_WORKDIR=<내 스택> python3 scripts/supabase_photo_upgrade_e2e.py         # 마지막 줄 ALL PASS
+SUPABASE_WORKDIR=<내 스택> python3 scripts/supabase_photo_upgrade_e2e.py --app   # 이어서 앱 클라이언트(에뮬레이터)로 복원·삭제
 ```

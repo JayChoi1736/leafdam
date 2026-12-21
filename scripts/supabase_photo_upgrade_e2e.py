@@ -16,8 +16,10 @@ each the way the earlier contract allowed (object uploaded through Storage at
 * a new photo still has exactly one object, <user_id>/<photo id>: a `.jpg` name is refused.
 
 DESTRUCTIVE: `supabase db reset` wipes the stack's data. Run it on a stack of your own
-(SUPABASE_WORKDIR points at one started from another directory). Prints one line per check and
-exits 1 if any check failed.
+(SUPABASE_WORKDIR points at one started from another directory). With `--app` it then runs the
+app's client on an emulator against the upgraded stack (PhotoUpgradeE2eTest through
+scripts/e2e_local.sh, same needs as that script). Prints one line per check and exits 1 if any
+check failed.
 """
 import base64
 import json
@@ -105,7 +107,7 @@ def sign_up(who):
     status, text = call("POST", f"{API}/auth/v1/token?grant_type=password", body={"email": email, "password": PASSWORD})
     check(f"{who}: signs in after confirming", status == 200, f"HTTP {status}", fatal=True)
     token = json.loads(text)
-    return token["user"]["id"], token["access_token"]
+    return token["user"]["id"], token["access_token"], email
 
 
 def sync(token, table, row_data, base=None, op="upsert"):
@@ -141,8 +143,8 @@ def link_seconds(url):
     return claims["exp"] - claims["iat"]
 
 
-a_id, a = sign_up("a")
-b_id, b = sign_up("b")
+a_id, a, a_email = sign_up("a")
+b_id, b, _ = sign_up("b")
 stamp = "2026-12-20T09:00:00+09:00"
 plant, kept_record, gone_record, kept, gone = (str(uuid.uuid4()) for _ in range(5))
 kept_path, gone_path = f"{a_id}/{kept}.jpg", f"{a_id}/{gone}.jpg"
@@ -176,7 +178,8 @@ code, out = cli("migration", "up")
 check("supabase migration up applies the photo storage migration over the old photos",
       code == 0 and PHOTO_MIGRATION in out, out[-600:], fatal=True)
 code, out = cli("migration", "list")
-listed = json.loads(out[out.index("{"):]).get("migrations", []) if code == 0 and "{" in out else []
+start = out.find("{")
+listed = json.JSONDecoder().raw_decode(out[start:])[0].get("migrations", []) if code == 0 and start >= 0 else []
 check("every migration is applied", [(m["local"], m["remote"]) for m in listed] == [(v, v) for v in versions], out[-600:])
 
 # --- After the upgrade --------------------------------------------------------------------------
@@ -220,6 +223,14 @@ check("after: the old photo is live at its .jpg path, the deleted one is a tombs
       final == {kept: (kept_path, True), gone: (gone_path, False), new_photo: (f"{a_id}/{new_photo}", True)}, str(final))
 url = signed_url(a, kept_path)
 check("after: the old photo still downloads", url is not None and call("GET", url) == (200, kept_bytes))
+
+if "--app" in sys.argv[1:] and failures == 0:
+    # The app's own client on an empty emulator device, against this upgraded stack.
+    app_env = os.environ | {"SUPABASE_WORKDIR": str(WORKDIR),
+                            "E2E_ARGS": f"legacyEmail={a_email} legacyPassword={PASSWORD} legacyPath={kept_path}"}
+    code = subprocess.run([str(ROOT / "scripts" / "e2e_local.sh"), "PhotoUpgradeE2eTest"], cwd=ROOT, env=app_env).returncode
+    check("app: an empty device gets the old photo from its path and deletes it there (PhotoUpgradeE2eTest)",
+          code == 0, f"scripts/e2e_local.sh exit {code}")
 
 print(f"{checks - failures}/{checks} checks passed")
 print("ALL PASS" if failures == 0 else "FAIL")
