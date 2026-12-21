@@ -172,7 +172,15 @@ internal interface SyncDao {
     @Insert
     suspend fun insertRow(row: SyncRowEntity)
 
-    @Query("UPDATE sync_rows SET server_version = :version WHERE table_name = :table AND local_id = :localId")
+    /**
+     * The server has [version] of the row, or a later one this device already knows: a row's version
+     * only rises on the server, while a resend gets the answer the server gave the request the first
+     * time, which a later answer (a plant brought back with the row, CF-3) may have passed.
+     */
+    @Query(
+        "UPDATE sync_rows SET server_version = MAX(COALESCE(server_version, :version), :version) " +
+            "WHERE table_name = :table AND local_id = :localId",
+    )
     suspend fun confirm(table: String, localId: String, version: Long)
 
     @Query("DELETE FROM sync_rows WHERE table_name = :table AND local_id = :localId")
