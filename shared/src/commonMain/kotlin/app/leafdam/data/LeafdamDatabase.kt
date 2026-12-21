@@ -572,12 +572,11 @@ val MIGRATION_11_12 = object : Migration(11, 12) {
 
 /**
  * V12 -> V13 adds fertilizing and repotting schedules and their completions
- * (docs/care-schedules.md), which start empty, and `sync_queue.revived_version`, empty for every
- * change queued before. No other value changes. SQL copied from schemas/.../13.json.
+ * (docs/care-schedules.md). Both start empty and no existing table changes. SQL copied from
+ * schemas/.../13.json.
  */
 val MIGRATION_12_13 = object : Migration(12, 13) {
     override fun migrate(connection: SQLiteConnection) {
-        connection.execSQL("ALTER TABLE `sync_queue` ADD COLUMN `revived_version` INTEGER")
         connection.execSQL(
             "CREATE TABLE IF NOT EXISTS `care_schedules` (`plant_id` INTEGER NOT NULL, `care_type` TEXT NOT NULL, " +
                 "`interval_days` INTEGER NOT NULL, `next_due_epoch_day` INTEGER NOT NULL, PRIMARY KEY(`plant_id`, `care_type`), " +

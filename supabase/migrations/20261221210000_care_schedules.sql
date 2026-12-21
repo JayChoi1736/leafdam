@@ -25,6 +25,9 @@
 -- versions, and a refused plant delete lists them under their table names; an applied plant delete
 -- tombstones them with the plant's deleted_at, and bringing the plant back brings back the ones
 -- deleted with it. rpc/finish_withdrawal deletes them before the plants.
+--
+-- Every synced table also gets content_version, the server_version at which the row's own values
+-- last changed, and rpc/sync_write judges a change of a live row against it (CF-1, CF-3; below).
 
 create table public.fertilizing_schedules (
   id uuid not null,
@@ -103,12 +106,70 @@ begin
 end;
 $$;
 
+-- content_version, on all eight synced tables: the server_version at which a row's own values last
+-- changed. A plant's deletion and its return raise the server_version of everything under the plant
+-- without changing a value, so server_version alone cannot tell a change a device made before them
+-- from a change another device made meanwhile. private.stamp_server_columns keeps content_version:
+-- it follows server_version when a domain column changes and stays when only server columns do
+-- (deleted_at included). Rows from before this migration start at their server_version, filled
+-- without the row triggers: it is no write of the row (no new version, no session).
+do $$
+declare
+  t text;
+begin
+  foreach t in array array['plants', 'watering_schedules', 'care_events', 'growth_records', 'growth_photos',
+                           'fertilizing_schedules', 'repotting_schedules', 'care_completions'] loop
+    execute format('alter table public.%I add column content_version bigint', t);
+    execute format('alter table public.%I disable trigger user', t);
+    execute format('update public.%I set content_version = server_version', t);
+    execute format('alter table public.%I enable trigger user', t);
+    execute format(
+      'alter table public.%I alter column content_version set not null, alter column content_version set default 1', t);
+  end loop;
+end;
+$$;
+
+-- As in 20261220163135_owner_tables.sql, and content_version with it.
+create or replace function private.stamp_server_columns() returns trigger
+language plpgsql
+set search_path = ''
+as $$
+declare
+  server_columns constant text[] := array['created_at', 'updated_at', 'server_version', 'content_version', 'deleted_at'];
+begin
+  if tg_op = 'UPDATE' then
+    if new.id <> old.id or new.user_id <> old.user_id then
+      raise exception 'id and user_id cannot change' using errcode = '42501';
+    end if;
+    new.created_at := old.created_at;
+    new.server_version := old.server_version + 1;
+    new.deleted_at := case when new.deleted_at is null then null else coalesce(old.deleted_at, now()) end;
+    new.content_version := case when to_jsonb(new) - server_columns is distinct from to_jsonb(old) - server_columns
+                                then new.server_version else old.content_version end;
+  else
+    new.created_at := now();
+    new.server_version := 1;
+    new.content_version := 1;
+    new.deleted_at := case when new.deleted_at is null then null else now() end;
+  end if;
+  new.updated_at := now();
+  return new;
+end;
+$$;
+
 -- rpc/sync_write as in 20261221150000_delete_conflicts.sql (moved to private and wrapped by the
 -- session check in 20261221180000_withdrawal.sql), with the three new tables added to the tables
 -- it writes, to children, to the live records a plant delete is judged against, and to what a plant
 -- delete tombstones and a revive brings back. public.sync_write is unchanged and calls this.
--- A revive's answer also lists the rows it brought back (revived: {table: [row]}, every child
--- table and growth_photos), so the device knows their versions (CF-3).
+--
+-- The version check of a live row changes (CF-1 against CF-3): a write applies when base_version
+-- is anywhere from the row's content_version to its server_version, so on a version at which the
+-- row already had the values it has now. A device that did not see the plant deleted and brought
+-- back, by itself or by another device, still writes its change; a change another device made in
+-- between raises content_version and is a conflict as before. A tombstone is written only on its
+-- exact server_version (bringing a deleted record back is a pick made knowing the deletion). A
+-- plant delete's children name each live record the same way: any version from its
+-- content_version to its server_version.
 --
 -- Runs as its owner so clients need no write privilege on the tables. Every statement is
 -- therefore scoped to the caller's user_id by hand; row level security does not apply here.
@@ -136,7 +197,6 @@ declare
   written jsonb;
   answer jsonb;
   live jsonb;
-  revived jsonb;
   old_deleted timestamptz;
   cols text;
   vals text;
@@ -282,7 +342,10 @@ begin
                                  'row', current_row, 'plant', parent_row);
   elsif (base_version is null and current_row is not null)
      or (base_version is not null
-         and (current_row is null or (current_row ->> 'server_version')::bigint <> base_version)) then
+         and (current_row is null
+              or base_version > (current_row ->> 'server_version')::bigint
+              or base_version < (current_row ->> case when current_row ->> 'deleted_at' is null
+                                                      then 'content_version' else 'server_version' end)::bigint)) then
     answer := jsonb_build_object('status', 'conflict', 'server_version', current_row -> 'server_version',
                                  'row', current_row);
     if live is not null then
@@ -293,7 +356,9 @@ begin
        and exists (
          select from jsonb_each(live) l, jsonb_array_elements(l.value) r
           where not exists (select from jsonb_each(coalesce(children -> l.key, '{}')) k
-                             where k.key::uuid = (r ->> 'id')::uuid and k.value = r -> 'server_version')) then
+                             where k.key::uuid = (r ->> 'id')::uuid
+                               and (k.value #>> '{}')::numeric between (r ->> 'content_version')::numeric
+                                                                   and (r ->> 'server_version')::numeric)) then
       answer := jsonb_build_object('status', 'conflict', 'server_version', current_row -> 'server_version',
                                    'row', current_row, 'children', live);
     end if;
@@ -307,7 +372,7 @@ begin
         into cols, vals, sets
         from pg_catalog.pg_attribute a
        where a.attrelid = rel and a.attnum > 0 and not a.attisdropped
-         and a.attname not in ('id', 'user_id', 'created_at', 'updated_at', 'server_version', 'deleted_at')
+         and a.attname not in ('id', 'user_id', 'created_at', 'updated_at', 'server_version', 'content_version', 'deleted_at')
          and row_data ? a.attname;
 
       if op = 'delete' then
@@ -335,7 +400,7 @@ begin
           'insert into %1$s as t (user_id, id%2$s) select $1, $2%3$s from jsonb_populate_record(null::%1$s, $3) r '
           'on conflict (user_id, id) do nothing returning to_jsonb(t)',
           rel, coalesce(', ' || cols, ''), coalesce(', ' || vals, ''))
-          into written using uid, row_id, row_data - array['created_at', 'updated_at', 'server_version', 'deleted_at'];
+          into written using uid, row_id, row_data - array['created_at', 'updated_at', 'server_version', 'content_version', 'deleted_at'];
       else
         if table_name = 'plants' then
           old_deleted := (current_row ->> 'deleted_at')::timestamptz;
@@ -344,43 +409,28 @@ begin
           'update %1$s t set %2$sdeleted_at = null from jsonb_populate_record(null::%1$s, $3) r '
           'where t.user_id = $1 and t.id = $2 returning to_jsonb(t)',
           rel, coalesce(sets || ', ', ''))
-          into written using uid, row_id, row_data - array['created_at', 'updated_at', 'server_version', 'deleted_at'];
+          into written using uid, row_id, row_data - array['created_at', 'updated_at', 'server_version', 'content_version', 'deleted_at'];
 
         if old_deleted is not null then
-          -- The plant was a tombstone: bring back what was deleted together with it, and list those
-          -- rows in the answer (revived), so the device knows the version each one has now.
-          with r as (update public.watering_schedules t set deleted_at = null
-                      where t.user_id = uid and t.plant_id = row_id and t.deleted_at = old_deleted
-                      returning to_jsonb(t) j)
-          select jsonb_build_object('watering_schedules', coalesce(jsonb_agg(r.j order by r.j ->> 'id'), '[]')) into revived from r;
-          with r as (update public.care_events t set deleted_at = null
-                      where t.user_id = uid and t.plant_id = row_id and t.deleted_at = old_deleted
-                      returning to_jsonb(t) j)
-          select revived || jsonb_build_object('care_events', coalesce(jsonb_agg(r.j order by r.j ->> 'id'), '[]')) into revived from r;
-          with r as (update public.growth_records t set deleted_at = null
-                      where t.user_id = uid and t.plant_id = row_id and t.deleted_at = old_deleted
-                      returning to_jsonb(t) j)
-          select revived || jsonb_build_object('growth_records', coalesce(jsonb_agg(r.j order by r.j ->> 'id'), '[]')) into revived from r;
-          with r as (update public.growth_photos t set deleted_at = null
-                      where t.user_id = uid and t.deleted_at = old_deleted
-                        and t.record_id in (select g.id from public.growth_records g where g.user_id = uid and g.plant_id = row_id)
-                        and (t.upload_state <> 'uploaded'
-                             or exists (select from storage.objects o
-                                         where o.bucket_id = 'growth-photos' and o.name = t.object_path))
-                      returning to_jsonb(t) j)
-          select revived || jsonb_build_object('growth_photos', coalesce(jsonb_agg(r.j order by r.j ->> 'id'), '[]')) into revived from r;
-          with r as (update public.fertilizing_schedules t set deleted_at = null
-                      where t.user_id = uid and t.plant_id = row_id and t.deleted_at = old_deleted
-                      returning to_jsonb(t) j)
-          select revived || jsonb_build_object('fertilizing_schedules', coalesce(jsonb_agg(r.j order by r.j ->> 'id'), '[]')) into revived from r;
-          with r as (update public.repotting_schedules t set deleted_at = null
-                      where t.user_id = uid and t.plant_id = row_id and t.deleted_at = old_deleted
-                      returning to_jsonb(t) j)
-          select revived || jsonb_build_object('repotting_schedules', coalesce(jsonb_agg(r.j order by r.j ->> 'id'), '[]')) into revived from r;
-          with r as (update public.care_completions t set deleted_at = null
-                      where t.user_id = uid and t.plant_id = row_id and t.deleted_at = old_deleted
-                      returning to_jsonb(t) j)
-          select revived || jsonb_build_object('care_completions', coalesce(jsonb_agg(r.j order by r.j ->> 'id'), '[]')) into revived from r;
+          -- The plant was a tombstone: bring back what was deleted together with it.
+          update public.watering_schedules t set deleted_at = null
+           where t.user_id = uid and t.plant_id = row_id and t.deleted_at = old_deleted;
+          update public.care_events t set deleted_at = null
+           where t.user_id = uid and t.plant_id = row_id and t.deleted_at = old_deleted;
+          update public.growth_records t set deleted_at = null
+           where t.user_id = uid and t.plant_id = row_id and t.deleted_at = old_deleted;
+          update public.growth_photos t set deleted_at = null
+           where t.user_id = uid and t.deleted_at = old_deleted
+             and t.record_id in (select g.id from public.growth_records g where g.user_id = uid and g.plant_id = row_id)
+             and (t.upload_state <> 'uploaded'
+                  or exists (select from storage.objects o
+                              where o.bucket_id = 'growth-photos' and o.name = t.object_path));
+          update public.fertilizing_schedules t set deleted_at = null
+           where t.user_id = uid and t.plant_id = row_id and t.deleted_at = old_deleted;
+          update public.repotting_schedules t set deleted_at = null
+           where t.user_id = uid and t.plant_id = row_id and t.deleted_at = old_deleted;
+          update public.care_completions t set deleted_at = null
+           where t.user_id = uid and t.plant_id = row_id and t.deleted_at = old_deleted;
         end if;
       end if;
 
@@ -392,9 +442,6 @@ begin
                                      'row', current_row);
       else
         answer := jsonb_build_object('status', 'applied', 'server_version', written -> 'server_version', 'row', written);
-        if revived is not null then
-          answer := answer || jsonb_build_object('revived', revived);
-        end if;
       end if;
     end if;
   end if;

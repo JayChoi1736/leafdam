@@ -37,16 +37,19 @@ class MemoryPhotoFiles : PhotoFiles {
 }
 
 /**
- * rpc/sync_write and rpc/read_own_rows in memory, with the rules of the server's migrations: a
- * write applies only on the row's current version (null for a new row), every applied write raises
- * the version and brings a tombstoned row back, a delete (op delete, needs a base version) makes
- * a tombstone, every answer is kept under its request_id and
+ * rpc/sync_write and rpc/read_own_rows in memory, with the rules of the server's migrations: every
+ * applied write raises the row's server_version, and its content_version with it when a value of
+ * the row changed (a deletion, or a plant's return bringing the row back, changes none); a write
+ * applies to a live row on any version from its content_version on (null for a new row), to a
+ * tombstone only on its exact version, and brings a tombstoned row back; a delete (op delete, needs
+ * a base version) makes a tombstone, every answer is kept under its request_id and
  * returned again for the same request, the same id with another request is refused (400), another
  * owner is refused (403), and a row under a plant the server does not have is refused (409,
  * 23503). A read gives the session's own rows, tombstones included. Deletion conflicts
  * (20261221150000_delete_conflicts.sql): a write under a deleted plant is a conflict naming the
- * plant; a plant's deletion applies only when its `children` name every live record with its
- * version, and then deletes them with it; bringing a plant back brings back what was deleted with it.
+ * plant; a plant's deletion applies only when its `children` name every live record with a
+ * version from its content_version on, and then deletes them with it; bringing a plant back brings
+ * back what was deleted with it.
  *
  * Photo objects live in [objects] by path, with the private bucket's rules: only the session's own
  * folder (`<user_id>/`), images up to 20 MiB, never overwritten. Photo metadata follows
@@ -238,8 +241,7 @@ class FakeSyncServer(session: String?) : SyncServer {
 
     @Synchronized
     private fun changeElsewhere(table: String, id: String, column: String, value: JsonPrimitive) {
-        val row = rows.getValue(table to id)
-        rows[table to id] = JsonObject(row + (column to value) + ("server_version" to JsonPrimitive(row.version() + 1)))
+        rows[table to id] = written(rows.getValue(table to id), mapOf(column to value))
     }
 
     /** Another device deletes a row (sync_write op delete): a tombstone with the next version. */
@@ -278,6 +280,7 @@ class FakeSyncServer(session: String?) : SyncServer {
             put("object_path", path)
             put("created_at", Instant.fromEpochMilliseconds(CREATED_FROM + ++created).toString())
             put("server_version", 1)
+            put("content_version", 1)
             put("deleted_at", JsonNull)
         }
     }
@@ -294,11 +297,32 @@ class FakeSyncServer(session: String?) : SyncServer {
 
     private fun JsonObject.version(): Long = getValue("server_version").jsonPrimitive.long
 
+    private fun JsonObject.contentVersion(): Long = getValue("content_version").jsonPrimitive.long
+
     private fun JsonObject.text(key: String): String? = (get(key) as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content
 
+    /**
+     * [row] written with [values] and [deletedAt], as private.stamp_server_columns stamps it: the next
+     * server_version, and content_version with it only when a value of the row changes.
+     */
+    private fun written(row: JsonObject, values: Map<String, JsonElement>, deletedAt: JsonElement = row["deleted_at"] ?: JsonNull): JsonObject {
+        val next = row.version() + 1
+        val changed = values.any { (column, value) -> column !in SERVER_COLUMNS && (row[column] ?: JsonNull) != value }
+        return JsonObject(
+            row + values + mapOf(
+                "server_version" to JsonPrimitive(next),
+                "content_version" to JsonPrimitive(if (changed) next else row.contentVersion()),
+                "deleted_at" to deletedAt,
+            ),
+        )
+    }
+
+    /** Whether a write made on version [base] applies to this row: a live row from its content_version on, a tombstone only on its exact version. */
+    private fun JsonObject.accepts(base: Long): Boolean =
+        base <= version() && base >= (if (text("deleted_at") == null) contentVersion() else version())
+
     private fun tombstone(key: Pair<String, String>, at: String) {
-        val row = rows.getValue(key)
-        rows[key] = JsonObject(row + ("deleted_at" to JsonPrimitive(at)) + ("server_version" to JsonPrimitive(row.version() + 1)))
+        rows[key] = written(rows.getValue(key), emptyMap(), JsonPrimitive(at))
     }
 
     /** The live schedules, care events and growth records of plant [plantId] (and their photos), by key. */
@@ -360,52 +384,44 @@ class FakeSyncServer(session: String?) : SyncServer {
         }
         val answer = when {
             plant?.text("deleted_at") != null -> answerJson("conflict", current, "plant" to plant)
-            (base == null && current != null) || (base != null && current?.version() != base) ->
+            (base == null && current != null) || (base != null && current?.accepts(base) != true) ->
                 answerJson("conflict", current, *listOfNotNull(liveChildren).toTypedArray())
             liveChildren != null && !knowsAllLive(key.second, children?.jsonObject) -> answerJson("conflict", current, liveChildren)
             else -> {
-                var revived: Pair<String, JsonElement>? = null
                 if (delete) {
                     val at = nextDeletedAt()
                     if (table == "plants") liveUnder(key.second, withPhotos = true).forEach { tombstone(it, at) }
                     tombstone(key, at)
-                } else {
-                    val revivedFrom = current?.text("deleted_at")?.takeIf { table == "plants" }
+                } else if (current == null) {
                     rows[key] = JsonObject(
-                        (current ?: mapOf("created_at" to JsonPrimitive(Instant.fromEpochMilliseconds(CREATED_FROM + ++created).toString()))) +
-                            rowData + ("server_version" to JsonPrimitive((current?.version() ?: 0) + 1)) + ("deleted_at" to JsonNull),
+                        mapOf("created_at" to JsonPrimitive(Instant.fromEpochMilliseconds(CREATED_FROM + ++created).toString())) + rowData +
+                            mapOf("server_version" to JsonPrimitive(1), "content_version" to JsonPrimitive(1), "deleted_at" to JsonNull),
                     )
+                } else {
+                    val revivedFrom = current.text("deleted_at")?.takeIf { table == "plants" }
+                    rows[key] = written(current, rowData, JsonNull)
                     // A plant comes back with what was deleted together with it (the same deleted_at); an
-                    // uploaded photo only while its object is still there. The answer lists those rows.
+                    // uploaded photo only while its object is still there.
                     if (revivedFrom != null) {
                         val recordIds = rows.filter { (k, row) -> k.first == "growth_records" && row.text("plant_id") == key.second }.keys.map { it.second }
-                        val back = mutableListOf<Pair<String, String>>()
                         for ((k, row) in rows.entries.toList()) {
                             val under = if (k.first == "growth_photos") row.text("record_id") in recordIds else k.first in CHILD_TABLES && row.text("plant_id") == key.second
                             val objectGone = k.first == "growth_photos" && row.text("upload_state") == "uploaded" &&
                                 (row.text("object_path") ?: "${row.text("user_id")}/${k.second}") !in objects
-                            if (under && row.text("deleted_at") == revivedFrom && !objectGone) {
-                                rows[k] = JsonObject(row + ("deleted_at" to JsonNull) + ("server_version" to JsonPrimitive(row.version() + 1)))
-                                back += k
-                            }
-                        }
-                        revived = "revived" to buildJsonObject {
-                            for (child in CHILD_TABLES + "growth_photos") {
-                                put(child, JsonArray(back.filter { it.first == child }.sortedBy { it.second }.map { rows.getValue(it) }))
-                            }
+                            if (under && row.text("deleted_at") == revivedFrom && !objectGone) rows[k] = written(row, emptyMap(), JsonNull)
                         }
                     }
                 }
-                answerJson("applied", rows.getValue(key), *listOfNotNull(revived).toTypedArray())
+                answerJson("applied", rows.getValue(key))
             }
         }
         answers[session to requestId] = request to answer
         return answer
     }
 
-    /** Whether [children] names every live record of plant [plantId] with its version; names of rows that are not live do not matter. */
+    /** Whether [children] names every live record of plant [plantId] with a version it is written on; names of rows that are not live do not matter. */
     private fun knowsAllLive(plantId: String, children: JsonObject?): Boolean = liveUnder(plantId, withPhotos = false).all { (child, id) ->
-        (children?.get(child) as? JsonObject)?.get(id)?.jsonPrimitive?.longOrNull == rows.getValue(child to id).version()
+        (children?.get(child) as? JsonObject)?.get(id)?.jsonPrimitive?.longOrNull?.let { rows.getValue(child to id).accepts(it) } == true
     }
 
     /**
@@ -439,3 +455,6 @@ class FakeSyncServer(session: String?) : SyncServer {
 private val CARE_TABLES = listOf("fertilizing_schedules", "repotting_schedules", "care_completions")
 
 private val CHILD_TABLES = listOf("watering_schedules", "care_events", "growth_records") + CARE_TABLES
+
+/** Columns the server sets itself; a write changing only these changes no value of the row. */
+private val SERVER_COLUMNS = setOf("created_at", "updated_at", "server_version", "content_version", "deleted_at")

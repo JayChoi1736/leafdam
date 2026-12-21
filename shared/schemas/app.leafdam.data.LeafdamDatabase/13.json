@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 13,
-    "identityHash": "2ca1b45acc15bca158b13c902a86ab94",
+    "identityHash": "a3544625bf69b32bc5673626f424e961",
     "entities": [
       {
         "tableName": "plants",
@@ -392,7 +392,7 @@
       },
       {
         "tableName": "sync_queue",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`seq` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `user_id` TEXT NOT NULL, `table_name` TEXT NOT NULL, `local_id` TEXT NOT NULL, `plant_id` INTEGER NOT NULL, `request_id` TEXT NOT NULL, `request` TEXT, `state` TEXT NOT NULL, `attempts` INTEGER NOT NULL, `next_attempt_at_epoch_ms` INTEGER NOT NULL, `answer` TEXT, `op` TEXT NOT NULL DEFAULT 'upsert', `revived_version` INTEGER)",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`seq` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `user_id` TEXT NOT NULL, `table_name` TEXT NOT NULL, `local_id` TEXT NOT NULL, `plant_id` INTEGER NOT NULL, `request_id` TEXT NOT NULL, `request` TEXT, `state` TEXT NOT NULL, `attempts` INTEGER NOT NULL, `next_attempt_at_epoch_ms` INTEGER NOT NULL, `answer` TEXT, `op` TEXT NOT NULL DEFAULT 'upsert')",
         "fields": [
           {
             "fieldPath": "seq",
@@ -464,11 +464,6 @@
             "affinity": "TEXT",
             "notNull": true,
             "defaultValue": "'upsert'"
-          },
-          {
-            "fieldPath": "revivedVersion",
-            "columnName": "revived_version",
-            "affinity": "INTEGER"
           }
         ],
         "primaryKey": {
@@ -641,7 +636,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '2ca1b45acc15bca158b13c902a86ab94')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'a3544625bf69b32bc5673626f424e961')"
     ]
   }
 }

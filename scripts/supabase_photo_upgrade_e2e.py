@@ -172,6 +172,8 @@ written = [sync(a, "plants", {"id": plant, "user_id": a_id, "name": "몬스테�
            sync(a, "growth_photos", photo(gone, gone_record, gone_path, len(gone_bytes)))]
 check("before: A records a plant, two growth records and their photos", written == ["applied"] * 5, str(written),
       fatal=True)
+check("before: A renames the plant: version 2",
+      sync(a, "plants", {"id": plant, "user_id": a_id, "name": "몬스테라 알보"}, base=1) == "applied")
 
 # --- The upgrade --------------------------------------------------------------------------------
 code, out = cli("migration", "up")
@@ -189,6 +191,11 @@ check("after: both memos are kept", memos == ["delete this photo later", "keep t
 photos = {r["id"]: (r["upload_state"], r["object_path"], r["server_version"], r["deleted_at"]) for r in rows["growth_photos"]}
 check("after: both photos keep state, path and version",
       photos == {kept: ("uploaded", kept_path, 1, None), gone: ("uploaded", gone_path, 1, None)}, str(photos))
+# content_version (20261221210000_care_schedules.sql) starts at each old row's server_version.
+versions_now = [(r["server_version"], r["content_version"]) for r in rows["plants"]]
+check("after: the renamed plant has content_version 2, its server_version", versions_now == [(2, 2)], str(versions_now))
+check("after: a change of the plant made on version 1, before the rename, is still a conflict",
+      sync(a, "plants", {"id": plant, "user_id": a_id, "name": "늦은 이름"}, base=1) == "conflict")
 
 url = signed_url(a, kept_path)
 check("after: A gets a 5-minute link at the path the metadata names", url is not None and link_seconds(url) == 300)

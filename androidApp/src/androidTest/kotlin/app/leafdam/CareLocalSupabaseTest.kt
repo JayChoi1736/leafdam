@@ -73,8 +73,8 @@ import org.junit.Test
  * the server and X; another account reads none of it. A third client Z deletes a plant that Y then
  * brings back (CF-3): the plant reaches the server before the care Y saved after the conflict, a
  * refusal whose answer was lost does not come back as a conflict, a schedule Y changed while the
- * conflict waited goes on the version the plant's return gave it, and the recorded answer of a write
- * whose answer was lost does not take that version back. The revive table repeats the shared
+ * conflict waited goes with no conflict of its own, and the recorded answer of a write
+ * whose answer was lost does not take back a version this device knows. The revive table repeats the shared
  * CareReviveTableTest's cases on the server's rules, with Y or a third client R bringing the plant
  * back. Needs
  * server settings in the build; scripts/e2e_local.sh provides them and fails on a skip.
@@ -508,10 +508,10 @@ class CareLocalSupabaseTest {
     }
 
     // A schedule the server deleted together with the plant, changed on Y offline while the plant's conflict
-    // waits: after one 식물 되살리기 it goes on the version the plant's return gave it (the revive's answer
-    // lists it), with no conflict of the schedule.
+    // waits: after one 식물 되살리기 it goes on the version Y knew, with no conflict of the schedule (the
+    // deletion and the return changed none of its values, so its content_version is the same).
     @Test
-    fun aScheduleChangedOfflineBeforeThePickGoesOnTheVersionThePlantsReturnGaveIt() {
+    fun aScheduleChangedOfflineBeforeThePickGoesWithNoConflictAfterThePlantIsBack() {
         val (email, token, userA) = newAccount("care-edit")
         val today = java.time.LocalDate.now().toEpochDay()
         val z = Device(otherDeviceFile).also { devices += it }
@@ -527,8 +527,8 @@ class CareLocalSupabaseTest {
     // CF-3 on the server's rules (QA on af642f1): Y's repotting write of 365 is written and its answer is lost;
     // Z gets it and deletes the plant. Y's fertilizing change meets the deletion while the 365 waits for its
     // retry, then Y changes the schedule to 730 and brings the plant back once. The resend gets its recorded
-    // answer (applied, the version before the deletion), which must not take back the version the plant's
-    // return gave the schedule: the 730 goes with no conflict on the server's next version.
+    // answer (applied, the version before the deletion) and nothing is written twice; the 730 then goes
+    // on that version with no conflict, as the server's next version.
     @Test
     fun aScheduleChangedAgainAfterAWriteWhoseAnswerWasLostGoesAfterThePlantIsBack() {
         val (email, token, userA) = newAccount("care-applied")

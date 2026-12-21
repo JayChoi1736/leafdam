@@ -11,7 +11,7 @@
 -- switched off.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(66);
+select plan(71);
 
 create schema tests;
 grant usage on schema tests to anon, authenticated, service_role;
@@ -192,7 +192,7 @@ select results_eq(
             ('recorded_zone_id', 'text', true), ('closed_due_on', 'date', true), ('due_after_on', 'date', true),
             ('canceled_at', 'timestamp with time zone', false), ('created_at', 'timestamp with time zone', true),
             ('updated_at', 'timestamp with time zone', true), ('server_version', 'bigint', true),
-            ('deleted_at', 'timestamp with time zone', false) $$,
+            ('deleted_at', 'timestamp with time zone', false), ('content_version', 'bigint', true) $$,
   'care_completions has the contract columns, and no request_id');
 
 select results_eq(
@@ -596,33 +596,68 @@ select results_eq(
             ('watering_schedules', tests.id('plant', 3), 3::bigint, true) $$,
   'what was deleted with P3 is live again one version up; C4, deleted on its own before, stays a tombstone');
 
--- The answer lists those rows (revived), so the device knows each one's version now: a change of
--- one waiting there goes on it as the device's own record (CF-3).
-select is(
-  array(select jsonb_object_keys(tests.answer('revive P3') -> 'revived') order by 1),
-  array['care_completions', 'care_events', 'fertilizing_schedules', 'growth_photos', 'growth_records',
-        'repotting_schedules', 'watering_schedules'],
-  'the revive''s answer has a revived list for every table under a plant');
+-- content_version (CF-1 against CF-3): the deletion and the return raised the server_version of
+-- everything under P3 and changed no value, so each row keeps the content_version of its last
+-- change. The plant itself came back renamed.
+select results_eq(
+  $$ select (select content_version from public.plants where id = tests.id('plant', 3)),
+            (select content_version from public.watering_schedules where id = tests.id('plant', 3)),
+            (select content_version from public.fertilizing_schedules where id = tests.id('plant', 3)),
+            (select content_version from public.repotting_schedules where id = tests.id('plant', 3)),
+            (select array_agg(content_version order by id) from public.care_completions where plant_id = tests.id('plant', 3)) $$,
+  $$ values (3::bigint, 1::bigint, 1::bigint, 1::bigint, array[1, 1, 1]::bigint[]) $$,
+  'deleting P3 and bringing it back left content_version 1 on every row under it; the renamed plant has 3');
 
 select results_eq(
-  $$ select t.k, e ->> 'id', (e ->> 'server_version')::bigint, e ->> 'deleted_at'
-       from jsonb_each(tests.answer('revive P3') -> 'revived') t(k, v), jsonb_array_elements(t.v) e
-      order by 1, 2 $$,
-  $$ values ('care_completions', tests.id('done', 2)::text, 3::bigint, null::text),
-            ('care_completions', tests.id('done', 3)::text, 3::bigint, null::text),
-            ('fertilizing_schedules', tests.id('plant', 3)::text, 3::bigint, null::text),
-            ('repotting_schedules', tests.id('plant', 3)::text, 3::bigint, null::text),
-            ('watering_schedules', tests.id('plant', 3)::text, 3::bigint, null::text) $$,
-  'revived lists what came back with P3 at its new version, and not C4');
+  $$ select a->>'status', (a->>'server_version')::int, (a->'row'->>'content_version')::int, (a->'row'->>'interval_days')::int
+       from tests.send('repot 400 on 1', 65, 'repotting_schedules', 'upsert', 1, tests.repot(3, 400)) a $$,
+  $$ values ('applied', 4, 4, 400) $$,
+  'a repotting change made on version 1, before P3 was deleted and brought back, applies: nobody changed the schedule (CF-3)');
+
+select results_eq(
+  $$ select a->>'status', (a->>'server_version')::int, (a->'row'->>'interval_days')::int
+       from tests.send('repot 500 on 3', 66, 'repotting_schedules', 'upsert', 3, tests.repot(3, 500)) a $$,
+  $$ values ('conflict', 4, 400) $$,
+  'another change made on version 3, before that one, is a conflict with it (CF-1)');
+
+select results_eq(
+  $$ select a->>'status', (a->>'server_version')::int, (a->'row'->>'content_version')::int
+       from tests.send('fert unchanged', 67, 'fertilizing_schedules', 'upsert', 1, tests.fert(3)) a $$,
+  $$ values ('applied', 4, 1) $$,
+  'a write of the values the fertilizing schedule already has raises server_version and keeps content_version');
 
 select is(
-  public.sync_write(tests.req(64), 'plants', 'upsert', 2, tests.row(tests.id('plant', 3), '{"name": "알로에 베라"}')),
-  tests.answer('revive P3'),
-  'the revive resent with its request_id gets the same answer, list included');
+  tests.send('fert ahead', 68, 'fertilizing_schedules', 'upsert', 5, tests.fert(3, 20)) ->> 'status',
+  'conflict', 'a base_version above the row''s server_version is a conflict');
 
-select ok(
-  not (tests.answer('put 30') ? 'revived'),
-  'an answer to a plant that was not deleted has no revived list');
+select results_eq(
+  $$ select a->>'status', (a->>'server_version')::int, (a->'row'->>'content_version')::int
+       from tests.send('fert 20', 69, 'fertilizing_schedules', 'upsert', 1,
+                       tests.fert(3, 20) || '{"content_version": 99}') a $$,
+  $$ values ('applied', 5, 5) $$,
+  'a changed value moves content_version to the new server_version; a content_version in row_data is ignored');
+
+select results_eq(
+  $$ select a->>'status', (a->>'server_version')::int, a->'row'->>'deleted_at' is not null
+       from tests.send('C4 on 1', 72, 'care_completions', 'upsert', 1, tests.done(4, 3)) a $$,
+  $$ values ('conflict', 2, true) $$,
+  'a change of C4 made before C4 was deleted on its own still meets its tombstone (CF-2): a tombstone takes only its exact version');
+
+select results_eq(
+  $$ select a->>'status', (select array_agg(c->>'id') from jsonb_array_elements(a->'children'->'repotting_schedules') c)
+       from tests.send('delete P3 on old children', 73, 'plants', 'delete', 3, tests.row(tests.id('plant', 3)),
+                       tests.p3_children()) a $$,
+  $$ values ('conflict', array[tests.id('plant', 3)::text]) $$,
+  'deleting P3 naming its schedules at version 1 is a conflict: the fertilizing and repotting schedules changed since');
+
+select results_eq(
+  $$ select a->>'status', (a->>'server_version')::int
+       from tests.send('delete P3 again', 74, 'plants', 'delete', 3, tests.row(tests.id('plant', 3)),
+                       tests.p3_children() || jsonb_build_object(
+                         'fertilizing_schedules', jsonb_build_object(tests.id('plant', 3), 5),
+                         'repotting_schedules', jsonb_build_object(tests.id('plant', 3), 4))) a $$,
+  $$ values ('applied', 4) $$,
+  'with the changed schedules at their versions it applies; the watering schedule and completions, only deleted and brought back since version 1, are named at 1');
 
 -- ---------------------------------------------------------------------------------------------
 -- children takes the new tables and nothing else.

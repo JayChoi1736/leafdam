@@ -58,6 +58,7 @@ supabase stop       # 컨테이너를 내린다
 | `user_id` | 기기가 보내고 서버가 검사 | `auth.users`의 사용자. 요청 세션의 사용자와 다르면 거부한다. 기본값이 없어서 대기열 항목은 언제나 소유자를 적어 보낸다 |
 | `created_at`, `updated_at` | 서버 | 서버가 받은 시각. 기기가 보낸 값은 버린다. 기기 시계 시각은 `occurred_at`, `client_*` 열에 따로 둔다 |
 | `server_version` | 서버 | 만들 때 1, 고칠 때마다(삭제 표식 포함) 1씩 오른다. 기기가 보낸 값은 버린다 |
+| `content_version` | 서버 | 그 행의 값(서버 열이 아닌 열)이 마지막으로 바뀐 때의 `server_version`. 삭제 표식을 찍거나 되살리기만 하는 쓰기, 같은 값을 다시 쓰는 쓰기에는 그대로다. 기기가 보낸 값은 버린다 |
 | `deleted_at` | 기기가 `sync_write`의 `delete`로 표시, 시각은 서버 | 삭제 표식. 값이 있으면 삭제된 항목이다 |
 
 - 기본 키는 `(user_id, id)`다. 하위 행은 `(user_id, plant_id)`, `(user_id, record_id)`로 부모를 가리키므로 같은 소유자의 행만 참조한다. 다른 계정이 이미 쓰는 `id`로 만들어도 부딪히지 않아서, 생성 요청으로 남의 행이 있는지 알아낼 수 없다.
@@ -112,7 +113,7 @@ supabase stop       # 컨테이너를 내린다
 | `table_name` | `plants`, `watering_schedules`, `care_events`, `growth_records`, `growth_photos`, `fertilizing_schedules`, `repotting_schedules`, `care_completions` 중 하나 |
 | `op` | `upsert`(생성·수정·되살리기) 또는 `delete`(삭제 표식) |
 | `base_version` | 기기가 마지막으로 본 `server_version`. 서버에 아직 없는 행을 만들 때는 `null` |
-| `row_data` | 행 JSON. `id`, `user_id`와 쓸 열. 보낸 열만 바뀐다. 서버 열(`created_at`, `updated_at`, `server_version`, `deleted_at`)은 무시한다 |
+| `row_data` | 행 JSON. `id`, `user_id`와 쓸 열. 보낸 열만 바뀐다. 서버 열(`created_at`, `updated_at`, `server_version`, `content_version`, `deleted_at`)은 무시한다 |
 | `children` | 선택. 식물 삭제(`plants`의 `delete`)에만 쓴다. 기기가 그 식물 아래 알고 있던 살아 있는 기록 `{"watering_schedules": {id: 버전}, "care_events": {...}, "growth_records": {...}}`. 비료·분갈이 세 표(`fertilizing_schedules`, `repotting_schedules`, `care_completions`)도 같은 모양의 키로 넣는다. 키는 일부만 써도 되고 `null`(생략)은 아는 기록이 없다는 뜻이다. 다른 요청에 넣거나 모양이 다르면 거부한다 |
 
 응답은 HTTP 200 JSON `{"status", "server_version", "row"}`다. 아래 두 경우의 `conflict`에는 키가 하나 더 붙는다.
@@ -122,9 +123,9 @@ supabase stop       # 컨테이너를 내린다
 | `applied` | 반영했다. `row`는 저장된 행, `server_version`은 새 버전 |
 | `conflict` | 반영하지 않았다. `row`와 `server_version`은 판정할 때 서버에 있던 값(다시 보낸 요청이면 처음 판정 때 값). 행이 없으면 둘 다 `null` |
 
-- **버전 비교:** `base_version`이 현재 `server_version`과 같을 때만, 또는 `null`이고 행이 없을 때만 반영한다. 다르면 `conflict`다. 서로 다른 열을 고쳤어도 합치지 않는다. 충돌 화면은 앱이 띄우고, 사용자가 자기 값을 고르면 응답으로 받은 버전을 `base_version`으로 새 `request_id`에 담아 다시 보낸다(SYNC-06).
+- **버전 비교:** 살아 있는 행은 `base_version`이 그 행의 `content_version` 이상이고 `server_version` 이하일 때 반영한다. 기기가 그 버전을 본 뒤로 행의 값이 바뀌지 않았다는 뜻이다. 그래서 식물 삭제와 되살리기처럼 값을 바꾸지 않고 버전만 올린 쓰기는 충돌을 만들지 않고, 다른 기기가 값을 바꾼 뒤의 오래된 쓰기는 `conflict`다. 삭제 표식 행은 `base_version`이 `server_version`과 같을 때만 반영한다. 새 행은 `base_version`이 `null`이고 행이 없을 때만 반영한다. 그 밖에는 `conflict`다. 서로 다른 열을 고쳤어도 합치지 않는다. 충돌 화면은 앱이 띄우고, 사용자가 자기 값을 고르면 응답으로 받은 버전을 `base_version`으로 새 `request_id`에 담아 다시 보낸다(SYNC-06).
 - **삭제:** `op: delete`는 `deleted_at`을 서버 시각으로 찍고 버전을 1 올린다. 행은 지우지 않는다. 그래서 삭제 전 버전으로 보낸 수정은 `conflict`이고 응답 행에 `deleted_at`이 보인다(SYNC-07). 다른 기기 수정 뒤 오래된 버전으로 보낸 삭제도 `conflict`다(SYNC-08). 삭제 표식의 버전으로 `upsert`하면 같은 `id`로 되살린다.
-- **식물 삭제(CF-3, SYNC-09):** 식물의 `base_version`이 맞고, 식물 아래 살아 있는 일정·이력·성장 기록이 모두 `children`에 정확히 그 `server_version`으로 들어 있을 때만 삭제한다. 이미 삭제됐거나 서버에 없는 행의 항목은 무시한다. 하나라도 빠졌거나 버전이 다르면 아무것도 쓰지 않고 `{"status": "conflict", "server_version", "row": 식물, "children": {"watering_schedules": [...], "care_events": [...], "growth_records": [...]}}`로 서버에 살아 있는 하위 행 전부를 돌려준다(없으면 빈 배열). 식물의 `base_version`이 맞지 않아 충돌한 살아 있는 식물의 삭제도 같은 목록을 붙인다. 기기는 그 목록을 보여 주고, 사용자가 그래도 지우면 그 버전들을 `children`에 담아 다시 보낸다. 반영하면 같은 트랜잭션에서 식물의 살아 있는 일정·이력·성장 기록, 그 성장 기록의 사진 메타데이터, 식물을 같은 `deleted_at`으로 삭제 표식 처리하고 각각 버전을 1 올린다. 사진은 `children`에 넣지 않는다.
+- **식물 삭제(CF-3, SYNC-09):** 식물의 `base_version`이 맞고, 식물 아래 살아 있는 일정·이력·성장 기록이 모두 `children`에 그 행의 `content_version` 이상 `server_version` 이하인 버전으로 들어 있을 때만 삭제한다. 이미 삭제됐거나 서버에 없는 행의 항목은 무시한다. 하나라도 빠졌거나 버전이 그 범위 밖이면 아무것도 쓰지 않고 `{"status": "conflict", "server_version", "row": 식물, "children": {"watering_schedules": [...], "care_events": [...], "growth_records": [...]}}`로 서버에 살아 있는 하위 행 전부를 돌려준다(없으면 빈 배열). 식물의 `base_version`이 맞지 않아 충돌한 살아 있는 식물의 삭제도 같은 목록을 붙인다. 기기는 그 목록을 보여 주고, 사용자가 그래도 지우면 그 버전들을 `children`에 담아 다시 보낸다. 반영하면 같은 트랜잭션에서 식물의 살아 있는 일정·이력·성장 기록, 그 성장 기록의 사진 메타데이터, 식물을 같은 `deleted_at`으로 삭제 표식 처리하고 각각 버전을 1 올린다. 사진은 `children`에 넣지 않는다.
 - **삭제된 식물 아래 쓰기(CF-2):** 식물이 삭제 표식인데 그 아래 일정·이력·성장 기록·사진을 만들거나 고치거나 지우면 `base_version`과 상관없이 `conflict`다. 응답은 `{"status": "conflict", "server_version", "row", "plant": 식물의 삭제 표식 행}`이고 `server_version`·`row`는 그 하위 행의 현재 값(없으면 `null`)이다. 아무것도 쓰지 않으므로 다른 기기가 삭제한 식물에 기록이 살아서 붙지 않는다. 식물을 되살릴지는 기기가 정한다.
 - **하위 기록 되살리기:** 식물의 삭제 표식 버전으로 `upsert`하면 식물과 함께 삭제된 일정·이력·성장 기록(`deleted_at`이 식물의 이전 `deleted_at`과 같은 것)도 되살아나고 버전이 1씩 오른다. 그전에 따로 지운 행은 삭제 표식으로 남는다. 사진 메타데이터도 같이 삭제된 것만 되살리고, `uploaded`인 것은 Storage에 객체가 있을 때만 되살린다.
 - **멱등:** 응답(`applied`·`conflict`)은 같은 트랜잭션에서 `private.sync_requests`에 `(user_id, request_id)`로 기록한다. 같은 요청을 다시 보내면 기록한 응답을 그대로 돌려주고 아무것도 쓰지 않는다. 그 사이 행이 바뀌었어도 다시 판정하지 않는다. 반영된 요청은 충돌이 되지 않고(SYNC-03, SYNC-04), 충돌한 요청은 처음 판정한 행과 버전을 그대로 받는다. 같은 `request_id`로 다른 내용을 보내면 거부한다(D-3 제안). 그래서 충돌을 해결한 뒤의 쓰기는 새 변경이고 새 `request_id`를 쓴다. `request_id`는 계정별이라 다른 계정이 같은 값을 써도 섞이지 않는다.
@@ -135,7 +136,7 @@ supabase stop       # 컨테이너를 내린다
 
 ## 테스트
 
-pgTAP 파일. AC 사례 번호는 [account-data-boundary.md](account-data-boundary.md) 5장, SYNC 사례는 [sync-acceptance-scenarios.md](sync-acceptance-scenarios.md)다. 사진 저장 규칙의 `photo_storage.test.sql`(29개)은 [photo-storage.md](photo-storage.md)에, 비료·분갈이 표의 `care_schedules.test.sql`(66개)은 [care-schedules.md](care-schedules.md)에 있다.
+pgTAP 파일. AC 사례 번호는 [account-data-boundary.md](account-data-boundary.md) 5장, SYNC 사례는 [sync-acceptance-scenarios.md](sync-acceptance-scenarios.md)다. 사진 저장 규칙의 `photo_storage.test.sql`(29개)은 [photo-storage.md](photo-storage.md)에, 비료·분갈이 표의 `care_schedules.test.sql`(71개)은 [care-schedules.md](care-schedules.md)에 있다.
 
 `supabase/tests/database/owner_access.test.sql`(73개):
 
@@ -167,7 +168,7 @@ pgTAP 파일. AC 사례 번호는 [account-data-boundary.md](account-data-bounda
 | 구조 | `sync_write`는 `children`을 받는 여섯 인자 형태 하나뿐이다(다섯 인자 형태는 없다). 소유자 권한과 빈 `search_path`를 유지하고 `authenticated`만 실행할 수 있다 |
 | SYNC-07, SYNC-08 | 이력 하나의 삭제 대 수정. 삭제 표식 뒤 오래된 수정은 표식 행이 담긴 `conflict`이고 표식 버전으로 되살리면 같은 `id`·다음 버전이며 `read_own_rows`에 살아 있다. 다른 기기 수정 뒤 오래된 버전의 삭제는 살아 있는 행이 담긴 `conflict`, 받은 버전으로 삭제하면 표식이 찍힌다 |
 | CF-3, SYNC-09 | 식물 삭제. 정확한 `children`이면 식물·일정·이력·성장 기록·사진이 같은 `deleted_at`으로 표식이 되고 버전이 1씩 오른다. `children`이 `null`인데 살아 있는 하위 행이 있거나, 모르는 하위 행이 있거나, 버전이 다르면 살아 있는 하위 행 목록이 담긴 `conflict`이고 아무것도 지워지지 않는다. 식물 버전이 오래되면 그 `conflict`에도 살아 있는 하위 행 목록이 붙는다. 이미 삭제된 하위 행의 항목과 없는 행의 항목은 무시하고, 살아 있는 하위 행이 없으면 `null`로 삭제된다 |
-| CF-2 | 삭제된 식물 아래 일정·이력·성장 기록·사진을 만들거나 고치거나 지우면 `plant`가 담긴 `conflict`이고 아무것도 쓰지 않는다(남의 계정은 외래 키 오류). 식물을 되살리면 함께 삭제된 하위 행이 버전 +1로 살아나고, 따로 먼저 지운 이력과 객체가 사라진 `uploaded` 사진은 표식으로 남는다. 되살리기의 `applied` 응답은 살아난 행을 표마다 `revived`에 담는다(CF-3: 기기가 그 버전 위에 대기 변경을 올린다). 되살린 뒤 하위 행 생성은 반영된다 |
+| CF-2 | 삭제된 식물 아래 일정·이력·성장 기록·사진을 만들거나 고치거나 지우면 `plant`가 담긴 `conflict`이고 아무것도 쓰지 않는다(남의 계정은 외래 키 오류). 식물을 되살리면 함께 삭제된 하위 행이 버전 +1로 살아나고, 따로 먼저 지운 이력과 객체가 사라진 `uploaded` 사진은 표식으로 남는다. 살아난 행의 `content_version`은 마지막으로 값이 바뀐 때 그대로다(CF-3). 되살린 뒤 하위 행 생성은 반영된다 |
 | `children` | 식물 삭제가 아닌 요청, 배열, 세 테이블 밖의 키, 숫자가 아니거나 정수가 아닌 버전, uuid가 아닌 `id`는 400(`22023`). 소유자 검사가 먼저다 |
 | 요청 기록 | 같은 식물 삭제를 다시 보내면 기록한 응답이고, 같은 `request_id`에 다른 `children`(없음 포함)은 거부한다. `children`이 생기기 전에 기록한 요청은 `children: null`로 다시 보내도 기록한 응답을 받는다 |
 | 보관 | 삭제 표식은 지워지지 않고 `read_own_rows`에 나온다. 계정을 지우면 함께 지워진다 |
@@ -180,7 +181,7 @@ python3 scripts/supabase_access_e2e.py   # 마지막 줄 ALL PASS, 실패가 있
 
 탈퇴(세션 거부, 사진 → 레코드 → 사용자 순 삭제)는 `withdrawal.test.sql`과 `scripts/supabase_withdrawal_e2e.py`가 본다([withdrawal.md](withdrawal.md) "테스트").
 
-마이그레이션이 이미 있는 데이터를 바꾸거나 막으면 새 DB의 `db reset`만으로는 드러나지 않는다. 사진 마이그레이션은 `scripts/supabase_photo_upgrade_e2e.py`가 직전 버전 DB에 이전 규칙의 사진(`<user_id>/<사진 id>.jpg`)과 메모를 실제 API로 넣고 `supabase migration up`으로 올린 뒤 보존·다운로드를 확인한다([photo-storage.md](photo-storage.md) "테스트"). `db reset`으로 스택 데이터를 지우므로 자기 스택에서만 돌린다.
+마이그레이션이 이미 있는 데이터를 바꾸거나 막으면 새 DB의 `db reset`만으로는 드러나지 않는다. 사진 마이그레이션은 `scripts/supabase_photo_upgrade_e2e.py`가 직전 버전 DB에 이전 규칙의 사진(`<user_id>/<사진 id>.jpg`)과 메모를 실제 API로 넣고 `supabase migration up`으로 올린 뒤 보존·다운로드를 확인한다([photo-storage.md](photo-storage.md) "테스트"). 같은 실행에서 올리기 전에 이름을 바꾼 식물의 `content_version`이 `server_version`(2)에서 시작하고, 그 전 버전으로 보낸 변경이 여전히 `conflict`인지도 본다. `db reset`으로 스택 데이터를 지우므로 자기 스택에서만 돌린다.
 
 ```sh
 SUPABASE_WORKDIR=<내 스택> python3 scripts/supabase_photo_upgrade_e2e.py         # 마지막 줄 ALL PASS

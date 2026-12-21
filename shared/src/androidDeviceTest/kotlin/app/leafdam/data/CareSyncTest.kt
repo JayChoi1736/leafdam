@@ -32,7 +32,7 @@ private val NOTHING = PullResult(written = 0, removed = 0, heldBack = 0, dropped
  */
 class CareSyncTest {
     private val context: Context = InstrumentationRegistry.getInstrumentation().targetContext
-    private val files = (1..2).map { context.getDatabasePath("care-sync-test-$it.db") }
+    private val files = (1..3).map { context.getDatabasePath("care-sync-test-$it.db") }
     private val seoul = TimeZone.of("Asia/Seoul")
     private val due = LocalDate.parse("2027-01-12").toEpochDays()
     private val now = Instant.parse("2027-01-11T23:00:00Z").toEpochMilliseconds() // 2027-01-12 08:00 in Seoul
@@ -408,7 +408,8 @@ class CareSyncTest {
     }
 
     // A record the server deleted together with the plant, changed here offline while the plant's conflict
-    // waits: after 식물 되살리기 it goes on the version the plant's return gave it, with no other conflict.
+    // waits: after 식물 되살리기 it goes on the version this device knew, with no other conflict (the
+    // deletion and the return changed none of its values).
     @Test
     fun aRecordChangedOfflineBeforeThePickGoesAfterThePlantWithNoConflict() = runBlocking {
         val (one, two) = twoDevices {
@@ -468,8 +469,8 @@ class CareSyncTest {
     }
 
     // CF-3, found by QA on af642f1: after 식물 되살리기 the resend of the 365 gets its first answer again
-    // (applied, at the version before the deletion). That answer must not take back the version the plant's
-    // return gave the schedule, or the 730 meets the return as another device's change (CF-1).
+    // (applied, at the version before the deletion), and nothing is written twice. The 730 then goes on
+    // that version: the deletion and the return changed no value of the schedule, so it is no CF-1.
     @Test
     fun aScheduleChangedAgainAfterAWriteWhoseAnswerWasLostGoesAfterThePlantIsBack() = runBlocking {
         val (one, two) = twoDevices { care.saveSchedule(CareSchedule(it.id, CareType.FERTILIZING, 30, due)) }
@@ -513,5 +514,46 @@ class CareSyncTest {
         val schedule = liveRows("repotting_schedules").single()
         assertEquals("500" to first + 3, schedule.text("interval_days") to schedule.version())
         assertEquals(emptyList(), two.deletes.forPlant(plant2.id))
+    }
+
+    // Device two is asked about a plant device one deleted. Device three brings the plant back meanwhile.
+    // 식물 삭제 유지 on two then drops two's waiting change and sends nothing, and the next pull gives two
+    // the plant the server has, as three left it.
+    @Test
+    fun keepingADeletionAfterAnotherDeviceBroughtThePlantBackGetsThePlantOnTheNextPull() = runBlocking {
+        val (one, two) = twoDevices {
+            care.saveSchedule(CareSchedule(it.id, CareType.FERTILIZING, 30, due))
+            care.saveSchedule(CareSchedule(it.id, CareType.REPOTTING, 180, due + 100))
+        }
+        val three = Device(3)
+        three.signIn(A)
+        three.pull()
+        assertIs<PlantDeleteResult.Deleted>(one.plants.delete(one.plant().id))
+        assertEquals(0, one.queue.send(A))
+
+        two.care.saveSchedule(CareSchedule(two.plant().id, CareType.REPOTTING, 365, due + 100))
+        assertEquals(1, two.queue.send(A), "the change under the deleted plant waits for the user")
+        three.care.saveSchedule(CareSchedule(three.plant().id, CareType.FERTILIZING, 45, due))
+        three.queue.send(A)
+        assertEquals(emptyList(), three.deletes.resolve(three.deletes.forPlant(three.plant().id).single(), DeleteChoice.KEEP))
+        assertEquals(0, three.queue.send(A))
+
+        two.pull()
+        val shown = two.deletes.forPlant(two.plant().id).single()
+        val writes = server.received.size
+        assertEquals(emptyList(), two.deletes.resolve(shown, DeleteChoice.DELETE))
+        assertEquals(emptyList(), two.plants.getAll())
+        assertEquals(0, two.queue.send(A))
+        assertEquals(writes, server.received.size, "nothing sent")
+
+        two.pull()
+        one.pull()
+        assertEquals(three.picture(), two.picture())
+        assertEquals(three.picture(), one.picture())
+        assertEquals(
+            listOf("45", "180"),
+            listOf("fertilizing_schedules", "repotting_schedules").map { liveRows(it).single().text("interval_days") },
+        )
+        assertEquals(0, one.queue.count(A) + two.queue.count(A) + three.queue.count(A))
     }
 }

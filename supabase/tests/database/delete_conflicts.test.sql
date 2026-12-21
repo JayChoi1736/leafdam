@@ -463,19 +463,22 @@ select results_eq(
             ('watering_schedules', tests.id('schedule', 2), 3::bigint, true) $$,
   'CF-2 what was deleted with PB is live again one version up; E6 (deleted before) and H2 (uploaded, object gone) stay tombstones');
 
+-- CF-3: nothing under PB changed a value while it was deleted and brought back, so a device that
+-- saw neither still writes a change it made on the version before them. E4 was changed at version 2.
 select results_eq(
-  $$ select t.k, e ->> 'id', (e ->> 'server_version')::bigint
-       from jsonb_each(tests.answer('revive PB') -> 'revived') t(k, v), jsonb_array_elements(t.v) e
+  $$ select tbl, id, content_version from (
+       select 'care_events' tbl, id, content_version from public.care_events where plant_id = tests.id('plant', 2)
+       union all select 'growth_records', id, content_version from public.growth_records where plant_id = tests.id('plant', 2)
+       union all select 'watering_schedules', id, content_version from public.watering_schedules where plant_id = tests.id('plant', 2)) t
       order by 1, 2 $$,
-  $$ values ('care_events', tests.id('event', 3)::text, 3::bigint),
-            ('care_events', tests.id('event', 4)::text, 4::bigint),
-            ('growth_photos', tests.id('photo', 1)::text, 3::bigint),
-            ('growth_photos', tests.id('photo', 3)::text, 3::bigint),
-            ('growth_records', tests.id('record', 1)::text, 3::bigint),
-            ('growth_records', tests.id('record', 2)::text, 3::bigint),
-            ('growth_records', tests.id('record', 3)::text, 3::bigint),
-            ('watering_schedules', tests.id('schedule', 2)::text, 3::bigint) $$,
-  'CF-3 the revive''s answer lists exactly what came back with PB, at its new version');
+  $$ values ('care_events', tests.id('event', 3), 1::bigint),
+            ('care_events', tests.id('event', 4), 2::bigint),
+            ('care_events', tests.id('event', 6), 1::bigint),
+            ('growth_records', tests.id('record', 1), 1::bigint),
+            ('growth_records', tests.id('record', 2), 1::bigint),
+            ('growth_records', tests.id('record', 3), 1::bigint),
+            ('watering_schedules', tests.id('schedule', 2), 1::bigint) $$,
+  'CF-3 the rows that came back with PB keep the content_version of their last change');
 
 select is(
   tests.put(33, 'care_events', tests.event(7, 2)), 'applied',
