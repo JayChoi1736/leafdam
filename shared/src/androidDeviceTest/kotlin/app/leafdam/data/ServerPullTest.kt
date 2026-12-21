@@ -358,4 +358,35 @@ class ServerPullTest {
             scope.cancel()
         }
     }
+
+    /**
+     * Back on screen, Accounts still shows the account while the client reads its stored session
+     * again (supabase-kt drops it in the background): the sync waits for the session and then reads
+     * the server, instead of finding none and waiting for the next entry.
+     */
+    @Test
+    fun syncBackOnScreenWaitsForTheClientsSessionBeforeReading() = runBlocking {
+        val one = Device(1)
+        one.signIn(A)
+        PlantRepository(one.db).add("몬스테라")
+        assertEquals(0, one.queue.send(A))
+        val two = Device(2)
+        two.signIn(A)
+        two.client.session = null // still being read back from storage
+        val pulls = CopyOnWriteArrayList<PullResult>()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            scope.launch {
+                syncWhileOnline(two.queue, MutableStateFlow(AccountState.SignedIn(A, "a@leafdam.test")), MutableStateFlow(true), onPulled = { pulls += it })
+            }
+            delay(500)
+            assertEquals(0, server.reads, "no session yet: nothing read")
+            two.client.session = A
+            withTimeout(5_000) { while (pulls.isEmpty()) delay(50) }
+            assertEquals(listOf(NOTHING.copy(written = 1)), pulls.toList())
+            assertEquals(listOf("몬스테라"), PlantRepository(two.db).getAll().map { it.name })
+        } finally {
+            scope.cancel()
+        }
+    }
 }
