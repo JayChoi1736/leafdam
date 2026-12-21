@@ -101,7 +101,7 @@ supabase stop       # 컨테이너를 내린다
 
 ## 버전 비교 쓰기 (`rpc/sync_write`)
 
-클라이언트는 행을 `POST /rest/v1/rpc/sync_write` 하나로만 쓴다(`supabase/migrations/*_sync_write.sql`). 테이블 쓰기 권한이 없으므로 버전 검사를 건너뛰는 길이 없다. 충돌 정책은 [sync-acceptance-scenarios.md](sync-acceptance-scenarios.md)의 사례와 CF-1·CF-2(늦게 동기화한 기기가 고른다, 자동 병합 없음)를 따른다.
+클라이언트는 행을 `POST /rest/v1/rpc/sync_write` 하나로만 쓴다(`supabase/migrations/*_sync_write.sql`, 삭제 규칙은 `*_delete_conflicts.sql`). 테이블 쓰기 권한이 없으므로 버전 검사를 건너뛰는 길이 없다. 충돌 정책은 [sync-acceptance-scenarios.md](sync-acceptance-scenarios.md)의 사례와 CF-1~CF-3(늦게 동기화한 기기가 고른다, 자동 병합 없음)을 따른다.
 
 | 요청 키 | 뜻 |
 | --- | --- |
@@ -110,8 +110,9 @@ supabase stop       # 컨테이너를 내린다
 | `op` | `upsert`(생성·수정·되살리기) 또는 `delete`(삭제 표식) |
 | `base_version` | 기기가 마지막으로 본 `server_version`. 서버에 아직 없는 행을 만들 때는 `null` |
 | `row_data` | 행 JSON. `id`, `user_id`와 쓸 열. 보낸 열만 바뀐다. 서버 열(`created_at`, `updated_at`, `server_version`, `deleted_at`)은 무시한다 |
+| `children` | 선택. 식물 삭제(`plants`의 `delete`)에만 쓴다. 기기가 그 식물 아래 알고 있던 살아 있는 기록 `{"watering_schedules": {id: 버전}, "care_events": {...}, "growth_records": {...}}`. 키는 일부만 써도 되고 `null`(생략)은 아는 기록이 없다는 뜻이다. 다른 요청에 넣거나 모양이 다르면 거부한다 |
 
-응답은 HTTP 200 JSON `{"status", "server_version", "row"}`다.
+응답은 HTTP 200 JSON `{"status", "server_version", "row"}`다. 아래 두 경우의 `conflict`에는 키가 하나 더 붙는다.
 
 | `status` | 뜻 |
 | --- | --- |
@@ -120,15 +121,18 @@ supabase stop       # 컨테이너를 내린다
 
 - **버전 비교:** `base_version`이 현재 `server_version`과 같을 때만, 또는 `null`이고 행이 없을 때만 반영한다. 다르면 `conflict`다. 서로 다른 열을 고쳤어도 합치지 않는다. 충돌 화면은 앱이 띄우고, 사용자가 자기 값을 고르면 응답으로 받은 버전을 `base_version`으로 새 `request_id`에 담아 다시 보낸다(SYNC-06).
 - **삭제:** `op: delete`는 `deleted_at`을 서버 시각으로 찍고 버전을 1 올린다. 행은 지우지 않는다. 그래서 삭제 전 버전으로 보낸 수정은 `conflict`이고 응답 행에 `deleted_at`이 보인다(SYNC-07). 다른 기기 수정 뒤 오래된 버전으로 보낸 삭제도 `conflict`다(SYNC-08). 삭제 표식의 버전으로 `upsert`하면 같은 `id`로 되살린다.
+- **식물 삭제(CF-3, SYNC-09):** 식물의 `base_version`이 맞고, 식물 아래 살아 있는 일정·이력·성장 기록이 모두 `children`에 정확히 그 `server_version`으로 들어 있을 때만 삭제한다. 이미 삭제됐거나 서버에 없는 행의 항목은 무시한다. 하나라도 빠졌거나 버전이 다르면 아무것도 쓰지 않고 `{"status": "conflict", "server_version", "row": 식물, "children": {"watering_schedules": [...], "care_events": [...], "growth_records": [...]}}`로 서버에 살아 있는 하위 행 전부를 돌려준다(없으면 빈 배열). 식물의 `base_version`이 맞지 않아 충돌한 살아 있는 식물의 삭제도 같은 목록을 붙인다. 기기는 그 목록을 보여 주고, 사용자가 그래도 지우면 그 버전들을 `children`에 담아 다시 보낸다. 반영하면 같은 트랜잭션에서 식물의 살아 있는 일정·이력·성장 기록, 그 성장 기록의 사진 메타데이터, 식물을 같은 `deleted_at`으로 삭제 표식 처리하고 각각 버전을 1 올린다. 사진은 `children`에 넣지 않는다.
+- **삭제된 식물 아래 쓰기(CF-2):** 식물이 삭제 표식인데 그 아래 일정·이력·성장 기록·사진을 만들거나 고치거나 지우면 `base_version`과 상관없이 `conflict`다. 응답은 `{"status": "conflict", "server_version", "row", "plant": 식물의 삭제 표식 행}`이고 `server_version`·`row`는 그 하위 행의 현재 값(없으면 `null`)이다. 아무것도 쓰지 않으므로 다른 기기가 삭제한 식물에 기록이 살아서 붙지 않는다. 식물을 되살릴지는 기기가 정한다.
+- **하위 기록 되살리기:** 식물의 삭제 표식 버전으로 `upsert`하면 식물과 함께 삭제된 일정·이력·성장 기록(`deleted_at`이 식물의 이전 `deleted_at`과 같은 것)도 되살아나고 버전이 1씩 오른다. 그전에 따로 지운 행은 삭제 표식으로 남는다. 사진 메타데이터도 같이 삭제된 것만 되살리고, `uploaded`인 것은 Storage에 객체가 있을 때만 되살린다.
 - **멱등:** 응답(`applied`·`conflict`)은 같은 트랜잭션에서 `private.sync_requests`에 `(user_id, request_id)`로 기록한다. 같은 요청을 다시 보내면 기록한 응답을 그대로 돌려주고 아무것도 쓰지 않는다. 그 사이 행이 바뀌었어도 다시 판정하지 않는다. 반영된 요청은 충돌이 되지 않고(SYNC-03, SYNC-04), 충돌한 요청은 처음 판정한 행과 버전을 그대로 받는다. 같은 `request_id`로 다른 내용을 보내면 거부한다(D-3 제안). 그래서 충돌을 해결한 뒤의 쓰기는 새 변경이고 새 `request_id`를 쓴다. `request_id`는 계정별이라 다른 계정이 같은 값을 써도 섞이지 않는다.
-- **동시 요청:** 같은 `request_id`는 한 번에 하나만 처리하고(advisory lock), 같은 행은 행 잠금으로 차례로 판정한다. 같은 버전의 수정이나 같은 `id`의 생성이 동시에 와도 하나만 반영되고 나머지는 `conflict`다.
-- **거부:** `row_data.user_id`가 세션 사용자와 다르거나 없으면 403 `permission denied`. 대상을 찾기 전에 정해지므로 남의 행과 없는 행이 같다. 로그인 안 한 요청은 401. 모르는 테이블·열, 잘못된 `op`, `base_version` 없는 삭제, `deleted_at`을 넣은 `upsert`, `id` 없음, 다른 내용의 `request_id` 재사용은 400(`22023`). 테이블 제약 위반은 그대로 오류다(예: 없는 식물에 붙인 이력은 409 `23503`). 오류 난 요청은 아무것도 쓰지 않았고 기록하지 않는다(트랜잭션이 되돌려진다). 원인을 고친 뒤(예: 식물을 먼저 올린 뒤) 같은 요청을 다시 보내면 새로 판정한다.
-- **보관:** 요청 기록은 계정이 지워질 때 함께 지워진다. 보관 기간(D-3)이 정해지지 않아 그때까지 남긴다.
-- 식물 삭제와 하위 기록(SYNC-09), 같은 날 중복 완료(SYNC-05) 같은 자동 규칙은 이 함수에 없다.
+- **동시 요청:** 같은 `request_id`는 한 번에 하나만 처리하고(advisory lock), 같은 행은 행 잠금으로 차례로 판정한다. 같은 버전의 수정이나 같은 `id`의 생성이 동시에 와도 하나만 반영되고 나머지는 `conflict`다. 하위 행 쓰기는 먼저 식물 행을 공유 잠금하고 식물 삭제·되살리기는 식물 행을 잠근 채 하위 행을 건드리므로, 둘이 동시에 와도 하위 행 쪽이 기다렸다가 결과를 보고 교착되지 않는다.
+- **거부:** `row_data.user_id`가 세션 사용자와 다르거나 없으면 403 `permission denied`. 대상을 찾기 전에 정해지므로 남의 행과 없는 행이 같다. 로그인 안 한 요청은 401. 모르는 테이블·열, 잘못된 `op`, `base_version` 없는 삭제, `deleted_at`을 넣은 `upsert`, `id` 없음, 식물 삭제가 아닌 요청의 `children`, 모양이 틀린 `children`(객체가 아님, 세 테이블 밖의 키, uuid가 아닌 `id`, 정수가 아닌 버전), 다른 내용의 `request_id` 재사용은 400(`22023`). 테이블 제약 위반은 그대로 오류다(예: 없는 식물에 붙인 이력은 409 `23503`). 오류 난 요청은 아무것도 쓰지 않았고 기록하지 않는다(트랜잭션이 되돌려진다). 원인을 고친 뒤(예: 식물을 먼저 올린 뒤) 같은 요청을 다시 보내면 새로 판정한다.
+- **보관:** 요청 기록은 계정이 지워질 때 함께 지워진다. 보관 기간(D-3)이 정해지지 않아 그때까지 남긴다. 삭제 표식도 지우지 않고 계정이 지워질 때까지 남는다(`rpc/read_own_rows`가 계속 돌려준다).
+- 같은 날 중복 완료(SYNC-05) 같은 자동 규칙은 이 함수에 없다.
 
 ## 테스트
 
-pgTAP 두 파일. AC 사례 번호는 [account-data-boundary.md](account-data-boundary.md) 5장, SYNC 사례는 [sync-acceptance-scenarios.md](sync-acceptance-scenarios.md)다.
+pgTAP 파일. AC 사례 번호는 [account-data-boundary.md](account-data-boundary.md) 5장, SYNC 사례는 [sync-acceptance-scenarios.md](sync-acceptance-scenarios.md)다.
 
 `supabase/tests/database/owner_access.test.sql`(73개):
 
@@ -152,6 +156,18 @@ pgTAP 두 파일. AC 사례 번호는 [account-data-boundary.md](account-data-bo
 | SYNC-08 | 다른 기기 수정 뒤 오래된 버전의 삭제는 `conflict`이고 수정이 남는다. 받은 버전으로 다시 보내면 표식이 찍힌다. 표식 뒤 처음 삭제 요청을 다시 보내면 처음 받은 충돌(살아 있는 행, 버전 2)이 온다 |
 | 요청 기록 | 반영과 충돌은 기록되고 오류는 기록되지 않는다. 다른 내용의 `request_id` 재사용은 거부되므로 충돌 뒤 쓰기는 새 `request_id`가 필요하다. `request_id`는 계정별이다. 계정을 지우면 기록도 지워진다 |
 | 거부 | 소유자 없음·남의 소유자, 모르는 테이블·열, 잘못된 `op`, 버전 없는 삭제, `deleted_at`을 넣은 `upsert`, `id` 없음, 제약 위반 |
+
+`supabase/tests/database/delete_conflicts.test.sql`(70개):
+
+| 사례 | 확인하는 것 |
+| --- | --- |
+| 구조 | `sync_write`는 `children`을 받는 여섯 인자 형태 하나뿐이다(다섯 인자 형태는 없다). 소유자 권한과 빈 `search_path`를 유지하고 `authenticated`만 실행할 수 있다 |
+| SYNC-07, SYNC-08 | 이력 하나의 삭제 대 수정. 삭제 표식 뒤 오래된 수정은 표식 행이 담긴 `conflict`이고 표식 버전으로 되살리면 같은 `id`·다음 버전이며 `read_own_rows`에 살아 있다. 다른 기기 수정 뒤 오래된 버전의 삭제는 살아 있는 행이 담긴 `conflict`, 받은 버전으로 삭제하면 표식이 찍힌다 |
+| CF-3, SYNC-09 | 식물 삭제. 정확한 `children`이면 식물·일정·이력·성장 기록·사진이 같은 `deleted_at`으로 표식이 되고 버전이 1씩 오른다. `children`이 `null`인데 살아 있는 하위 행이 있거나, 모르는 하위 행이 있거나, 버전이 다르면 살아 있는 하위 행 목록이 담긴 `conflict`이고 아무것도 지워지지 않는다. 식물 버전이 오래되면 그 `conflict`에도 살아 있는 하위 행 목록이 붙는다. 이미 삭제된 하위 행의 항목과 없는 행의 항목은 무시하고, 살아 있는 하위 행이 없으면 `null`로 삭제된다 |
+| CF-2 | 삭제된 식물 아래 일정·이력·성장 기록·사진을 만들거나 고치거나 지우면 `plant`가 담긴 `conflict`이고 아무것도 쓰지 않는다(남의 계정은 외래 키 오류). 식물을 되살리면 함께 삭제된 하위 행이 버전 +1로 살아나고, 따로 먼저 지운 이력과 객체가 사라진 `uploaded` 사진은 표식으로 남는다. 되살린 뒤 하위 행 생성은 반영된다 |
+| `children` | 식물 삭제가 아닌 요청, 배열, 세 테이블 밖의 키, 숫자가 아니거나 정수가 아닌 버전, uuid가 아닌 `id`는 400(`22023`). 소유자 검사가 먼저다 |
+| 요청 기록 | 같은 식물 삭제를 다시 보내면 기록한 응답이고, 같은 `request_id`에 다른 `children`(없음 포함)은 거부한다. `children`이 생기기 전에 기록한 요청은 `children: null`로 다시 보내도 기록한 응답을 받는다 |
+| 보관 | 삭제 표식은 지워지지 않고 `read_own_rows`에 나온다. 계정을 지우면 함께 지워진다 |
 
 HTTP 경로는 `scripts/supabase_access_e2e.py`가 실제 Auth·REST·Storage로 확인한다. `supabase start` 뒤 저장소 어디서나 실행한다(Python 3 표준 라이브러리와, 두 DB 세션 검사에 `docker` 명령을 쓴다). 두 계정을 이메일로 가입시켜 Mailpit에서 확인하고, B와 로그인 안 한 요청의 거부 응답이 없는 대상에 대한 응답과 상태·본문까지 같은지(`sync_write`, S3 프로토콜 경로 포함), 한정 예외 두 경로가 정확히 `200 []`인지, 그 뒤 A의 행과 사진 바이트가 그대로인지 본다. 이어서 A의 두 기기로 SYNC-03a·04·06·07·08을 HTTP로 돌리고(충돌한 요청을 행이 바뀐 뒤 다시 보내 처음 응답이 그대로 오는지 포함), 같은 요청 8개·같은 버전의 다른 수정 8개·같은 `id` 생성 8개를 동시에 보내 하나만 반영되는지, 동시 생성 8개를 행이 바뀐 뒤 다시 보내면 충돌까지 처음 응답이 그대로 오는지 본다. 시험 계정과 행은 남으므로 `supabase db reset`으로 지운다.
 
