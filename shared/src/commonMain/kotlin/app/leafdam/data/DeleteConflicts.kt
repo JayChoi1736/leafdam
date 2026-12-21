@@ -1,0 +1,313 @@
+package app.leafdam.data
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+
+/** What a conflict with a deletion is about (CF-2, CF-3; docs/sync-conflicts.md). */
+enum class DeleteConflictKind {
+    /** This device changed a record that another device deleted first (SYNC-07). */
+    CHANGED_DELETED_RECORD,
+
+    /** This device deleted a record that another device changed first (SYNC-08). */
+    DELETED_CHANGED_RECORD,
+
+    /** This device recorded something under a plant, or changed the plant, that another device deleted first (SYNC-09). */
+    CHANGED_DELETED_PLANT,
+
+    /** This device deleted a plant that another device changed, or added to or changed a record of, first. */
+    DELETED_CHANGED_PLANT,
+}
+
+/** The user's pick for a [DeleteConflict]; either way every device and the server end up the same. */
+enum class DeleteChoice {
+    /** It ends up deleted: 삭제 유지, 그래도 삭제. */
+    DELETE,
+
+    /** It ends up kept, with the same ids: 되살리기, 삭제 취소. */
+    KEEP,
+}
+
+/**
+ * A deletion that met another device's change on the server. Only the device that synced later
+ * has it; until the user picks, the deletion waits and nothing of either side is lost.
+ * [plantName] is the plant's name as this device has it, or, for a plant this device deleted, as
+ * the server has it. [values] is this device's changed record ([DeleteConflictKind.CHANGED_DELETED_RECORD])
+ * or the other device's ([DeleteConflictKind.DELETED_CHANGED_RECORD]); null for the plant kinds.
+ * [records] counts, for [DeleteConflictKind.CHANGED_DELETED_PLANT], this device's records waiting
+ * under the plant, and for [DeleteConflictKind.DELETED_CHANGED_PLANT] the records the server has.
+ */
+class DeleteConflict internal constructor(
+    val kind: DeleteConflictKind,
+    val plantId: Long,
+    val plantName: String,
+    val values: RecordValues?,
+    val records: Int,
+    internal val items: List<SyncQueueEntity>,
+)
+
+/** The parts of a sync_write conflict answer a deletion conflict needs. */
+private class Answer(json: JsonObject) {
+    val row = json["row"] as? JsonObject
+    val plant = json["plant"] as? JsonObject
+    val children = json["children"] as? JsonObject
+}
+
+private fun answerOf(text: String) = Answer(Json.parseToJsonElement(text).jsonObject)
+
+private fun JsonObject.version(): Long = getValue("server_version").jsonPrimitive.long
+
+private fun JsonObject.deletedAt(): String? = (get("deleted_at") as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+/**
+ * Which deletion conflict the server's conflict [answer] to a change of [table] ([op]) is, or null
+ * when it is none (an edit conflict, CF-1) or cannot be read. A change under a plant the server
+ * deleted is about the plant, whatever the record (CF-3).
+ */
+internal fun deleteConflictKind(table: String, op: String, answer: String): DeleteConflictKind? = try {
+    val read = answerOf(answer)
+    val row = read.row
+    val delete = op == SyncOp.DELETE.stored
+    when {
+        read.plant?.isTombstone() == true -> DeleteConflictKind.CHANGED_DELETED_PLANT
+        row == null -> null
+        table == SyncTable.PLANTS.stored && delete -> DeleteConflictKind.DELETED_CHANGED_PLANT.takeIf { !row.isTombstone() }
+        table == SyncTable.PLANTS.stored -> DeleteConflictKind.CHANGED_DELETED_PLANT.takeIf { row.isTombstone() }
+        delete -> DeleteConflictKind.DELETED_CHANGED_RECORD.takeIf { !row.isTombstone() }
+        else -> DeleteConflictKind.CHANGED_DELETED_RECORD.takeIf { row.isTombstone() }
+    }
+} catch (e: Exception) {
+    null // an answer this version cannot read stays a plain 충돌 line
+}
+
+/**
+ * Deletion conflicts of the active partition and the user's pick (CF-2, CF-3; docs/sync-conflicts.md).
+ * Each pick is one transaction; what has to reach the other devices goes into the change queue.
+ */
+class DeleteConflicts(private val database: LeafdamDatabase) {
+    private val dao = database.syncDao()
+    private val pull = database.pullDao()
+
+    /**
+     * The deletion conflicts of plant [plantId]: its records' first, oldest first, then the plant's
+     * (every change under it the server refused because another device deleted the plant, as one).
+     * For a plant this device deleted and another device changed, the one conflict of that deletion.
+     * None for a plant of another partition.
+     */
+    suspend fun forPlant(plantId: Long): List<DeleteConflict> {
+        val plant = dao.plant(plantId)
+        if (plant == null) return deletedPlants().filter { it.plantId == plantId }
+        val items = dao.conflictsOf(plantId)
+        val records = items.mapNotNull { item ->
+            when (val kind = deleteConflictKind(item.table, item.op, checkNotNull(item.answer))) {
+                DeleteConflictKind.CHANGED_DELETED_RECORD, DeleteConflictKind.DELETED_CHANGED_RECORD -> recordConflict(item, kind, plant)
+                else -> null
+            }
+        }
+        val ofPlant = deletedPlantItems(items)
+        return records + listOfNotNull(
+            ofPlant.takeIf { it.isNotEmpty() }?.let { group ->
+                val changed = group.filter { it.table != SyncTable.PLANTS.stored }.map { it.table to it.localId }.distinct().size
+                DeleteConflict(DeleteConflictKind.CHANGED_DELETED_PLANT, plantId, plant.name, null, changed, group)
+            },
+        )
+    }
+
+    /** Plants of the active partition this device deleted while another device changed them; their deletion waits for the user. */
+    suspend fun deletedPlants(): List<DeleteConflict> = dao.deletedPlantConflicts().mapNotNull { item ->
+        if (deleteConflictKind(item.table, item.op, checkNotNull(item.answer)) != DeleteConflictKind.DELETED_CHANGED_PLANT) return@mapNotNull null
+        try {
+            val answer = answerOf(checkNotNull(item.answer))
+            val records = answer.children?.values?.sumOf { it.jsonArray.size } ?: 0
+            DeleteConflict(
+                DeleteConflictKind.DELETED_CHANGED_PLANT, item.plantId, plantValues(checkNotNull(answer.row)).name, null, records, listOf(item),
+            )
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Applies [choice] to [conflict] in one transaction and returns the photos whose files the
+     * caller deletes, or null, changing nothing, when the conflict is gone or is no longer the one
+     * shown (another pick, a sign-out, a newer answer, another change of the plant meanwhile).
+     */
+    suspend fun resolve(conflict: DeleteConflict, choice: DeleteChoice): List<String>? = database.write {
+        val now = when (conflict.kind) {
+            DeleteConflictKind.CHANGED_DELETED_PLANT -> deletedPlantItems(dao.conflictsOf(conflict.plantId))
+            DeleteConflictKind.DELETED_CHANGED_PLANT -> dao.deletedPlantConflicts().filter { it.plantId == conflict.plantId }
+            else -> conflict.items.mapNotNull { item -> dao.item(item.seq)?.takeIf { it.state == SyncState.CONFLICT.stored } }
+        }
+        if (now.map { it.seq to it.answer } != conflict.items.map { it.seq to it.answer }) return@write null
+        val shown = conflict.kind == DeleteConflictKind.DELETED_CHANGED_PLANT || database.plantDao().getById(conflict.plantId) != null
+        if (!shown) return@write null
+        when (conflict.kind) {
+            DeleteConflictKind.CHANGED_DELETED_RECORD -> changedDeletedRecord(conflict.items.single(), choice)
+            DeleteConflictKind.DELETED_CHANGED_RECORD -> deletedChangedRecord(conflict.items.single(), choice)
+            DeleteConflictKind.CHANGED_DELETED_PLANT -> changedDeletedPlant(conflict.plantId, conflict.items, choice)
+            DeleteConflictKind.DELETED_CHANGED_PLANT -> deletedChangedPlant(conflict.items.single(), choice)
+        }
+    }
+
+    private fun deletedPlantItems(items: List<SyncQueueEntity>) =
+        items.filter { deleteConflictKind(it.table, it.op, checkNotNull(it.answer)) == DeleteConflictKind.CHANGED_DELETED_PLANT }
+
+    private suspend fun recordConflict(item: SyncQueueEntity, kind: DeleteConflictKind, plant: PlantEntity): DeleteConflict? {
+        val table = SyncTable.entries.firstOrNull { it.stored == item.table } ?: return null
+        val values: Any = if (kind == DeleteConflictKind.CHANGED_DELETED_RECORD) {
+            localValues(table, item) ?: return null
+        } else {
+            try {
+                rowValues(table, checkNotNull(answerOf(checkNotNull(item.answer)).row))
+            } catch (e: Exception) {
+                return null
+            }
+        }
+        return DeleteConflict(kind, item.plantId, plant.name, recordValuesOf(values, item), 0, listOf(item))
+    }
+
+    private suspend fun localValues(table: SyncTable, item: SyncQueueEntity): Any? = when (table) {
+        SyncTable.PLANTS -> dao.plant(item.plantId)
+        SyncTable.SCHEDULES -> dao.schedule(item.plantId)
+        SyncTable.CARE_EVENTS -> dao.event(item.localId)
+        SyncTable.GROWTH_RECORDS -> dao.growthRecord(item.localId)
+    }
+
+    /**
+     * SYNC-07. [DeleteChoice.DELETE] (삭제 유지) takes the record off this device and sends nothing.
+     * [DeleteChoice.KEEP] (되살리기) sends this device's record again on the tombstone's version,
+     * which brings it back on the server with the same id.
+     */
+    private suspend fun changedDeletedRecord(item: SyncQueueEntity, choice: DeleteChoice): List<String> {
+        val tombstone = checkNotNull(answerOf(checkNotNull(item.answer)).row)
+        dao.deleteItemsOf(item.table, item.localId)
+        if (choice == DeleteChoice.KEEP) {
+            dao.confirm(item.table, item.localId, tombstone.version())
+            database.queueChange(SyncTable.entries.first { it.stored == item.table }, item.plantId, item.localId)
+            return emptyList()
+        }
+        dao.forgetRow(item.table, item.localId)
+        return when (item.table) {
+            SyncTable.SCHEDULES.stored -> emptyList<String>().also { pull.deleteSchedule(item.plantId) }
+            SyncTable.CARE_EVENTS.stored -> emptyList<String>().also { pull.deleteEvent(item.localId) }
+            SyncTable.GROWTH_RECORDS.stored -> pull.photosOfRecord(item.localId).also {
+                pull.deletePhotosOfRecord(item.localId)
+                pull.deleteGrowthRecord(item.localId)
+            }
+            else -> error("a plant's deletion is a plant conflict")
+        }
+    }
+
+    /**
+     * SYNC-08. [DeleteChoice.DELETE] (그래도 삭제) sends the deletion again on the version the other
+     * device left. [DeleteChoice.KEEP] (삭제 취소) writes the other device's record here and sends nothing.
+     */
+    private suspend fun deletedChangedRecord(item: SyncQueueEntity, choice: DeleteChoice): List<String> {
+        val row = checkNotNull(answerOf(checkNotNull(item.answer)).row)
+        val table = SyncTable.entries.first { it.stored == item.table }
+        dao.deleteItemsOf(item.table, item.localId)
+        dao.confirm(item.table, item.localId, row.version())
+        if (choice == DeleteChoice.DELETE) {
+            database.queueDelete(table, item.plantId, item.localId)
+            return emptyList()
+        }
+        when (val values = rowValues(table, row)) {
+            is WateringScheduleEntity -> pull.upsertSchedule(values.copy(plantId = item.plantId))
+            is WateringEventEntity -> pull.upsertEvent(values.copy(id = item.localId, plantId = item.plantId))
+            is GrowthRecordEntity -> pull.upsertGrowthRecord(values.copy(id = item.localId, plantId = item.plantId))
+            else -> error("a plant's deletion is a plant conflict")
+        }
+        return emptyList()
+    }
+
+    /**
+     * SYNC-09, CF-3. [DeleteChoice.DELETE] (식물 삭제 유지) takes the plant off this device with
+     * everything under it, this device's waiting records too, and sends nothing: the server already
+     * deleted it. [DeleteChoice.KEEP] (식물 되살리기) sends the plant on its tombstone's version, which
+     * brings it back with the records deleted together with it, and then this device's records.
+     */
+    private suspend fun changedDeletedPlant(plantId: Long, items: List<SyncQueueEntity>, choice: DeleteChoice): List<String> {
+        val key = plantId.toString()
+        if (choice == DeleteChoice.DELETE) {
+            val dropped = pull.photosOfPlant(plantId)
+            dao.itemsUnder(plantId).forEach { dao.forgetRow(it.table, it.localId) }
+            pull.forgetPlant(plantId)
+            dao.deleteItemsUnder(plantId)
+            pull.deletePhotosOfPlant(plantId)
+            pull.deleteGrowthRecordsOfPlant(plantId)
+            pull.deleteEventsOfPlant(plantId)
+            pull.deleteSchedule(plantId)
+            pull.deletePlant(plantId)
+            return dropped
+        }
+        val answers = items.associate { it.seq to answerOf(checkNotNull(it.answer)) }
+        // The plant's tombstone: the answer to the plant's own change, or the one a record's answer names.
+        val tombstone = items.mapNotNull { item -> answers.getValue(item.seq).let { if (item.table == SyncTable.PLANTS.stored) it.row else it.plant } }
+            .maxBy { it.version() }
+        dao.deleteItemsOf(SyncTable.PLANTS.stored, key)
+        dao.confirm(SyncTable.PLANTS.stored, key, tombstone.version())
+        database.queueChange(SyncTable.PLANTS, plantId, key) // first, so the plant is back before its records go
+        for (item in items.filter { it.table != SyncTable.PLANTS.stored }.distinctBy { it.table to it.localId }) {
+            val answer = answers.getValue(item.seq)
+            val row = answer.row
+            // Deleted together with the plant: bringing the plant back raises its version by one.
+            // A record deleted on its own stays deleted, and this change then meets its tombstone (SYNC-07).
+            if (row != null && row.isTombstone() && row.deletedAt() == answer.plant?.deletedAt()) {
+                dao.confirm(item.table, item.localId, row.version() + 1)
+            }
+            dao.deleteItemsOf(item.table, item.localId)
+            val table = SyncTable.entries.first { it.stored == item.table }
+            if (item.op == SyncOp.DELETE.stored) database.queueDelete(table, plantId, item.localId) else database.queueChange(table, plantId, item.localId)
+        }
+        return emptyList()
+    }
+
+    /**
+     * A plant this device deleted that another device changed. [DeleteChoice.DELETE] (그래도 삭제)
+     * sends the deletion again carrying what the server has now. [DeleteChoice.KEEP] (삭제 취소)
+     * brings the plant and its records back here as the server has them and sends nothing.
+     */
+    private suspend fun deletedChangedPlant(item: SyncQueueEntity, choice: DeleteChoice): List<String> {
+        val answer = answerOf(checkNotNull(item.answer))
+        val plant = checkNotNull(answer.row)
+        val children = answer.children ?: JsonObject(emptyMap())
+        val key = item.plantId.toString()
+        if (choice == DeleteChoice.DELETE) {
+            dao.unsentDeletesUnder(item.plantId).forEach {
+                dao.forgetRow(it.table, it.localId)
+                dao.delete(it.seq)
+            }
+            dao.confirm(SyncTable.PLANTS.stored, key, plant.version())
+            for ((table, rows) in children) {
+                for (row in rows.jsonArray.map { it.jsonObject }) {
+                    val id = row.getValue("id").jsonPrimitive.content
+                    val local = pull.localIdOf(table, id) ?: id.also { dao.insertRow(SyncRowEntity(table, id, id)) }
+                    dao.confirm(table, local, row.version())
+                    dao.insert(
+                        SyncQueueEntity(
+                            userId = item.userId, table = table, localId = local, plantId = item.plantId, requestId = newUuid(), op = SyncOp.DELETE.stored,
+                        ),
+                    )
+                }
+            }
+            dao.delete(item.seq)
+            dao.insert(
+                SyncQueueEntity(userId = item.userId, table = SyncTable.PLANTS.stored, localId = key, plantId = item.plantId, requestId = newUuid(), op = SyncOp.DELETE.stored),
+            )
+            return emptyList()
+        }
+        database.forgetDeletedPlant(item.plantId)
+        val rows = buildJsonObject {
+            put(SyncTable.PLANTS.stored, JsonArray(listOf(plant)))
+            children.forEach { (table, list) -> put(table, list) }
+        }
+        database.writeServerRows(item.userId, serverSnapshotOf(rows))
+        return emptyList()
+    }
+}

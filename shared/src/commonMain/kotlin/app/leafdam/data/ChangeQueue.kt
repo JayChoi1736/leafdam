@@ -186,8 +186,12 @@ internal interface SyncDao {
     @Query("DELETE FROM sync_queue WHERE seq = :seq")
     suspend fun delete(seq: Long)
 
-    /** Rows of [userId] with a change the server has not confirmed. */
-    @Query("SELECT COUNT(*) FROM (SELECT DISTINCT table_name, local_id FROM sync_queue WHERE user_id = :userId)")
+    /** Rows of [userId] with a change the server has not confirmed. A deleted plant counts once: its deletion carries its records'. */
+    @Query(
+        "SELECT COUNT(*) FROM (SELECT DISTINCT table_name, local_id FROM sync_queue q WHERE user_id = :userId " +
+            "AND NOT (op = 'delete' AND request IS NULL AND table_name <> 'plants' AND EXISTS (SELECT 1 FROM sync_queue p " +
+            "WHERE p.table_name = 'plants' AND p.op = 'delete' AND p.local_id = CAST(q.plant_id AS TEXT))))",
+    )
     suspend fun countRows(userId: String): Int
 
     @Query("SELECT MIN(next_attempt_at_epoch_ms) FROM sync_queue WHERE user_id = :userId AND state = 'failed'")
@@ -207,6 +211,47 @@ internal interface SyncDao {
 
     @Query("SELECT * FROM growth_records WHERE id = :id")
     suspend fun growthRecord(id: String): GrowthRecordEntity?
+
+    @Query("SELECT id FROM watering_events WHERE plant_id = :plantId ORDER BY id")
+    suspend fun eventIdsOf(plantId: Long): List<String>
+
+    @Query("SELECT id FROM growth_records WHERE plant_id = :plantId ORDER BY id")
+    suspend fun growthRecordIdsOf(plantId: Long): List<String>
+
+    /** Whether plant [plantId] waits to be deleted on the server; its rows are gone from this device then (CF-3). */
+    @Query("SELECT EXISTS(SELECT 1 FROM sync_queue WHERE table_name = 'plants' AND local_id = CAST(:plantId AS TEXT) AND op = 'delete')")
+    suspend fun plantDeleteQueued(plantId: Long): Boolean
+
+    /** Deletions of records under plant [plantId] never sent on their own: while the plant waits to be deleted, its deletion carries them. */
+    @Query("SELECT * FROM sync_queue WHERE plant_id = :plantId AND table_name <> 'plants' AND op = 'delete' AND request IS NULL ORDER BY seq")
+    suspend fun unsentDeletesUnder(plantId: Long): List<SyncQueueEntity>
+
+    /** Whether a change under plant [plantId] still has to go out on its own before the plant's deletion. */
+    @Query(
+        "SELECT EXISTS(SELECT 1 FROM sync_queue WHERE plant_id = :plantId AND table_name <> 'plants' " +
+            "AND (op <> 'delete' OR request IS NOT NULL))",
+    )
+    suspend fun waitsUnder(plantId: Long): Boolean
+
+    @Query("SELECT EXISTS(SELECT 1 FROM sync_queue WHERE plant_id = :plantId AND state = 'conflict')")
+    suspend fun conflictUnder(plantId: Long): Boolean
+
+    @Query("SELECT * FROM sync_queue WHERE plant_id = :plantId ORDER BY seq")
+    suspend fun itemsUnder(plantId: Long): List<SyncQueueEntity>
+
+    @Query("DELETE FROM sync_queue WHERE plant_id = :plantId")
+    suspend fun deleteItemsUnder(plantId: Long)
+
+    /** Puts a sent deletion back unsent, so the plant's deletion carries it again. */
+    @Query("UPDATE sync_queue SET request = NULL, state = 'waiting', attempts = 0, next_attempt_at_epoch_ms = 0, answer = NULL WHERE seq = :seq")
+    suspend fun unsend(seq: Long)
+
+    /** Plant deletions of the active partition's account that the server answered with a conflict (the plants are gone here). */
+    @Query(
+        "SELECT * FROM sync_queue WHERE state = 'conflict' AND table_name = 'plants' AND op = 'delete' " +
+            "AND user_id IS $ACTIVE_USER ORDER BY seq",
+    )
+    suspend fun deletedPlantConflicts(): List<SyncQueueEntity>
 
     @Query(
         "SELECT id FROM plants WHERE user_id = :userId " +
@@ -283,6 +328,45 @@ internal suspend fun LeafdamDatabase.queueDelete(table: SyncTable, plantId: Long
             userId = owner, table = table.stored, localId = localId, plantId = plantId, requestId = newUuid(), op = SyncOp.DELETE.stored,
         ),
     )
+}
+
+/**
+ * Queues the deletion of plant [plantId] with its schedule, watering history and growth records,
+ * which the caller deletes in its write transaction right after this (CF-3). Every record the
+ * server has gets a deletion that is not sent on its own: the plant's deletion goes once nothing
+ * else under the plant waits, and carries their server ids and versions (`children`). The server
+ * refuses it when another device changed the plant or added or changed a record meanwhile, and
+ * otherwise deletes the plant with everything under it (docs/sync-conflicts.md).
+ */
+internal suspend fun LeafdamDatabase.queuePlantDelete(plantId: Long) {
+    val dao = syncDao()
+    val key = plantId.toString()
+    if (dao.schedule(plantId) != null) queueDelete(SyncTable.SCHEDULES, plantId, key)
+    dao.eventIdsOf(plantId).forEach { queueDelete(SyncTable.CARE_EVENTS, plantId, it) }
+    dao.growthRecordIdsOf(plantId).forEach { queueDelete(SyncTable.GROWTH_RECORDS, plantId, it) }
+    queueDelete(SyncTable.PLANTS, plantId, key)
+}
+
+/** The deleted plant [plantId] is settled on the server (or never reached it): its server ids and queue items go. */
+internal suspend fun LeafdamDatabase.forgetDeletedPlant(plantId: Long) {
+    val dao = syncDao()
+    dao.itemsUnder(plantId).forEach { dao.forgetRow(it.table, it.localId) }
+    dao.deleteItemsUnder(plantId)
+    dao.forgetRow(SyncTable.PLANTS.stored, plantId.toString())
+}
+
+/**
+ * `children` of plant [plantId]'s deletion: the server id and version of every record whose
+ * deletion it carries, by table. Records this device never saw confirmed are left out; the server
+ * then lists them back if it has them.
+ */
+internal suspend fun SyncDao.carriedChildren(plantId: Long): JsonObject {
+    val rows = unsentDeletesUnder(plantId).mapNotNull { row(it.table, it.localId) }.filter { it.serverVersion != null }
+    return buildJsonObject {
+        rows.groupBy { it.table }.forEach { (table, ofTable) ->
+            put(table, buildJsonObject { ofTable.forEach { put(it.serverId, it.serverVersion) } })
+        }
+    }
 }
 
 /**
@@ -446,7 +530,8 @@ class ChangeQueue(
             val item = dao.heads(userId).firstOrNull { item ->
                 item.seq !in tried && item.state != SyncState.CONFLICT.stored &&
                     (early || item.nextAttemptAtEpochMillis <= now) &&
-                    (item.table == SyncTable.PLANTS.stored || dao.row(SyncTable.PLANTS.stored, item.plantId.toString())?.serverVersion != null)
+                    (item.table == SyncTable.PLANTS.stored || dao.row(SyncTable.PLANTS.stored, item.plantId.toString())?.serverVersion != null) &&
+                    goesOnItsOwn(item)
             } ?: break
             tried += item.seq
             if (server.sessionUserId() != userId) break
@@ -456,6 +541,7 @@ class ChangeQueue(
                     outcome.applied -> settled(item, checkNotNull(outcome.serverVersion))
                     // Nothing to choose: the server already has what this change asked for (SYNC-05).
                     outcome.serverVersion != null && alreadyOnServer(request, outcome.answer) -> settled(item, outcome.serverVersion)
+                    setAside(item) -> Unit
                     else -> dao.conflict(item.seq, outcome.answer)
                 }
                 is WriteOutcome.Refused -> failed(item)
@@ -468,10 +554,39 @@ class ChangeQueue(
         dao.countRows(userId)
     }
 
-    /** [item] is on the server at [version]: the row is confirmed there, or forgotten once deleted there. */
+    /** [item] is on the server at [version]: the row is confirmed there, or forgotten once deleted there (a plant with everything under it). */
     private suspend fun settled(item: SyncQueueEntity, version: Long) = database.write {
         dao.delete(item.seq)
-        if (item.op == SyncOp.DELETE.stored) dao.forgetRow(item.table, item.localId) else dao.confirm(item.table, item.localId, version)
+        when {
+            item.op != SyncOp.DELETE.stored -> dao.confirm(item.table, item.localId, version)
+            item.table == SyncTable.PLANTS.stored -> database.forgetDeletedPlant(item.plantId)
+            else -> dao.forgetRow(item.table, item.localId)
+        }
+    }
+
+    /**
+     * A deletion a plant's deletion carries is not sent on its own, and the plant's deletion waits
+     * until nothing else under the plant does, so its `children` are final (CF-3).
+     */
+    private suspend fun goesOnItsOwn(item: SyncQueueEntity): Boolean = when {
+        item.op != SyncOp.DELETE.stored -> true
+        item.table == SyncTable.PLANTS.stored -> !dao.waitsUnder(item.plantId)
+        else -> item.request != null || !dao.plantDeleteQueued(item.plantId)
+    }
+
+    /**
+     * A change sent before the user deleted its plant here met another device's change. It is not
+     * shown as a conflict of a record that is gone: a sent deletion goes back to being carried, any
+     * other change is dropped, and the known version stays as it was. The plant's deletion then
+     * carries the old version, so the server refuses it and the user is asked about the plant.
+     */
+    private suspend fun setAside(item: SyncQueueEntity): Boolean {
+        if (item.table == SyncTable.PLANTS.stored && item.op == SyncOp.DELETE.stored) return false
+        return database.write {
+            if (!dao.plantDeleteQueued(item.plantId)) return@write false
+            if (item.op == SyncOp.DELETE.stored) dao.unsend(item.seq) else dao.delete(item.seq)
+            true
+        }
     }
 
     /** When the first failed change of [userId] may be tried again, or null if none failed. */
@@ -533,7 +648,9 @@ class ChangeQueue(
         }
         if (rowData == null) {
             dao.delete(current.seq)
-            if (current.op == SyncOp.DELETE.stored && dao.itemsOf(current.table, current.localId).isEmpty()) {
+            if (current.op == SyncOp.DELETE.stored && current.table == SyncTable.PLANTS.stored) {
+                database.forgetDeletedPlant(current.plantId)
+            } else if (current.op == SyncOp.DELETE.stored && dao.itemsOf(current.table, current.localId).isEmpty()) {
                 dao.forgetRow(current.table, current.localId)
             }
             return@write null
@@ -543,6 +660,7 @@ class ChangeQueue(
             put("op", current.op)
             put("base_version", known.serverVersion)
             put("row_data", rowData)
+            if (current.op == SyncOp.DELETE.stored && current.table == SyncTable.PLANTS.stored) put("children", dao.carriedChildren(current.plantId))
         }
         check(dao.freeze(current.seq, request.toString()) == 1)
         request

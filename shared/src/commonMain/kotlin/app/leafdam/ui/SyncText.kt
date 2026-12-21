@@ -1,5 +1,8 @@
 package app.leafdam.ui
 
+import app.leafdam.data.DeleteChoice
+import app.leafdam.data.DeleteConflict
+import app.leafdam.data.DeleteConflictKind
 import app.leafdam.data.RecordValues
 import app.leafdam.data.SameDayCompletions
 import app.leafdam.data.SyncState
@@ -68,3 +71,51 @@ fun sameDayDeleteQuestion(day: SameDayCompletions, currentZone: TimeZone): Strin
 const val MESSAGE_REPEAT_WAITS_FOR_CONFLICT = "이 기록은 동기화 충돌을 먼저 해결해야 지울 수 있어요."
 
 const val MESSAGE_NOT_A_REPEAT = "같은 날 기록이 이제 하나뿐이라 지우지 않았어요. 목록을 새로 불러왔어요."
+
+/** CF-3: asked before a plant is deleted with everything under it. */
+fun plantDeleteQuestion(name: String): String =
+    "'$name' 식물과 물주기 일정·물주기 기록·성장 기록을 모두 지울까요? 다른 기기에서도 지워져요."
+
+const val MESSAGE_PLANT_WAITS_FOR_CONFLICT = "이 식물은 동기화 충돌을 먼저 해결해야 지울 수 있어요."
+
+/** CF-2, CF-3: what the conflict screen says happened, one line per deletion conflict. */
+fun deleteConflictTitle(kind: DeleteConflictKind): String = when (kind) {
+    DeleteConflictKind.CHANGED_DELETED_RECORD -> "다른 기기에서 삭제된 기록을 수정했어요"
+    DeleteConflictKind.DELETED_CHANGED_RECORD -> "다른 기기에서 수정된 기록이에요. 삭제할까요?"
+    DeleteConflictKind.CHANGED_DELETED_PLANT -> "다른 기기에서 삭제된 식물에 기록했어요"
+    DeleteConflictKind.DELETED_CHANGED_PLANT -> "다른 기기에서 바뀐 식물이에요. 삭제할까요?"
+}
+
+/** The content the user decides on: this device's change, or what the other device left. */
+fun deleteConflictText(conflict: DeleteConflict, currentZone: TimeZone): String = when (conflict.kind) {
+    DeleteConflictKind.CHANGED_DELETED_RECORD ->
+        "이 기기에서 고친 ${conflict.values?.let(::conflictRecordLabel) ?: "기록"}: ${conflict.values?.let { conflictValueText(it, currentZone) }}"
+    DeleteConflictKind.DELETED_CHANGED_RECORD ->
+        "다른 기기의 ${conflict.values?.let(::conflictRecordLabel) ?: "기록"}: ${conflict.values?.let { conflictValueText(it, currentZone) }}"
+    DeleteConflictKind.CHANGED_DELETED_PLANT -> "${conflict.plantName} · 이 기기에서 보내지 못한 기록 ${conflict.records}건"
+    DeleteConflictKind.DELETED_CHANGED_PLANT -> "다른 기기의 식물: ${conflict.plantName} · 기록 ${conflict.records}건"
+}
+
+/** What each pick does, said before the user picks; nothing is lost until then. */
+fun deleteConflictHint(kind: DeleteConflictKind): String = when (kind) {
+    DeleteConflictKind.CHANGED_DELETED_RECORD ->
+        "삭제를 유지하면 이 기기에서도 지워져요. 되살리면 고친 내용으로 모든 기기에 다시 나타나요."
+    DeleteConflictKind.DELETED_CHANGED_RECORD ->
+        "그래도 삭제하면 모든 기기에서 지워져요. 삭제를 취소하면 이 내용으로 다시 보여요."
+    DeleteConflictKind.CHANGED_DELETED_PLANT ->
+        "식물 삭제를 유지하면 이 기기의 기록도 지워져요. 되살리면 식물과 지난 기록, 이 기기의 기록이 모든 기기에 다시 나타나요."
+    DeleteConflictKind.DELETED_CHANGED_PLANT ->
+        "그래도 삭제하면 모든 기기에서 식물과 기록이 지워져요. 삭제를 취소하면 이 기기에 다시 보여요."
+}
+
+/** The two buttons of a deletion conflict. */
+fun deleteChoiceLabel(kind: DeleteConflictKind, choice: DeleteChoice): String = when (kind) {
+    DeleteConflictKind.CHANGED_DELETED_RECORD -> if (choice == DeleteChoice.DELETE) "삭제 유지" else "수정한 내용으로 되살리기"
+    DeleteConflictKind.CHANGED_DELETED_PLANT -> if (choice == DeleteChoice.DELETE) "식물 삭제 유지" else "식물 되살리기"
+    DeleteConflictKind.DELETED_CHANGED_RECORD, DeleteConflictKind.DELETED_CHANGED_PLANT ->
+        if (choice == DeleteChoice.DELETE) "그래도 삭제" else "삭제 취소"
+}
+
+/** The home screen's line for a plant this device deleted whose deletion waits for the user. */
+fun deletedPlantNotice(conflict: DeleteConflict): String =
+    "삭제를 보류한 식물 · ${conflict.plantName}: 다른 기기에서 바뀌어 아직 지우지 않았어요"

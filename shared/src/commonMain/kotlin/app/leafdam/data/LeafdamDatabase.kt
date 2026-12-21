@@ -27,7 +27,7 @@ import kotlinx.coroutines.flow.Flow
 const val LEAFDAM_DATABASE_FILE = "leafdam.db"
 
 /** The account whose records every query reads; NULL (or no row) means records made without an account (V9). */
-private const val ACTIVE_USER = "(SELECT user_id FROM active_account WHERE slot = 0)"
+internal const val ACTIVE_USER = "(SELECT user_id FROM active_account WHERE slot = 0)"
 
 /** Plants of the active partition (docs/account-partition.md). Every read and write of a plant's records goes through it. */
 internal const val VISIBLE_PLANT_IDS = "SELECT id FROM plants WHERE user_id IS $ACTIVE_USER"

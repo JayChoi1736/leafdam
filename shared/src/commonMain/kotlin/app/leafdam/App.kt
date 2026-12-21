@@ -61,6 +61,9 @@ import app.leafdam.auth.Accounts
 import app.leafdam.auth.GoogleIdTokens
 import app.leafdam.data.AccountPartitions
 import app.leafdam.data.ConflictChoice
+import app.leafdam.data.DeleteChoice
+import app.leafdam.data.DeleteConflict
+import app.leafdam.data.DeleteConflicts
 import app.leafdam.data.DeleteRepeatResult
 import app.leafdam.data.EditConflict
 import app.leafdam.data.GrowthPhoto
@@ -72,6 +75,7 @@ import app.leafdam.data.LeafdamDatabase
 import app.leafdam.data.Partition
 import app.leafdam.data.PhotoPick
 import app.leafdam.data.Plant
+import app.leafdam.data.PlantDeleteResult
 import app.leafdam.data.PlantRepository
 import app.leafdam.data.SameDayCompletions
 import app.leafdam.data.SyncConflicts
@@ -103,6 +107,7 @@ import app.leafdam.ui.MESSAGE_EDIT_REFUSED
 import app.leafdam.ui.MESSAGE_NOT_A_REPEAT
 import app.leafdam.ui.MESSAGE_PHOTO_LOST
 import app.leafdam.ui.MESSAGE_PHOTO_MISSING
+import app.leafdam.ui.MESSAGE_PLANT_WAITS_FOR_CONFLICT
 import app.leafdam.ui.MESSAGE_REPEAT_WAITS_FOR_CONFLICT
 import app.leafdam.ui.MESSAGE_SAVE_FAILED
 import app.leafdam.ui.PlantInput
@@ -110,6 +115,11 @@ import app.leafdam.ui.closeMessage
 import app.leafdam.ui.conflictButtonLabel
 import app.leafdam.ui.conflictRecordLabel
 import app.leafdam.ui.conflictValueText
+import app.leafdam.ui.deleteChoiceLabel
+import app.leafdam.ui.deleteConflictHint
+import app.leafdam.ui.deleteConflictText
+import app.leafdam.ui.deleteConflictTitle
+import app.leafdam.ui.deletedPlantNotice
 import app.leafdam.ui.editConfirmation
 import app.leafdam.ui.editMessage
 import app.leafdam.ui.formatEpochDay
@@ -120,6 +130,7 @@ import app.leafdam.ui.parseGrowthInput
 import app.leafdam.ui.parsePlantInput
 import app.leafdam.ui.parseScheduleInput
 import app.leafdam.ui.pickMessage
+import app.leafdam.ui.plantDeleteQuestion
 import app.leafdam.ui.relativeDueLabel
 import app.leafdam.ui.sameDayDeleteQuestion
 import app.leafdam.ui.sameDayNotice
@@ -295,6 +306,7 @@ fun App(
     val watering = remember(database) { WateringRepository(database) }
     val growth = remember(database) { GrowthRepository(database) }
     val conflicts = remember(database) { SyncConflicts(database) }
+    val deletes = remember(database) { DeleteConflicts(database) }
     val partitions = remember(database) { AccountPartitions(database) }
     val partition by remember(partitions) { partitions.activeFlow() }.collectAsState(initial = null)
     // What has not reached the server, live: a label leaves the screen as soon as its change is sent.
@@ -324,7 +336,7 @@ fun App(
         if (partition != null && shownPartition != null && partition != shownPartition) return@Box
         key(switches) {
             when (screen) {
-                Screen.Home -> HomeScreen(plants, schedules, watering, clock, refreshKey, today, navigator, notifications, accounts, sync)
+                Screen.Home -> HomeScreen(plants, schedules, watering, deletes, clock, refreshKey, today, navigator, notifications, accounts, sync)
                 Screen.AddPlant -> PlantForm(
                     title = "식물 추가",
                     initial = null,
@@ -332,7 +344,7 @@ fun App(
                     navigator = navigator,
                 )
                 is Screen.PlantDetail -> PlantDetailScreen(
-                    screen.plantId, plants, schedules, watering, growth, conflicts, photos, refreshKey, today, navigator, sync,
+                    screen.plantId, plants, schedules, watering, growth, conflicts, deletes, photos, refreshKey, today, navigator, sync,
                 )
                 is Screen.EditPlant -> {
                     val plant = produceState<Plant?>(null, screen.plantId) { value = plants.get(screen.plantId) }.value
@@ -349,7 +361,7 @@ fun App(
                     ScheduleForm(screen.plantId, plants, schedules, clock, today, navigator, notifications.onScheduleSaved)
                 is Screen.EditEvent -> EditEventScreen(screen.plantId, plants, schedules, watering, clock, today, navigator)
                 is Screen.EditGrowth -> GrowthForm(screen.plantId, screen.recordId, plants, growth, photos, clock, navigator)
-                is Screen.Conflicts -> ConflictScreen(screen.plantId, plants, conflicts, today, navigator)
+                is Screen.Conflicts -> ConflictScreen(screen.plantId, plants, conflicts, deletes, photos, today, navigator)
                 Screen.Account -> Unit
             }
         }
@@ -363,6 +375,7 @@ private fun HomeScreen(
     plants: PlantRepository,
     schedules: WateringScheduleRepository,
     watering: WateringRepository,
+    deletes: DeleteConflicts,
     clock: AppClock,
     refreshKey: Int,
     today: Today,
@@ -378,6 +391,9 @@ private fun HomeScreen(
     val data = produceState<HomeData?>(null, refreshKey, reload) {
         value = HomeData(plants.getAll(), schedules.getAll())
     }.value
+    // Plants deleted here whose deletion met another device's change: they are gone from the list,
+    // so they are reached from here (CF-2). Read again whenever the queue changes.
+    val heldDeletes = produceState(emptyList<DeleteConflict>(), refreshKey, reload, sync) { value = deletes.deletedPlants() }.value
 
     fun close(task: TodayTask, kind: WateringEventKind) {
         if (busy) return // a second tap before the first write finishes is dropped here; the store drops the rest
@@ -441,6 +457,11 @@ private fun HomeScreen(
             }
         }
         Section("내 식물")
+        heldDeletes.forEach { held ->
+            Card("held-delete-${held.plantId}", onClick = { navigator.open(Screen.Conflicts(held.plantId)) }, "확인하기") {
+                BasicText(deletedPlantNotice(held), style = ErrorStyle)
+            }
+        }
         if (data.plants.isEmpty()) {
             BasicText("아직 등록한 식물이 없어요. '식물 추가'로 시작해 보세요.", Modifier.testTag("plants-empty"), style = SecondaryStyle)
         }
@@ -483,6 +504,7 @@ private fun PlantDetailScreen(
     watering: WateringRepository,
     growth: GrowthRepository,
     conflicts: SyncConflicts,
+    deletes: DeleteConflicts,
     photos: GrowthPhotos,
     refreshKey: Int,
     today: Today,
@@ -500,16 +522,43 @@ private fun PlantDetailScreen(
             growth.recordsFor(plantId),
         )
     }.value
-    // CF-1: records of this plant that wait for the user's pick, read again whenever the queue changes.
+    // CF-1, CF-2, CF-3: records of this plant that wait for the user's pick, read again whenever the queue changes.
     // Only a plant with a conflict line is read at all, so the usual screen costs no extra query.
     val hasConflict = sync.anyOfPlant(plantId) == SyncState.CONFLICT
     val conflictCount = produceState(0, plantId, refreshKey, sync) {
-        value = if (hasConflict) conflicts.forPlant(plantId).size else 0
+        value = if (hasConflict) conflicts.forPlant(plantId).size + deletes.forPlant(plantId).size else 0
     }.value
     var pendingRepeat by rememberSaveable { mutableStateOf<String?>(null) }
     var repeatMessage by remember { mutableStateOf<String?>(null) }
     var deleting by remember { mutableStateOf(false) }
+    var askDeletePlant by rememberSaveable { mutableStateOf(false) }
+    var plantMessage by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+
+    fun deletePlant() {
+        if (deleting) return
+        deleting = true
+        scope.launch {
+            plantMessage = try {
+                when (val result = plants.delete(plantId)) {
+                    is PlantDeleteResult.Deleted -> {
+                        result.photoIds.forEach { photos.delete(it) }
+                        navigator.showHome()
+                        null
+                    }
+                    PlantDeleteResult.WaitsForConflict -> MESSAGE_PLANT_WAITS_FOR_CONFLICT
+                    PlantDeleteResult.NotFound -> null
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                MESSAGE_SAVE_FAILED
+            }
+            askDeletePlant = false
+            deleting = false
+            reload++
+        }
+    }
 
     fun deleteRepeat(eventId: String) {
         if (deleting) return
@@ -612,6 +661,19 @@ private fun PlantDetailScreen(
                 }
             }
             ActionButton("성장 기록 쓰기", "add-growth") { navigator.open(Screen.EditGrowth(plantId, null)) }
+            // CF-3: the plant goes with everything under it, here and on the account's other devices.
+            Section("식물 삭제")
+            if (askDeletePlant) {
+                BasicText(plantDeleteQuestion(plant.name), Modifier.testTag("delete-plant-question"), style = BodyStyle)
+                ActionButton("지우기", "confirm-delete-plant", enabled = !deleting, primary = true) { deletePlant() }
+                ActionButton("그만두기", "dismiss-delete-plant", enabled = !deleting) { askDeletePlant = false }
+            } else {
+                ActionButton("식물 삭제", "delete-plant", enabled = !deleting) {
+                    askDeletePlant = true
+                    plantMessage = null
+                }
+            }
+            plantMessage?.let { BasicText(it, Modifier.testTag("plant-message"), style = ErrorStyle) }
         }
         ActionButton("목록으로", "back") { navigator.back() }
     }
@@ -821,41 +883,57 @@ private fun EditEventScreen(
 /**
  * CF-1: each record of the plant whose change met another device's newer one on the server, with
  * both values in full. The user takes one whole value per record; nothing is merged. Picking this
- * device's value sends it again, the other device's value replaces this one here. Goes back once
- * nothing is left to pick.
+ * device's value sends it again, the other device's value replaces this one here. CF-2, CF-3: each
+ * deletion that met another device's change, with what was changed and both ways out. A plant
+ * this device deleted is reached from the home screen and shown by the server's name. Goes back
+ * once nothing is left to pick, or home when the plant is gone from this screen.
  */
 @Composable
-private fun ConflictScreen(plantId: Long, plants: PlantRepository, conflicts: SyncConflicts, today: Today, navigator: Navigator) {
+private fun ConflictScreen(
+    plantId: Long,
+    plants: PlantRepository,
+    conflicts: SyncConflicts,
+    deletes: DeleteConflicts,
+    photos: GrowthPhotos,
+    today: Today,
+    navigator: Navigator,
+) {
     var reload by remember { mutableIntStateOf(0) }
     var message by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    val plant = produceState<Plant?>(null, plantId) { value = plants.get(plantId) }.value
+    val plant = produceState<Plant?>(null, plantId, reload) { value = plants.get(plantId) }.value
     val list = produceState<List<EditConflict>?>(null, plantId, reload) { value = conflicts.forPlant(plantId) }.value
+    val deletions = produceState<List<DeleteConflict>?>(null, plantId, reload) { value = deletes.forPlant(plantId) }.value
 
-    fun pick(conflict: EditConflict, choice: ConflictChoice) {
+    fun pick(resolve: suspend () -> Boolean) {
         if (busy) return // a second tap before the first pick is saved is dropped
         busy = true
         scope.launch {
             message = try {
-                if (conflicts.resolve(conflict, choice)) null else MESSAGE_CONFLICT_GONE
+                if (resolve()) null else MESSAGE_CONFLICT_GONE
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 MESSAGE_SAVE_FAILED
             }
             busy = false
-            if (message == null && conflicts.forPlant(plantId).isEmpty()) navigator.back() else reload++
+            when {
+                message != null -> reload++
+                plants.get(plantId) == null -> navigator.showHome()
+                conflicts.forPlant(plantId).isEmpty() && deletes.forPlant(plantId).isEmpty() -> navigator.back()
+                else -> reload++
+            }
         }
     }
 
     ScreenColumn {
         Title(CONFLICT_SCREEN_TITLE)
-        plant?.let { BasicText(it.name, style = BodyStyle.copy(fontWeight = FontWeight.Bold)) }
-        BasicText(CONFLICT_SCREEN_INTRO, style = SecondaryStyle)
+        (plant?.name ?: deletions?.firstOrNull()?.plantName)?.let { BasicText(it, style = BodyStyle.copy(fontWeight = FontWeight.Bold)) }
+        if (!list.isNullOrEmpty()) BasicText(CONFLICT_SCREEN_INTRO, style = SecondaryStyle)
         message?.let { BasicText(it, Modifier.testTag("conflict-message"), style = ErrorStyle) }
-        if (list != null) {
-            if (list.isEmpty()) BasicText(CONFLICTS_NONE, Modifier.testTag("conflicts-none"), style = SecondaryStyle)
+        if (list != null && deletions != null) {
+            if (list.isEmpty() && deletions.isEmpty()) BasicText(CONFLICTS_NONE, Modifier.testTag("conflicts-none"), style = SecondaryStyle)
             list.forEachIndexed { index, conflict ->
                 Section(conflictRecordLabel(conflict.mine))
                 BasicText(
@@ -868,8 +946,20 @@ private fun ConflictScreen(plantId: Long, plants: PlantRepository, conflicts: Sy
                     Modifier.testTag("conflict-theirs-$index"),
                     style = BodyStyle,
                 )
-                ActionButton("이 기기 값 사용", "keep-mine-$index", enabled = !busy) { pick(conflict, ConflictChoice.MINE) }
-                ActionButton("다른 기기 값 사용", "take-theirs-$index", enabled = !busy) { pick(conflict, ConflictChoice.THEIRS) }
+                ActionButton("이 기기 값 사용", "keep-mine-$index", enabled = !busy) { pick { conflicts.resolve(conflict, ConflictChoice.MINE) } }
+                ActionButton("다른 기기 값 사용", "take-theirs-$index", enabled = !busy) { pick { conflicts.resolve(conflict, ConflictChoice.THEIRS) } }
+            }
+            deletions.forEachIndexed { index, conflict ->
+                Section(deleteConflictTitle(conflict.kind))
+                BasicText(deleteConflictText(conflict, today.zone), Modifier.testTag("deletion-$index"), style = BodyStyle)
+                BasicText(deleteConflictHint(conflict.kind), style = SecondaryStyle)
+                for ((choice, tag) in listOf(DeleteChoice.KEEP to "deletion-keep-$index", DeleteChoice.DELETE to "deletion-delete-$index")) {
+                    ActionButton(deleteChoiceLabel(conflict.kind, choice), tag, enabled = !busy) {
+                        pick {
+                            deletes.resolve(conflict, choice)?.also { dropped -> dropped.forEach { photos.delete(it) } } != null
+                        }
+                    }
+                }
             }
         }
         ActionButton("돌아가기", "dismiss") { navigator.back() }
