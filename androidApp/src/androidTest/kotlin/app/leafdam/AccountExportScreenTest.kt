@@ -13,7 +13,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsEnabled
-import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -79,6 +79,10 @@ private val SEOUL = TimeZone.of("Asia/Seoul")
  * save button. Two accounts share the device; the file must hold only the signed-in account's
  * records and photo. The account server is a fake that signs in a@ as A and b@ as B, and
  * [UnsentChanges.None] keeps anything from being sent.
+ *
+ * The rule is the v2 one: it continues the screen's coroutines on the main thread. The older rule
+ * continues them on the worker thread that answered (the write, the sign-in) and can apply a frame
+ * there, which Android refuses (CalledFromWrongThreadException) and which breaks the composition.
  */
 @SdkSuppress(minSdkVersion = Build.VERSION_CODES.Q) // MediaStore.Downloads
 class AccountExportScreenTest {
