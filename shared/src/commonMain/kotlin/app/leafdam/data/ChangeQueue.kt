@@ -310,6 +310,18 @@ internal interface SyncDao {
     )
     suspend fun waitsUnder(plantId: Long): Boolean
 
+    /**
+     * Whether plant [plantId]'s next change to go out, a write queued before item [seq], waits to
+     * go or to go again. A plant change held for the user's pick of a conflict holds nothing back
+     * (CF-1), and neither do the changes behind it.
+     */
+    @Query(
+        "SELECT EXISTS(SELECT 1 FROM sync_queue WHERE seq = (SELECT MIN(seq) FROM sync_queue " +
+            "WHERE table_name = 'plants' AND local_id = CAST(:plantId AS TEXT)) " +
+            "AND op = 'upsert' AND state IN ('waiting', 'failed') AND seq < :seq)",
+    )
+    suspend fun plantChangeWaitsBefore(plantId: Long, seq: Long): Boolean
+
     /** Whether a change of plant [plantId] or a record under it waits for the user's pick of a sync conflict. A photo's (409) is not picked on any screen. */
     @Query("SELECT EXISTS(SELECT 1 FROM sync_queue WHERE plant_id = :plantId AND state = 'conflict' AND table_name <> 'growth_photos')")
     suspend fun conflictUnder(plantId: Long): Boolean
@@ -739,7 +751,8 @@ class ChangeQueue(
      * Sends [userId]'s waiting changes in the order they were made, photos last, while [userId]'s
      * session is the client's. [early] also retries failed ones before their wait is over (app
      * entry, a new connection, the user asking); refused photos wait for the user. A record under a
-     * plant waits until the server has the plant, a photo until it has the photo's record. Stops at
+     * plant waits until the server has the plant and a change of the plant queued before it went,
+     * a photo until the server has the photo's record. Stops at
      * the first change that gets no answer: the rest would not get one either. Returns how many rows
      * still wait.
      */
@@ -894,10 +907,15 @@ class ChangeQueue(
         dao.failed(item.seq, attempts, nowMillis() + syncRetryDelayMillis(attempts))
     }
 
-    /** Whether the server has what [item] hangs under: the plant, and for a photo still on this device its record. */
+    /**
+     * Whether the server has what [item] hangs under: the plant, and for a photo still on this device
+     * its record. A record also waits for a change of its plant queued before it, so a plant brought
+     * back (CF-3) is back on the server before anything under it goes, also when its send failed.
+     */
     private suspend fun parentOnServer(item: SyncQueueEntity): Boolean {
         if (item.table == SyncTable.PLANTS.stored) return true
         if (dao.row(SyncTable.PLANTS.stored, item.plantId.toString())?.serverVersion == null) return false
+        if (dao.plantChangeWaitsBefore(item.plantId, item.seq)) return false
         if (item.table != SyncTable.PHOTOS.stored) return true
         val recordId = dao.photo(item.localId)?.recordId ?: return true
         return dao.row(SyncTable.GROWTH_RECORDS.stored, recordId)?.serverVersion != null

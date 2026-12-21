@@ -246,9 +246,19 @@ class DeleteConflicts(private val database: LeafdamDatabase) {
         // The plant's tombstone: the answer to the plant's own change, or the one a record's answer names.
         val tombstone = items.mapNotNull { item -> answers.getValue(item.seq).let { if (item.table == SyncTable.PLANTS.stored) it.row else it.plant } }
             .maxBy { it.version() }
+        // What else waits under the plant (saved after the conflict, or never answered) goes after the
+        // plant too, as it is; anything still waiting for the user's pick of another conflict stays.
+        val conflictRows = items.map { it.table to it.localId }.toSet()
+        val waiting = dao.itemsUnder(plantId).filter {
+            it.table != SyncTable.PLANTS.stored && it.state != SyncState.CONFLICT.stored && (it.table to it.localId) !in conflictRows
+        }
         dao.deleteItemsOf(SyncTable.PLANTS.stored, key)
         dao.confirm(SyncTable.PLANTS.stored, key, tombstone.version())
         database.queueChange(SyncTable.PLANTS, plantId, key) // first, so the plant is back before its records go
+        waiting.forEach {
+            dao.delete(it.seq)
+            dao.insert(it.copy(seq = 0))
+        }
         for (item in items.filter { it.table != SyncTable.PLANTS.stored }.distinctBy { it.table to it.localId }) {
             val answer = answers.getValue(item.seq)
             val row = answer.row
