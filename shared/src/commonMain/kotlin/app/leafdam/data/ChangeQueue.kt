@@ -444,7 +444,8 @@ internal suspend fun LeafdamDatabase.queuePlantDelete(plantId: Long) {
     val key = plantId.toString()
     // A photo upload the server refused for good, or that lost to another device's photo on its
     // record (409), waits for the user, who can no longer act on it: it goes, so the plant's deletion
-    // does not wait for it. The server deletes the plant's photos with the plant.
+    // does not wait for it. One that loses only when it goes again is set aside then (ChangeQueue.send).
+    // The server deletes the plant's photos with the plant.
     val stuck = setOf(SyncState.REJECTED.stored, SyncState.CONFLICT.stored)
     dao.itemsUnder(plantId).filter { it.table == SyncTable.PHOTOS.stored && it.state in stuck }.forEach {
         dao.delete(it.seq)
@@ -706,10 +707,10 @@ class ChangeQueue(
                     else -> dao.conflict(item.seq, outcome.answer)
                 }
                 // The record already has another live photo on the server, put there by another device.
-                is WriteOutcome.Refused -> if (item.table == SyncTable.PHOTOS.stored && outcome.status == 409) {
-                    dao.conflict(item.seq, """{"status":"conflict","row":null}""")
-                } else {
-                    failed(item)
+                is WriteOutcome.Refused -> when {
+                    item.table != SyncTable.PHOTOS.stored || outcome.status != 409 -> failed(item)
+                    setAside(item) -> Unit
+                    else -> dao.conflict(item.seq, """{"status":"conflict","row":null}""")
                 }
                 WriteOutcome.Unreachable -> {
                     failed(item)
@@ -744,10 +745,11 @@ class ChangeQueue(
     }
 
     /**
-     * A change sent before the user deleted its plant here met another device's change. It is not
+     * A change sent before the user deleted its plant here met another device's change: another
+     * version of the row, or for a photo another device's photo on its record (409). It is not
      * shown as a conflict of a record that is gone: a sent deletion goes back to being carried, any
      * other change is dropped, and the known version stays as it was. The plant's deletion then
-     * carries the old version, so the server refuses it and the user is asked about the plant.
+     * goes; when it carries an old version the server refuses it and the user is asked about the plant.
      */
     private suspend fun setAside(item: SyncQueueEntity): Boolean {
         if (item.table == SyncTable.PLANTS.stored && item.op == SyncOp.DELETE.stored) return false
