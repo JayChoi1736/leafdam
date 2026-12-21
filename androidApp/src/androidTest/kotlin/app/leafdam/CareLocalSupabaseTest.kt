@@ -69,7 +69,9 @@ import org.junit.Test
  * the test with its own Room file and session. X's schedules and completion reach the server's new
  * tables and Y; Y's cancel and Y's plant deletion (which carries the care rows as `children`) reach
  * the server and X; another account reads none of it. A third client Z deletes a plant that Y then
- * brings back (CF-3): the plant reaches the server before the care Y saved after the conflict. Needs
+ * brings back (CF-3): the plant reaches the server before the care Y saved after the conflict, a
+ * refusal whose answer was lost does not come back as a conflict, and a schedule Y changed while the
+ * conflict waited goes on the version the plant's return gave it. Needs
  * server settings in the build; scripts/e2e_local.sh provides them and fails on a skip.
  */
 class CareLocalSupabaseTest {

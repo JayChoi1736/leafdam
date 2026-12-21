@@ -347,6 +347,7 @@ class FakeSyncServer(session: String?) : SyncServer {
                 answerJson("conflict", current, *listOfNotNull(liveChildren).toTypedArray())
             liveChildren != null && !knowsAllLive(key.second, children?.jsonObject) -> answerJson("conflict", current, liveChildren)
             else -> {
+                var revived: Pair<String, JsonElement>? = null
                 if (delete) {
                     val at = nextDeletedAt()
                     if (table == "plants") liveUnder(key.second, withPhotos = true).forEach { tombstone(it, at) }
@@ -358,20 +359,27 @@ class FakeSyncServer(session: String?) : SyncServer {
                             rowData + ("server_version" to JsonPrimitive((current?.version() ?: 0) + 1)) + ("deleted_at" to JsonNull),
                     )
                     // A plant comes back with what was deleted together with it (the same deleted_at); an
-                    // uploaded photo only while its object is still there.
+                    // uploaded photo only while its object is still there. The answer lists those rows.
                     if (revivedFrom != null) {
                         val recordIds = rows.filter { (k, row) -> k.first == "growth_records" && row.text("plant_id") == key.second }.keys.map { it.second }
+                        val back = mutableListOf<Pair<String, String>>()
                         for ((k, row) in rows.entries.toList()) {
                             val under = if (k.first == "growth_photos") row.text("record_id") in recordIds else k.first in CHILD_TABLES && row.text("plant_id") == key.second
                             val objectGone = k.first == "growth_photos" && row.text("upload_state") == "uploaded" &&
                                 (row.text("object_path") ?: "${row.text("user_id")}/${k.second}") !in objects
                             if (under && row.text("deleted_at") == revivedFrom && !objectGone) {
                                 rows[k] = JsonObject(row + ("deleted_at" to JsonNull) + ("server_version" to JsonPrimitive(row.version() + 1)))
+                                back += k
+                            }
+                        }
+                        revived = "revived" to buildJsonObject {
+                            for (child in CHILD_TABLES + "growth_photos") {
+                                put(child, JsonArray(back.filter { it.first == child }.sortedBy { it.second }.map { rows.getValue(it) }))
                             }
                         }
                     }
                 }
-                answerJson("applied", rows.getValue(key))
+                answerJson("applied", rows.getValue(key), *listOfNotNull(revived).toTypedArray())
             }
         }
         answers[session to requestId] = request to answer

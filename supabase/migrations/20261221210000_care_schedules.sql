@@ -107,6 +107,8 @@ $$;
 -- session check in 20261221180000_withdrawal.sql), with the three new tables added to the tables
 -- it writes, to children, to the live records a plant delete is judged against, and to what a plant
 -- delete tombstones and a revive brings back. public.sync_write is unchanged and calls this.
+-- A revive's answer also lists the rows it brought back (revived: {table: [row]}, every child
+-- table and growth_photos), so the device knows their versions (CF-3).
 --
 -- Runs as its owner so clients need no write privilege on the tables. Every statement is
 -- therefore scoped to the caller's user_id by hand; row level security does not apply here.
@@ -134,6 +136,7 @@ declare
   written jsonb;
   answer jsonb;
   live jsonb;
+  revived jsonb;
   old_deleted timestamptz;
   cols text;
   vals text;
@@ -344,25 +347,40 @@ begin
           into written using uid, row_id, row_data - array['created_at', 'updated_at', 'server_version', 'deleted_at'];
 
         if old_deleted is not null then
-          -- The plant was a tombstone: bring back what was deleted together with it.
-          update public.watering_schedules t set deleted_at = null
-           where t.user_id = uid and t.plant_id = row_id and t.deleted_at = old_deleted;
-          update public.care_events t set deleted_at = null
-           where t.user_id = uid and t.plant_id = row_id and t.deleted_at = old_deleted;
-          update public.growth_records t set deleted_at = null
-           where t.user_id = uid and t.plant_id = row_id and t.deleted_at = old_deleted;
-          update public.growth_photos t set deleted_at = null
-           where t.user_id = uid and t.deleted_at = old_deleted
-             and t.record_id in (select g.id from public.growth_records g where g.user_id = uid and g.plant_id = row_id)
-             and (t.upload_state <> 'uploaded'
-                  or exists (select from storage.objects o
-                              where o.bucket_id = 'growth-photos' and o.name = t.object_path));
-          update public.fertilizing_schedules t set deleted_at = null
-           where t.user_id = uid and t.plant_id = row_id and t.deleted_at = old_deleted;
-          update public.repotting_schedules t set deleted_at = null
-           where t.user_id = uid and t.plant_id = row_id and t.deleted_at = old_deleted;
-          update public.care_completions t set deleted_at = null
-           where t.user_id = uid and t.plant_id = row_id and t.deleted_at = old_deleted;
+          -- The plant was a tombstone: bring back what was deleted together with it, and list those
+          -- rows in the answer (revived), so the device knows the version each one has now.
+          with r as (update public.watering_schedules t set deleted_at = null
+                      where t.user_id = uid and t.plant_id = row_id and t.deleted_at = old_deleted
+                      returning to_jsonb(t) j)
+          select jsonb_build_object('watering_schedules', coalesce(jsonb_agg(r.j order by r.j ->> 'id'), '[]')) into revived from r;
+          with r as (update public.care_events t set deleted_at = null
+                      where t.user_id = uid and t.plant_id = row_id and t.deleted_at = old_deleted
+                      returning to_jsonb(t) j)
+          select revived || jsonb_build_object('care_events', coalesce(jsonb_agg(r.j order by r.j ->> 'id'), '[]')) into revived from r;
+          with r as (update public.growth_records t set deleted_at = null
+                      where t.user_id = uid and t.plant_id = row_id and t.deleted_at = old_deleted
+                      returning to_jsonb(t) j)
+          select revived || jsonb_build_object('growth_records', coalesce(jsonb_agg(r.j order by r.j ->> 'id'), '[]')) into revived from r;
+          with r as (update public.growth_photos t set deleted_at = null
+                      where t.user_id = uid and t.deleted_at = old_deleted
+                        and t.record_id in (select g.id from public.growth_records g where g.user_id = uid and g.plant_id = row_id)
+                        and (t.upload_state <> 'uploaded'
+                             or exists (select from storage.objects o
+                                         where o.bucket_id = 'growth-photos' and o.name = t.object_path))
+                      returning to_jsonb(t) j)
+          select revived || jsonb_build_object('growth_photos', coalesce(jsonb_agg(r.j order by r.j ->> 'id'), '[]')) into revived from r;
+          with r as (update public.fertilizing_schedules t set deleted_at = null
+                      where t.user_id = uid and t.plant_id = row_id and t.deleted_at = old_deleted
+                      returning to_jsonb(t) j)
+          select revived || jsonb_build_object('fertilizing_schedules', coalesce(jsonb_agg(r.j order by r.j ->> 'id'), '[]')) into revived from r;
+          with r as (update public.repotting_schedules t set deleted_at = null
+                      where t.user_id = uid and t.plant_id = row_id and t.deleted_at = old_deleted
+                      returning to_jsonb(t) j)
+          select revived || jsonb_build_object('repotting_schedules', coalesce(jsonb_agg(r.j order by r.j ->> 'id'), '[]')) into revived from r;
+          with r as (update public.care_completions t set deleted_at = null
+                      where t.user_id = uid and t.plant_id = row_id and t.deleted_at = old_deleted
+                      returning to_jsonb(t) j)
+          select revived || jsonb_build_object('care_completions', coalesce(jsonb_agg(r.j order by r.j ->> 'id'), '[]')) into revived from r;
         end if;
       end if;
 
@@ -374,6 +392,9 @@ begin
                                      'row', current_row);
       else
         answer := jsonb_build_object('status', 'applied', 'server_version', written -> 'server_version', 'row', written);
+        if revived is not null then
+          answer := answer || jsonb_build_object('revived', revived);
+        end if;
       end if;
     end if;
   end if;

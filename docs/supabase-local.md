@@ -135,7 +135,7 @@ supabase stop       # 컨테이너를 내린다
 
 ## 테스트
 
-pgTAP 파일. AC 사례 번호는 [account-data-boundary.md](account-data-boundary.md) 5장, SYNC 사례는 [sync-acceptance-scenarios.md](sync-acceptance-scenarios.md)다. 사진 저장 규칙의 `photo_storage.test.sql`(29개)은 [photo-storage.md](photo-storage.md)에, 비료·분갈이 표의 `care_schedules.test.sql`(62개)은 [care-schedules.md](care-schedules.md)에 있다.
+pgTAP 파일. AC 사례 번호는 [account-data-boundary.md](account-data-boundary.md) 5장, SYNC 사례는 [sync-acceptance-scenarios.md](sync-acceptance-scenarios.md)다. 사진 저장 규칙의 `photo_storage.test.sql`(29개)은 [photo-storage.md](photo-storage.md)에, 비료·분갈이 표의 `care_schedules.test.sql`(66개)은 [care-schedules.md](care-schedules.md)에 있다.
 
 `supabase/tests/database/owner_access.test.sql`(73개):
 
@@ -160,14 +160,14 @@ pgTAP 파일. AC 사례 번호는 [account-data-boundary.md](account-data-bounda
 | 요청 기록 | 반영과 충돌은 기록되고 오류는 기록되지 않는다. 다른 내용의 `request_id` 재사용은 거부되므로 충돌 뒤 쓰기는 새 `request_id`가 필요하다. `request_id`는 계정별이다. 계정을 지우면 기록도 지워진다 |
 | 거부 | 소유자 없음·남의 소유자, 모르는 테이블·열, 잘못된 `op`, 버전 없는 삭제, `deleted_at`을 넣은 `upsert`, `id` 없음, 제약 위반 |
 
-`supabase/tests/database/delete_conflicts.test.sql`(70개):
+`supabase/tests/database/delete_conflicts.test.sql`(71개):
 
 | 사례 | 확인하는 것 |
 | --- | --- |
 | 구조 | `sync_write`는 `children`을 받는 여섯 인자 형태 하나뿐이다(다섯 인자 형태는 없다). 소유자 권한과 빈 `search_path`를 유지하고 `authenticated`만 실행할 수 있다 |
 | SYNC-07, SYNC-08 | 이력 하나의 삭제 대 수정. 삭제 표식 뒤 오래된 수정은 표식 행이 담긴 `conflict`이고 표식 버전으로 되살리면 같은 `id`·다음 버전이며 `read_own_rows`에 살아 있다. 다른 기기 수정 뒤 오래된 버전의 삭제는 살아 있는 행이 담긴 `conflict`, 받은 버전으로 삭제하면 표식이 찍힌다 |
 | CF-3, SYNC-09 | 식물 삭제. 정확한 `children`이면 식물·일정·이력·성장 기록·사진이 같은 `deleted_at`으로 표식이 되고 버전이 1씩 오른다. `children`이 `null`인데 살아 있는 하위 행이 있거나, 모르는 하위 행이 있거나, 버전이 다르면 살아 있는 하위 행 목록이 담긴 `conflict`이고 아무것도 지워지지 않는다. 식물 버전이 오래되면 그 `conflict`에도 살아 있는 하위 행 목록이 붙는다. 이미 삭제된 하위 행의 항목과 없는 행의 항목은 무시하고, 살아 있는 하위 행이 없으면 `null`로 삭제된다 |
-| CF-2 | 삭제된 식물 아래 일정·이력·성장 기록·사진을 만들거나 고치거나 지우면 `plant`가 담긴 `conflict`이고 아무것도 쓰지 않는다(남의 계정은 외래 키 오류). 식물을 되살리면 함께 삭제된 하위 행이 버전 +1로 살아나고, 따로 먼저 지운 이력과 객체가 사라진 `uploaded` 사진은 표식으로 남는다. 되살린 뒤 하위 행 생성은 반영된다 |
+| CF-2 | 삭제된 식물 아래 일정·이력·성장 기록·사진을 만들거나 고치거나 지우면 `plant`가 담긴 `conflict`이고 아무것도 쓰지 않는다(남의 계정은 외래 키 오류). 식물을 되살리면 함께 삭제된 하위 행이 버전 +1로 살아나고, 따로 먼저 지운 이력과 객체가 사라진 `uploaded` 사진은 표식으로 남는다. 되살리기의 `applied` 응답은 살아난 행을 표마다 `revived`에 담는다(CF-3: 기기가 그 버전 위에 대기 변경을 올린다). 되살린 뒤 하위 행 생성은 반영된다 |
 | `children` | 식물 삭제가 아닌 요청, 배열, 세 테이블 밖의 키, 숫자가 아니거나 정수가 아닌 버전, uuid가 아닌 `id`는 400(`22023`). 소유자 검사가 먼저다 |
 | 요청 기록 | 같은 식물 삭제를 다시 보내면 기록한 응답이고, 같은 `request_id`에 다른 `children`(없음 포함)은 거부한다. `children`이 생기기 전에 기록한 요청은 `children: null`로 다시 보내도 기록한 응답을 받는다 |
 | 보관 | 삭제 표식은 지워지지 않고 `read_own_rows`에 나온다. 계정을 지우면 함께 지워진다 |

@@ -336,6 +336,13 @@ internal interface SyncDao {
     @Query("UPDATE sync_queue SET request = NULL, state = 'waiting', attempts = 0, next_attempt_at_epoch_ms = 0, answer = NULL WHERE seq = :seq")
     suspend fun unsend(seq: Long)
 
+    /** Item [seq] goes again as a new change: [requestId], and a request made again on its next send. */
+    @Query(
+        "UPDATE sync_queue SET request_id = :requestId, request = NULL, state = 'waiting', attempts = 0, " +
+            "next_attempt_at_epoch_ms = 0, answer = NULL WHERE seq = :seq",
+    )
+    suspend fun remake(seq: Long, requestId: String)
+
     /** Plant deletions of the active partition's account that the server answered with a conflict (the plants are gone here). */
     @Query(
         "SELECT * FROM sync_queue WHERE state = 'conflict' AND table_name = 'plants' AND op = 'delete' " +
@@ -758,6 +765,7 @@ class ChangeQueue(
      */
     suspend fun send(userId: String, early: Boolean): Int = sending.withLock {
         val tried = mutableSetOf<Long>()
+        val remade = mutableSetOf<Long>()
         while (true) {
             val now = nowMillis()
             val item = dao.heads(userId).sortedBy { it.table == SyncTable.PHOTOS.stored }.firstOrNull { item ->
@@ -777,10 +785,15 @@ class ChangeQueue(
             val deletes = request["op"]?.jsonPrimitive?.content == SyncOp.DELETE.stored
             when (val outcome = server.write(item.requestId, request)) {
                 is WriteOutcome.Answered -> when {
-                    outcome.applied -> settled(item, deletes, checkNotNull(outcome.serverVersion))
+                    outcome.applied -> settled(item, deletes, checkNotNull(outcome.serverVersion), outcome.answer)
                     // Nothing to choose: the server already has what this change asked for (SYNC-05).
-                    outcome.serverVersion != null && alreadyOnServer(request, outcome.answer) -> settled(item, deletes, outcome.serverVersion)
+                    outcome.serverVersion != null && alreadyOnServer(request, outcome.answer) -> settled(item, deletes, outcome.serverVersion, outcome.answer)
                     setAside(item) -> Unit
+                    // Remade (once a round): it goes again at once as a new request.
+                    item.seq !in remade && refusedBeforeThePlantCameBack(item, outcome.answer) -> {
+                        remade += item.seq
+                        tried -= item.seq
+                    }
                     else -> dao.conflict(item.seq, outcome.answer)
                 }
                 is WriteOutcome.Refused -> when {
@@ -806,13 +819,35 @@ class ChangeQueue(
     /**
      * [item] is on the server at [version]: the row is confirmed there, or forgotten once its request
      * [deletes] it there (a deletion, or a photo removed from this device; a plant with everything under it).
+     * A plant brought back takes the rows its [answer] lists as brought back with it (CF-3, [confirmRevived]).
      */
-    private suspend fun settled(item: SyncQueueEntity, deletes: Boolean, version: Long) = database.write {
+    private suspend fun settled(item: SyncQueueEntity, deletes: Boolean, version: Long, answer: String) = database.write {
         dao.delete(item.seq)
         when {
-            !deletes -> dao.confirm(item.table, item.localId, version)
+            !deletes -> {
+                dao.confirm(item.table, item.localId, version)
+                if (item.table == SyncTable.PLANTS.stored) database.confirmRevived(answer)
+            }
             item.table == SyncTable.PLANTS.stored -> database.forgetDeletedPlant(item.plantId)
             else -> dao.forgetRow(item.table, item.localId)
+        }
+    }
+
+    /**
+     * CF-3. Whether [item]'s conflict [answer] refused it because its plant was deleted, at a plant
+     * version older than the one this device knows now. The plant came back after that answer, which
+     * a resend gets again because the server keeps one answer per request_id (the first answer was
+     * lost). Nothing was written for it, so it is remade as a new change: a new request_id, its request
+     * made from the row as it is now. A refusal at the plant version this device knows, or a newer
+     * one, is a deletion the user has to see.
+     */
+    private suspend fun refusedBeforeThePlantCameBack(item: SyncQueueEntity, answer: String): Boolean {
+        val refusedAt = deletedPlantVersionOf(answer) ?: return false
+        return database.write {
+            val known = dao.row(SyncTable.PLANTS.stored, item.plantId.toString())?.serverVersion
+            if (known == null || refusedAt >= known || dao.item(item.seq)?.requestId != item.requestId) return@write false
+            dao.remake(item.seq, newUuid())
+            true
         }
     }
 

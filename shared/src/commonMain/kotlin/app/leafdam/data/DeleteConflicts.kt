@@ -87,6 +87,33 @@ internal fun deleteConflictKind(table: String, op: String, answer: String): Dele
 }
 
 /**
+ * The version of the deleted plant that a conflict [answer] names (`plant`, a tombstone): the
+ * answer refused a change under the plant because the plant was deleted. Null for any other answer.
+ */
+internal fun deletedPlantVersionOf(answer: String): Long? = try {
+    answerOf(answer).plant?.takeIf { it.isTombstone() }?.version()
+} catch (e: Exception) {
+    null
+}
+
+/**
+ * CF-3. A plant brought back on the server brings back, one version up, what was deleted together
+ * with it, and the answer lists those rows (`revived`). A row with a change waiting here takes that
+ * version, so the change goes on it as this device's record (식물 되살리기 sends this device's records
+ * after the plant) and does not meet the plant's return as another device's change. Rows with
+ * nothing waiting are left to the pull.
+ */
+internal suspend fun LeafdamDatabase.confirmRevived(answer: String) {
+    val revived = Json.parseToJsonElement(answer).jsonObject["revived"] as? JsonObject ?: return
+    for ((table, rows) in revived) {
+        for (row in rows.jsonArray.map { it.jsonObject }) {
+            val local = pullDao().localIdOf(table, row.getValue("id").jsonPrimitive.content) ?: continue
+            if (pullDao().queued(table, local)) syncDao().confirm(table, local, row.version())
+        }
+    }
+}
+
+/**
  * Deletion conflicts of the active partition and the user's pick (CF-2, CF-3; docs/sync-conflicts.md).
  * Each pick is one transaction; what has to reach the other devices goes into the change queue.
  */
