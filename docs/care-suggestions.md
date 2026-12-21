@@ -44,4 +44,4 @@
 | `CycleSuggestionsTest`, `SuggestionTextTest` (shared, 호스트) | `./gradlew :shared:testAndroidHostTest` | 달별 계절, 규칙마다 맞는 경우와 경계 바로 밖, 계절 보정, 최대·최소, 종류별 우선순위, CS-3의 취소·같은 날·다른 주기·미루기·옛 기록 제외, 다음 예정일, 승인한 값으로 다시 계산하면 제안 없음, 문구 |
 | `CycleSuggestionSyncTest` (shared, 기기) | `./gradlew :shared:api34AndroidDeviceTest` | 가짜 서버와 두 기기. 거절: 두 기기 일정·큐·서버 행과 버전 그대로. 승인: 종류마다 변경 1건이 가고 다른 기기가 같은 주기·예정일을 받음. 계산 뒤 다른 기기가 바꾼 일정에는 적용하지 않고 아무것도 쓰지 않음. 일정이 없으면 적용하지 않음 |
 | `CycleSuggestionTest` (app, 기기) | `./gradlew :androidApp:api34DebugAndroidTest` | 화면: 일정 없는 식물 안내, 흙 상태·계절과 제안·근거 문구, 거절 뒤 일정 그대로(재시작 뒤에도), 승인 뒤 상세·오늘 할 일·재시작 반영, 화면 재생성 뒤 고른 흙 상태와 답한 종류 유지, 아래에서 바뀐 일정은 덮어쓰지 않음, 승인한 물주기 제안에 알림 시각이 따라감 |
-| `SuggestionLocalSupabaseTest` | `scripts/e2e_local.sh SuggestionLocalSupabaseTest` | 로컬 Supabase와 에뮬레이터. 거절 뒤 서버 행이 그대로이고 두 번째 기기가 받을 것이 없음. 세 종류를 승인하면 서버 행이 새 값·버전 2가 되고 두 번째 기기가 같은 세 일정을 받음 |
+| `SuggestionLocalSupabaseTest` | `scripts/e2e_local.sh SuggestionLocalSupabaseTest` | 로컬 Supabase와 에뮬레이터. 거절 뒤 앱 기기의 세 일정과 서버 행이 그대로이고 두 번째 기기가 받을 것이 없음. 세 종류를 승인하면 서버 행이 새 값·버전 2가 되고 두 번째 기기가 같은 세 일정을 받아 앱 기기와 같음 |
