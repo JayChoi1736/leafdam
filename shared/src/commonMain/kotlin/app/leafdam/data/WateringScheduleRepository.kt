@@ -19,11 +19,28 @@ class WateringScheduleRepository(private val database: LeafdamDatabase) {
      * plant is not in the active partition. Rejects an interval below one day.
      */
     suspend fun save(schedule: WateringSchedule) {
+        store(schedule, expected = null)
+    }
+
+    /**
+     * Stores [replacement] only while the plant's stored schedule still equals [expected]; returns false
+     * and changes nothing otherwise (no schedule, or it changed since [expected] was read). Same checks
+     * and change queue as [save], in one transaction.
+     */
+    suspend fun replace(expected: WateringSchedule, replacement: WateringSchedule): Boolean {
+        require(expected.plantId == replacement.plantId) { "A schedule is replaced by one of the same plant" }
+        return store(replacement, expected)
+    }
+
+    /** [save] and [replace]: [expected] null stores [schedule] whatever is stored. False: [expected] is not what is stored. */
+    private suspend fun store(schedule: WateringSchedule, expected: WateringSchedule?): Boolean {
         require(schedule.intervalDays >= 1) { "Watering interval must be at least 1 day" }
-        database.write {
+        return database.write {
+            if (expected != null && scheduleFor(schedule.plantId) != expected) return@write false
             checkNotNull(plants.getById(schedule.plantId)) { "No plant with id ${schedule.plantId}" }
             dao.upsert(WateringScheduleEntity(schedule.plantId, schedule.intervalDays, schedule.nextDueEpochDay))
             database.queueChange(SyncTable.SCHEDULES, schedule.plantId, schedule.plantId.toString())
+            true
         }
     }
 
