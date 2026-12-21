@@ -55,12 +55,20 @@ report() {
   echo "$file"
 }
 
+# raw <name> <xml>: a report written as given.
+raw() {
+  printf '%s\n' "$2" > "$tmp/$1.xml"
+  echo "$tmp/$1.xml"
+}
+
 failures=0
-# check <case> <exit> <line> <report> <entry>...: E2E_SOURCES is the fixture unless sources="" (repository).
+# check <case> <exit> <line> <report> <entry>...: E2E_SOURCES is the fixture unless sources="" (repository),
+# E2E_ARGS is $args. SUPABASE_BIN=false: a case that reaches the stack fails instead of starting one.
 check() {
   local name=$1 want_exit=$2 want_line=$3 xml=$4 out code=0 all_pass=0 want_all_pass=0
   shift 4
-  out=$(E2E_REPORT=$xml E2E_SOURCES=${sources-$tmp/src} "$root/scripts/e2e_local.sh" "$@" 2>&1) || code=$?
+  out=$(E2E_REPORT=$xml E2E_SOURCES=${sources-$tmp/src} E2E_ARGS=${args-} SUPABASE_BIN=false \
+    "$root/scripts/e2e_local.sh" "$@" 2>&1) || code=$?
   if printf '%s\n' "$out" | grep -qx 'ALL PASS'; then all_pass=1; fi
   if [ "$want_exit" = 0 ]; then want_all_pass=1; fi
   if [ "$code" = "$want_exit" ] && [ "$all_pass" = "$want_all_pass" ] && printf '%s\n' "$out" | grep -qxF "$want_line"; then
@@ -94,6 +102,55 @@ check "a class without a source file" 1 "MissingTest: unknown (0/0)" "$all" Miss
 check "a failed test outside the requested ones" 1 "FakeTest: passed (3/3)" \
   "$(report other FakeTest#first FakeTest#second FakeTest#third OtherTest#only=failed)" FakeTest
 check "no report" 1 "no test report ($tmp/none.xml, gradle exit 0)" "$tmp/none.xml" FakeTest
+
+# QA on 1104201: a valid report whose <failure> starts on the <testcase> line (Kanban attachment
+# qa-1104201-inline-child.xml) passed. The report is read as XML, so line layout does not matter.
+sources="" check "QA reproduction: a failure on the testcase's line" 1 \
+  "AccountSwitchTest#switchingAccountsShowsOnlyTheSignedInAccountsPlantsTodayAndHistory: failed (1/1)" \
+  "$(raw qa-inline '<?xml version="1.0" encoding="UTF-8"?>
+<testsuites tests="1" failures="1" errors="0" skipped="0">
+<testsuite name="app.leafdam.AccountSwitchTest" tests="1" failures="1" errors="0" skipped="0">
+<testcase name="switchingAccountsShowsOnlyTheSignedInAccountsPlantsTodayAndHistory" classname="app.leafdam.AccountSwitchTest" time="1.0"><failure message="synthetic assertion">assertion failed</failure>
+</testcase>
+</testsuite>
+</testsuites>')" "AccountSwitchTest#switchingAccountsShowsOnlyTheSignedInAccountsPlantsTodayAndHistory"
+check "a whole report on one line with a skipped test" 1 "FakeTest: skipped (3/3)" \
+  "$(raw one-line '<testsuites><testsuite name="app.leafdam.FakeTest" tests="3" failures="0" errors="0" skipped="1"><testcase name="first" classname="app.leafdam.FakeTest"/><testcase name="second" classname="app.leafdam.FakeTest"><skipped/></testcase><testcase name="third" classname="app.leafdam.FakeTest"></testcase></testsuite></testsuites>')" \
+  FakeTest
+check "a failure whose text holds a testcase tag" 1 "FakeTest#first: failed (1/1)" \
+  "$(raw cdata '<testsuites><testsuite name="app.leafdam.FakeTest" tests="1" failures="1">
+<testcase name="first" classname="app.leafdam.FakeTest"><failure><![CDATA[expected
+<testcase name="first" classname="app.leafdam.FakeTest" />
+]]></failure></testcase>
+</testsuite></testsuites>')" "FakeTest#first"
+check "a report that is not XML" 1 "report rejected: not readable as XML" \
+  "$(raw cut '<testsuites><testsuite name="app.leafdam.FakeTest"><testcase name="first" classname="app.leafdam.FakeTest" />')" \
+  "FakeTest#first"
+check "a suite that counts a failure its test cases do not have" 1 \
+  "report rejected: app.leafdam.FakeTest says failures=\"1\", its test cases 0" \
+  "$(raw counts '<testsuites><testsuite name="app.leafdam.FakeTest" tests="1" failures="1"><testcase name="first" classname="app.leafdam.FakeTest" /></testsuite></testsuites>')" \
+  "FakeTest#first"
+check "an error outside a test case" 1 "report rejected: an <error> outside a test case" \
+  "$(raw crash '<testsuites><testsuite name="app.leafdam.FakeTest" tests="1"><testcase name="first" classname="app.leafdam.FakeTest" /><error message="Process crashed." /></testsuite></testsuites>')" \
+  "FakeTest#first"
+check "a result element the verdict does not know" 1 "report rejected: FakeTest#first has a <flakyFailure>" \
+  "$(raw flaky '<testsuites><testsuite name="app.leafdam.FakeTest" tests="1"><testcase name="first" classname="app.leafdam.FakeTest"><flakyFailure /></testcase></testsuite></testsuites>')" \
+  "FakeTest#first"
+
+# QA on 1104201: E2E_ARGS=log=true made the runner report every test as passed without running it.
+# E2E_ARGS takes only the arguments the tests read; the runner's own (log, class, size, ...) are refused.
+refused="(only legacyEmail, legacyPassword, legacyPath)"
+args="log=true" check "QA reproduction: the runner's log-only mode" 1 \
+  "E2E_ARGS: log=true is not a test argument $refused" "$all" FakeTest
+args="class=app.leafdam.FakeTest#first" check "narrowing the run through E2E_ARGS" 1 \
+  "E2E_ARGS: class=app.leafdam.FakeTest#first is not a test argument $refused" "$all" FakeTest
+args="legacyEmail=a@example.com legacyPath=u/p.jpg" check "the photo upgrade's arguments" 0 \
+  "FakeTest: passed (3/3)" "$all" FakeTest
+
+check "an empty test name" 1 "not a test: '' (Class or Class#method)" "$all" ""
+check "two classes in one argument" 1 "not a test: 'FakeTest,OtherTest' (Class or Class#method)" \
+  "$all" "FakeTest,OtherTest"
+check "fixture sources on a real run" 1 "E2E_SOURCES only applies with E2E_REPORT" "" FakeTest
 
 if [ "$failures" != 0 ]; then
   echo "$failures case(s) failed"
