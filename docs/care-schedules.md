@@ -2,7 +2,7 @@
 
 물주기와 같은 방식으로 식물마다 비료 일정과 분갈이 일정을 하나씩 두고, 완료하면 이력을 남긴다. 기기에 먼저 저장하고 로그인한 계정이면 같은 변경 큐로 서버에 보낸다([sync-push.md](sync-push.md)). 날짜 규칙은 물주기의 WD-1~WD-7을 그대로 쓴다([watering-actions.md](watering-actions.md). 원 명세 `watering-date-timezone-rules.md`는 별도 문서 브랜치에 있다).
 
-범위 밖: 관리 주기 제안(후속 카드), 비료·분갈이 알림(오늘 할 일에만 보인다. 물주기 알림 정책 NP는 그대로다), 미루기·건너뛰기·정정.
+범위 밖: 비료·분갈이 알림(오늘 할 일에만 보인다. 물주기 알림 정책 NP는 그대로다), 미루기·건너뛰기·정정. 관리 주기 제안은 [care-suggestions.md](care-suggestions.md)에 있다.
 
 ## 규칙
 

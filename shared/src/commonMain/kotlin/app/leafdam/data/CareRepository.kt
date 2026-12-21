@@ -92,13 +92,32 @@ class CareRepository(private val database: LeafdamDatabase) {
      * which the server would refuse.
      */
     suspend fun saveSchedule(schedule: CareSchedule) {
+        storeSchedule(schedule, expected = null)
+    }
+
+    /**
+     * Stores [replacement] only while the plant's stored schedule of that type still equals [expected];
+     * returns false and changes nothing otherwise (no schedule, or it changed since [expected] was
+     * read). Same checks and change queue as [saveSchedule], in one transaction.
+     */
+    suspend fun replaceSchedule(expected: CareSchedule, replacement: CareSchedule): Boolean {
+        require(expected.plantId == replacement.plantId && expected.type == replacement.type) {
+            "A schedule is replaced by one of the same plant and type"
+        }
+        return storeSchedule(replacement, expected)
+    }
+
+    /** [saveSchedule] and [replaceSchedule]: [expected] null stores [schedule] whatever is stored. False: [expected] is not what is stored. */
+    private suspend fun storeSchedule(schedule: CareSchedule, expected: CareSchedule?): Boolean {
         require(schedule.intervalDays in 1..schedule.type.maxIntervalDays) {
             "${schedule.type} interval must be 1..${schedule.type.maxIntervalDays} days"
         }
-        database.write {
+        return database.write {
+            if (expected != null && scheduleFor(schedule.plantId, schedule.type) != expected) return@write false
             checkNotNull(plants.getById(schedule.plantId)) { "No plant with id ${schedule.plantId}" }
             dao.upsertSchedule(CareScheduleEntity(schedule.plantId, schedule.type.stored, schedule.intervalDays, schedule.nextDueEpochDay))
             database.queueChange(schedule.type.scheduleTable, schedule.plantId, schedule.plantId.toString())
+            true
         }
     }
 
