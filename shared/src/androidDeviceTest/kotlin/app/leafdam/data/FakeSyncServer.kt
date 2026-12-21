@@ -105,6 +105,10 @@ class FakeSyncServer(session: String?) : SyncServer {
     @Volatile
     var failPhotoWritesWith: Int? = null
 
+    /** The server answers plant writes (plants) with this HTTP error and writes nothing; other writes go through. */
+    @Volatile
+    var failPlantWritesWith: Int? = null
+
     /** A broken server: reads answer with every account's rows, not only the session's. */
     @Volatile
     var readsLeakOtherAccounts = false
@@ -189,6 +193,7 @@ class FakeSyncServer(session: String?) : SyncServer {
     private fun writeNow(session: String?, requestId: String, request: JsonObject): WriteOutcome {
         failWith?.let { return WriteOutcome.Refused(it) }
         if (request["table_name"]?.jsonPrimitive?.content == "growth_photos") failPhotoWritesWith?.let { return WriteOutcome.Refused(it) }
+        if (request["table_name"]?.jsonPrimitive?.content == "plants") failPlantWritesWith?.let { return WriteOutcome.Refused(it) }
         received += requestId to request
         val answer = judge(session, requestId, request) ?: return WriteOutcome.Refused(lastRefusal)
         if (loseNextAnswer) {

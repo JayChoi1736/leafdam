@@ -22,8 +22,12 @@ import app.leafdam.auth.ServerConfig
 import app.leafdam.data.AccountPartitions
 import app.leafdam.data.AndroidGrowthPhotos
 import app.leafdam.data.CareRepository
+import app.leafdam.data.CareSchedule
 import app.leafdam.data.CareType
 import app.leafdam.data.ChangeQueue
+import app.leafdam.data.DeleteChoice
+import app.leafdam.data.DeleteConflictKind
+import app.leafdam.data.DeleteConflicts
 import app.leafdam.data.EditResult
 import app.leafdam.data.LEAFDAM_DATABASE_FILE
 import app.leafdam.data.LeafdamDatabase
@@ -33,11 +37,19 @@ import app.leafdam.data.PlantRepository
 import app.leafdam.data.PullResult
 import app.leafdam.data.SupabaseSyncServer
 import app.leafdam.data.buildLeafdamDatabase
+import io.ktor.client.engine.okhttp.OkHttp
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.LocalDate
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -54,8 +66,9 @@ import org.junit.Test
  * (docs/care-schedules.md). Device X is the app on the emulator; device Y is a second client inside
  * the test with its own Room file and session. X's schedules and completion reach the server's new
  * tables and Y; Y's cancel and Y's plant deletion (which carries the care rows as `children`) reach
- * the server and X; another account reads none of it. Needs server settings in the build;
- * scripts/e2e_local.sh provides them and fails on a skip.
+ * the server and X; another account reads none of it. A third client Z deletes a plant that Y then
+ * brings back (CF-3): the plant reaches the server before the care Y saved after the conflict. Needs
+ * server settings in the build; scripts/e2e_local.sh provides them and fails on a skip.
  */
 class CareLocalSupabaseTest {
     @get:Rule
@@ -68,7 +81,8 @@ class CareLocalSupabaseTest {
     private val savedConfig = LeafdamEnvironment.serverConfig
     private val savedEngine = LeafdamEnvironment.httpEngine
     private val deviceFile = context.getDatabasePath("care-e2e-device-y.db")
-    private var device: Device? = null
+    private val otherDeviceFile = context.getDatabasePath("care-e2e-device-z.db")
+    private val devices = mutableListOf<Device>()
 
     private class MemorySecrets : SecretStore {
         private val values = ConcurrentHashMap<String, String>()
@@ -86,7 +100,30 @@ class CareLocalSupabaseTest {
 
     /** Another device of the account: its own Room file, session and change queue. */
     private inner class Device(file: File) {
-        val accounts = Accounts(ServerConfig(LocalSupabase.api, LocalSupabase.anonKey), MemorySecrets(), lifecycleCallbacks = false)
+        /** The tables of this device's sync_write requests that reached the server, in order. */
+        val writes = CopyOnWriteArrayList<String>()
+
+        /** This device's plant writes get a 503 without reaching the server; its other writes go through. */
+        @Volatile
+        var plantWritesFail = false
+
+        private val engine = OkHttp.create {
+            addInterceptor(
+                Interceptor { chain ->
+                    val request = chain.request()
+                    val table = if (request.url.encodedPath != "/rest/v1/rpc/sync_write") null else {
+                        Regex("\"table_name\"\\s*:\\s*\"([a-z_]+)\"").find(Buffer().also { request.body?.writeTo(it) }.readUtf8())?.groupValues?.get(1)
+                    }
+                    if (table == "plants" && plantWritesFail) {
+                        return@Interceptor Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(503).message("Service Unavailable")
+                            .body("""{"code":"PGRST000","details":null,"hint":null,"message":"unavailable"}""".toResponseBody("application/json".toMediaType()))
+                            .build()
+                    }
+                    chain.proceed(request).also { if (table != null) writes += table }
+                },
+            )
+        }
+        val accounts = Accounts(ServerConfig(LocalSupabase.api, LocalSupabase.anonKey), MemorySecrets(), httpEngine = engine, lifecycleCallbacks = false)
         val db: LeafdamDatabase = Room.databaseBuilder<LeafdamDatabase>(context, file.absolutePath).buildLeafdamDatabase()
         val home = File(context.cacheDir, "e2e-${file.nameWithoutExtension}").also { it.deleteRecursively() }
         val photos = AndroidGrowthPhotos(context, filesDir = File(home, "files"), cacheDir = File(home, "cache"))
@@ -119,7 +156,8 @@ class CareLocalSupabaseTest {
     fun cleanUp() {
         airplaneMode(false)
         scenario?.close()
-        device?.close()
+        devices.forEach { it.close() }
+        devices.clear()
         wipe()
         LeafdamEnvironment.serverConfig = savedConfig
         LeafdamEnvironment.httpEngine = savedEngine
@@ -130,6 +168,7 @@ class CareLocalSupabaseTest {
         LeafdamEnvironment.closeDatabase()
         context.deleteDatabase(LEAFDAM_DATABASE_FILE)
         context.deleteDatabase(deviceFile.absolutePath)
+        context.deleteDatabase(otherDeviceFile.absolutePath)
         File(context.filesDir, SECRET_STORE_DIR).deleteRecursively()
     }
 
@@ -243,7 +282,7 @@ class CareLocalSupabaseTest {
         assertTrue("not canceled", done.isNull("canceled_at"))
 
         // Device Y: an empty device signs in as A and gets the plant, both schedules and the completion.
-        val y = Device(deviceFile).also { device = it }
+        val y = Device(deviceFile).also { devices += it }
         runBlocking {
             y.signIn(email, userA)
             assertEquals(PullResult(written = 4, removed = 0, heldBack = 0, droppedPhotoIds = emptyList()), y.queue.pull(userA))
@@ -301,6 +340,57 @@ class CareLocalSupabaseTest {
         val other = LocalSupabase.ownRows(tokenB)
         for (table in listOf("fertilizing_schedules", "repotting_schedules", "care_completions")) {
             assertEquals(table, 0, other.getJSONArray(table).length())
+        }
+    }
+
+    // CF-3 on the server's rules (QA on d61b180): Y's fertilizing change meets Z's plant deletion; Y, offline,
+    // adds a repotting schedule and brings the plant back. Y's plant write is refused once: nothing under the
+    // plant reaches the server before it. Then the plant comes back and the care follows with no second pick.
+    @Test
+    fun bringingAPlantBackSendsItBeforeTheCareSavedAfterTheConflict() {
+        val (email, token, userA) = newAccount("care-revive")
+        val today = java.time.LocalDate.now().toEpochDay()
+        val z = Device(otherDeviceFile).also { devices += it }
+        val y = Device(deviceFile).also { devices += it }
+        runBlocking {
+            z.signIn(email, userA)
+            y.signIn(email, userA)
+            val plantZ = PlantRepository(z.db).add("몬스테라", "거실")
+            CareRepository(z.db).saveSchedule(CareSchedule(plantZ.id, CareType.FERTILIZING, 30, today))
+            assertEquals(0, z.queue.send(userA))
+            y.queue.pull(userA)
+            val plantY = PlantRepository(y.db).getAll().single()
+            assertTrue(PlantRepository(z.db).delete(plantZ.id) is PlantDeleteResult.Deleted)
+            assertEquals(0, z.queue.send(userA))
+
+            val careY = CareRepository(y.db)
+            careY.saveSchedule(CareSchedule(plantY.id, CareType.FERTILIZING, 45, today))
+            assertEquals("the change under the deleted plant waits for the user", 1, y.queue.send(userA))
+            careY.saveSchedule(CareSchedule(plantY.id, CareType.REPOTTING, 365, today + 100)) // offline: not sent
+            val conflict = DeleteConflicts(y.db).forPlant(plantY.id).single()
+            assertEquals(DeleteConflictKind.CHANGED_DELETED_PLANT, conflict.kind)
+            assertEquals(emptyList<String>(), DeleteConflicts(y.db).resolve(conflict, DeleteChoice.KEEP))
+
+            y.writes.clear()
+            y.plantWritesFail = true
+            assertEquals(3, y.queue.send(userA))
+            assertEquals("nothing under the plant before it", emptyList<String>(), y.writes.toList())
+            y.plantWritesFail = false
+            assertEquals(0, y.queue.send(userA))
+            assertEquals(listOf("plants", "repotting_schedules", "fertilizing_schedules"), y.writes.toList())
+            assertEquals("no second pick", emptyList<Any>(), DeleteConflicts(y.db).forPlant(plantY.id))
+        }
+        val server = LocalSupabase.ownRows(token)
+        assertEquals(1, server.live("plants").size)
+        assertEquals(listOf(45, 365), listOf("fertilizing_schedules", "repotting_schedules").map { server.live(it).single().getInt("interval_days") })
+        runBlocking {
+            z.queue.pull(userA)
+            val back = PlantRepository(z.db).getAll().single()
+            assertEquals(
+                listOf(CareType.FERTILIZING to 45, CareType.REPOTTING to 365),
+                CareRepository(z.db).schedules().filter { it.plantId == back.id }.map { it.type to it.intervalDays },
+            )
+            assertEquals(0, y.queue.count(userA) + z.queue.count(userA))
         }
     }
 }

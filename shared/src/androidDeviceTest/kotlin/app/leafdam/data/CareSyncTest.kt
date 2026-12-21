@@ -271,4 +271,55 @@ class CareSyncTest {
         two.pull()
         assertEquals(one.picture(), two.picture())
     }
+
+    // CF-3, found by QA on d61b180: device one deletes a plant that has only a fertilizing schedule; device
+    // two's fertilizing change meets the deletion, then device two, offline, adds a repotting schedule and
+    // picks 식물 되살리기. The plant must reach the server before anything under it, also when its own
+    // write is refused and tried again, and then everything waiting goes with no second pick.
+    @Test
+    fun bringingThePlantBackSendsItBeforeCareSavedAroundThePickAlsoThroughARetry() = runBlocking {
+        val (one, two) = twoDevices { care.saveSchedule(CareSchedule(it.id, CareType.FERTILIZING, 30, due)) }
+        val plantId = one.serverIdOf("plants", one.plant().id.toString())
+        val plant2 = two.plant()
+        assertIs<PlantDeleteResult.Deleted>(one.plants.delete(one.plant().id))
+        assertEquals(0, one.queue.send(A))
+
+        two.care.saveSchedule(CareSchedule(plant2.id, CareType.FERTILIZING, 45, due))
+        assertEquals(1, two.queue.send(A), "the change under the deleted plant waits for the user")
+        two.client.reachable = false
+        two.care.saveSchedule(CareSchedule(plant2.id, CareType.REPOTTING, 365, due + 100))
+        val conflict = two.deletes.forPlant(plant2.id).single()
+        assertEquals(DeleteConflictKind.CHANGED_DELETED_PLANT to 1, conflict.kind to conflict.records)
+        assertEquals(emptyList(), two.deletes.resolve(conflict, DeleteChoice.KEEP))
+        // Still offline after the pick: a fertilizing completion, saved after the plant's change.
+        assertIs<CareCloseResult.Closed>(two.care.complete(plant2.id, CareType.FERTILIZING, due, "c-1", now, seoul))
+
+        // Online again, the plant's write is refused for now: nothing under the plant goes before it,
+        // neither in this round nor in one that comes before the plant's wait is over.
+        val writes = server.received.size
+        two.client.reachable = true
+        server.failPlantWritesWith = 503
+        assertEquals(4, two.queue.send(A))
+        assertEquals(4, two.queue.send(A, early = false))
+        assertEquals(emptyList(), server.received.drop(writes).map { it.second.text("table_name") })
+        assertEquals(emptyList(), two.deletes.forPlant(plant2.id))
+
+        // The plant goes again and is back; the repotting schedule, the fertilizing change and the completion follow.
+        server.failPlantWritesWith = null
+        assertEquals(0, two.queue.send(A))
+        assertEquals(
+            listOf("plants", "repotting_schedules", "fertilizing_schedules", "care_completions"),
+            server.received.drop(writes).map { it.second.text("table_name") },
+        )
+        assertEquals(emptyList(), two.deletes.forPlant(plant2.id), "no second pick")
+        assertEquals(listOf(plantId), liveRows("plants").map { it.text("id") })
+        assertEquals(
+            listOf("45", "365"),
+            listOf("fertilizing_schedules", "repotting_schedules").map { liveRows(it).single().text("interval_days") },
+        )
+        assertEquals(1, liveRows("care_completions").size)
+        one.pull()
+        assertEquals(one.picture(), two.picture())
+        assertEquals(0, one.queue.count(A) + two.queue.count(A))
+    }
 }
