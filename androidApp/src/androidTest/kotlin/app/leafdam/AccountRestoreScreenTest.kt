@@ -40,6 +40,7 @@ import app.leafdam.data.WateringEventKind
 import app.leafdam.data.WateringRepository
 import app.leafdam.data.WateringSchedule
 import app.leafdam.data.WateringScheduleRepository
+import app.leafdam.data.sha256Hex
 import app.leafdam.ui.NOTE_RESTORE
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -79,6 +80,9 @@ private val NEXT_DUE = LocalDate.parse("2027-01-15").toEpochDays()
 
 /** The tables a restore writes, for "nothing restored" and "nothing added" checks. */
 private val RESTORED_TABLES = listOf("plants", "watering_schedules", "watering_events", "growth_records", "growth_photos", "sync_rows", "sync_queue")
+
+/** Every local table, for "what the device holds stays" checks. */
+private val LOCAL_TABLES = RESTORED_TABLES + listOf("care_schedules", "care_completions", "active_account")
 
 /**
  * "기록 복원하기" on the account screen (docs/export-format.md) through the real activity and Room
@@ -268,15 +272,15 @@ class AccountRestoreScreenTest {
         Bitmap.createBitmap(64, 48, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.GREEN) }.compress(Bitmap.CompressFormat.PNG, 100, out)
     }.toByteArray()
 
-    /** A plant with a location, a watering schedule, a completed watering, and a growth note with a memo and a photo. */
-    private fun makeRecords() = runBlocking {
+    /** A plant with a location, a watering schedule, a completed watering, and a growth note with a memo and a photo; [key] names its records. */
+    private fun makeRecords(name: String = "몬스테라", key: String = "a") = runBlocking {
         val database = LeafdamEnvironment.database(context)
-        val plant = PlantRepository(database).add("몬스테라", "거실")
+        val plant = PlantRepository(database).add(name, "거실")
         WateringScheduleRepository(database).save(WateringSchedule(plant.id, 3, TODAY))
-        assertTrue(WateringRepository(database).close(plant.id, TODAY, WateringEventKind.COMPLETED, "w-a", NOW, SEOUL) is CloseResult.Closed)
-        val photo = GrowthPhoto("p-a", "content://media/external/images/media/1", "image/png", png.size.toLong(), NOW)
-        assertTrue(GrowthRepository(database).save("g-a", plant.id, TODAY, "새 잎", photo, NOW) is GrowthSaveResult.Saved)
-        assertTrue(AndroidGrowthPhotos(context).store("p-a", png))
+        assertTrue(WateringRepository(database).close(plant.id, TODAY, WateringEventKind.COMPLETED, "w-$key", NOW, SEOUL) is CloseResult.Closed)
+        val photo = GrowthPhoto("p-$key", "content://media/external/images/media/1", "image/png", png.size.toLong(), NOW)
+        assertTrue(GrowthRepository(database).save("g-$key", plant.id, TODAY, "새 잎", photo, NOW) is GrowthSaveResult.Saved)
+        assertTrue(AndroidGrowthPhotos(context).store("p-$key", png))
     }
 
     /** A new download holding [bytes], or empty, as the pickers would hand out. */
@@ -450,6 +454,54 @@ class AccountRestoreScreenTest {
         restore(export, "기록을 복원했어요. 식물 1개, 사진 1장.")
         tap("back")
         assertHomeShows(1)
+    }
+
+    /**
+     * A file whose entries are all there but whose end is gone or changed (the ZIP's directory and end
+     * record): a reader going front to back sees nothing wrong with it. The device already holds
+     * other records, a photo and changes waiting to be sent, and none of them may move.
+     */
+    @Test
+    fun aFileWithItsEndCutOffOrChangedIsRefusedAndWhatTheDeviceHoldsStays() {
+        val export = exportA()
+        val zip = bytesOf(export)
+        val end = zip.size - 22 // the end record of a ZIP with no comment
+        assertEquals(listOf(0x50, 0x4b, 0x05, 0x06), (0..3).map { zip[end + it].toInt() and 0xff })
+        val directory = (0..3).sumOf { (zip[end + 16 + it].toInt() and 0xff) shl (8 * it) }
+        assertEquals(entriesOf(zip).map { it.first }, entriesOf(zip.copyOf(directory)).map { it.first })
+        val cut = listOf(
+            zip.copyOf(end),
+            zip.copyOf(directory),
+            zip.copyOf(zip.size - 1),
+            zip.copyOf().also { it[directory] = (it[directory].toInt() xor 1).toByte() },
+        ).map { newDownload(it) }
+
+        reinstall()
+        signIn(EMAIL_A)
+        makeRecords("스투키", "b")
+        // Every row of every table and every kept photo file, as it is before the first try.
+        fun held(): Map<String, List<String>> = LOCAL_TABLES.associateWith { rows("SELECT * FROM $it").sorted() } +
+            ("photo files" to keptPhotos.listFiles().orEmpty().map { "${it.name} ${sha256Hex(it.readBytes())}" }.sorted())
+        val before = held()
+        assertEquals(listOf("스투키 | 거실"), rows("SELECT name, location FROM plants"))
+        assertEquals(listOf("p-b ${sha256Hex(png)}"), before.getValue("photo files"))
+        assertEquals(5, before.getValue("sync_queue").size)
+
+        for (source in cut) {
+            tap("open-account")
+            restore(source, "잎담에서 내보낸 파일이 아니거나 손상된 파일이에요. 아무것도 복원하지 않았어요.")
+            assertEquals(before, held())
+            assertEquals(emptyList<String>(), context.cacheDir.walkTopDown().filter { it.isFile && it.extension == "zip" }.map { it.name }.toList())
+            tap("back")
+            assertHomeShows(1)
+        }
+
+        tap("open-account")
+        restore(export, "기록을 복원했어요. 식물 1개, 사진 1장.")
+        assertEquals(emptyList<String>(), context.cacheDir.walkTopDown().filter { it.isFile && it.extension == "zip" }.map { it.name }.toList())
+        tap("back")
+        assertHomeShows(1, 2)
+        assertEquals(listOf("스투키 | 거실", "몬스테라 | 거실"), rows("SELECT name, location FROM plants ORDER BY id"))
     }
 
     @Test

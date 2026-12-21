@@ -7,6 +7,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import app.leafdam.data.WateringEventKind.COMPLETED
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -205,12 +206,19 @@ class AccountRestoreTest {
         }
     }
 
-    /** A ZIP of [entries] in this order. */
-    private fun zipOf(entries: List<Pair<String, ByteArray>>): ByteArray {
+    /** A ZIP of [entries] in this order; not [compressed]: each entry's bytes are in the file as they are. */
+    private fun zipOf(entries: List<Pair<String, ByteArray>>, compressed: Boolean = true): ByteArray {
         val out = ByteArrayOutputStream()
         ZipOutputStream(out).use { zip ->
             entries.forEach { (name, bytes) ->
-                zip.putNextEntry(ZipEntry(name))
+                val entry = ZipEntry(name)
+                if (!compressed) {
+                    entry.method = ZipEntry.STORED
+                    entry.size = bytes.size.toLong()
+                    entry.compressedSize = bytes.size.toLong()
+                    entry.crc = CRC32().also { it.update(bytes) }.value
+                }
+                zip.putNextEntry(entry)
                 zip.write(bytes)
                 zip.closeEntry()
             }
@@ -222,7 +230,14 @@ class AccountRestoreTest {
     private fun rebuilt(zip: ByteArray, name: String, change: (ByteArray) -> ByteArray): ByteArray =
         zipOf(entriesOf(zip).map { (entryName, bytes) -> entryName to if (entryName == name) change(bytes) else bytes })
 
-    private fun ByteArray.withOneByteChanged(): ByteArray = copyOf().also { it[0] = (it[0].toInt() xor 1).toByte() }
+    private fun ByteArray.withOneByteChanged(at: Int = 0): ByteArray = copyOf().also { it[at] = (it[at].toInt() xor 1).toByte() }
+
+    /** Where the directory of [zip] starts, as its end record says: the last 22 bytes of a ZIP with no comment. */
+    private fun directoryStartOf(zip: ByteArray): Int {
+        val end = zip.size - 22
+        assertEquals(listOf(0x50, 0x4b, 0x05, 0x06), (0..3).map { zip[end + it].toInt() and 0xff }, "the end record")
+        return (0..3).sumOf { (zip[end + 16 + it].toInt() and 0xff) shl (8 * it) }
+    }
 
     /** The ids of each array of [zip]'s data.json. */
     private fun idsOf(zip: ByteArray): Map<String, Set<String>> {
@@ -388,7 +403,13 @@ class AccountRestoreTest {
         val entries = entriesOf(zip)
         val photo = entries[1].first
         assertTrue(photo.startsWith("photos/"))
+        val directory = directoryStartOf(zip)
+        assertEquals(entries.map { it.first }, entriesOf(zip.copyOf(directory)).map { it.first }, "read front to back, every entry is still there")
         val cases = mapOf(
+            "the end record cut off" to zip.copyOf(zip.size - 22),
+            "the directory and the end record cut off" to zip.copyOf(directory),
+            "the last byte cut off" to zip.copyOf(zip.size - 1),
+            "a directory byte changed" to zip.withOneByteChanged(directory),
             "a photo byte changed" to rebuilt(zip, photo) { it.withOneByteChanged() },
             "a data.json byte changed" to rebuilt(zip, "data.json") { it.withOneByteChanged() },
             "an extra entry" to zipOf(entries.dropLast(1) + ("photos/extra.png" to png) + entries.last()),
@@ -404,6 +425,27 @@ class AccountRestoreTest {
             assertEquals(before, fresh.dump(), case)
             assertTrue(fresh.files.files.isEmpty(), case)
         }
+    }
+
+    /**
+     * No hash covers the manifest itself, only the ZIP's own checksum of the entry. The entries are
+     * stored uncompressed here, so one character of the manifest's `created_at` can be changed in the
+     * file and the manifest still reads the same to every other check.
+     */
+    @Test
+    fun aManifestThatDiffersFromItsZipChecksumWritesNothing() = runBlocking {
+        val stored = zipOf(entriesOf(source().export()), compressed = false)
+        val createdAt = stored.toString(Charsets.ISO_8859_1).lastIndexOf("\"created_at\"")
+        val second = stored.toString(Charsets.ISO_8859_1).indexOf("Z\"", createdAt) - 1
+        assertEquals('0'.code.toByte(), stored[second])
+        val changed = stored.copyOf().also { it[second] = '1'.code.toByte() }
+        val fresh = fresh()
+        val before = fresh.dump()
+
+        assertEquals(RestoreOutcome.Refused(RestoreRefusal.DAMAGED), fresh.restore(changed))
+        assertEquals(before, fresh.dump())
+        assertTrue(fresh.files.files.isEmpty())
+        assertEquals(RestoreOutcome.Restored(plants = 3, photos = 2, added = ROWS, kept = 0, photosWithoutFile = 0), fresh.restore(stored))
     }
 
     @Test
