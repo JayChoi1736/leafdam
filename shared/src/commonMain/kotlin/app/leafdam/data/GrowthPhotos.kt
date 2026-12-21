@@ -28,6 +28,13 @@ interface PhotoFiles {
 
     /** Keeps [bytes] as the file of [photoId], written whole or not at all. True when the file exists afterwards. */
     suspend fun store(photoId: String, bytes: ByteArray): Boolean
+
+    /**
+     * Deletes the kept file of [photoId]. True when no kept file is left (deleted now, or already
+     * missing); false when storage refused and the file is still there. Call only for a photo whose
+     * record is gone or about to go.
+     */
+    suspend fun delete(photoId: String): Boolean
 }
 
 /**
@@ -51,13 +58,6 @@ interface GrowthPhotos : PhotoFiles {
 
     /** Deletes the staged copy of [photoId], if any. Kept files are untouched. */
     suspend fun discardStaged(photoId: String)
-
-    /**
-     * Deletes the kept file of [photoId]. True when no kept file is left (deleted now, or already
-     * missing); false when storage refused and the file is still there. Call only for a photo whose
-     * record is gone or about to go.
-     */
-    suspend fun delete(photoId: String): Boolean
 
     /** The image of [photoId] (kept, else staged), or null when the file is missing or not an image. */
     suspend fun load(photoId: String): ImageBitmap?

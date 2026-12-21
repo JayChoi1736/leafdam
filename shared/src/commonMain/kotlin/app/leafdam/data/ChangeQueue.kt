@@ -802,7 +802,7 @@ class ChangeQueue(
                         remade += item.seq
                         tried -= item.seq
                     }
-                    else -> dao.conflict(item.seq, outcome.answer)
+                    else -> heldForThePick(item, outcome)
                 }
                 is WriteOutcome.Refused -> when {
                     // The session itself was refused (ended elsewhere, account deleted): no later change would go either.
@@ -834,6 +834,21 @@ class ChangeQueue(
             !deletes -> dao.confirm(item.table, item.localId, version)
             item.table == SyncTable.PLANTS.stored -> database.forgetDeletedPlant(item.plantId)
             else -> dao.forgetRow(item.table, item.localId)
+        }
+    }
+
+    /**
+     * [item] waits for the user's pick with the server's conflict [answer] (CF-1, CF-2). A row this
+     * device never saw confirmed that the answer shows live on the server, as a restored row the
+     * server has with other values (docs/export-format.md), is known there at the answer's version
+     * from now on: what hangs under it goes out without waiting for the pick.
+     */
+    private suspend fun heldForThePick(item: SyncQueueEntity, answer: WriteOutcome.Answered) = database.write {
+        dao.conflict(item.seq, answer.answer)
+        val json = Json.parseToJsonElement(answer.answer).jsonObject
+        val live = (json["row"] as? JsonObject)?.isTombstone() == false && (json["plant"] as? JsonObject)?.isTombstone() != true
+        if (live && answer.serverVersion != null && dao.row(item.table, item.localId)?.serverVersion == null) {
+            dao.confirm(item.table, item.localId, answer.serverVersion)
         }
     }
 

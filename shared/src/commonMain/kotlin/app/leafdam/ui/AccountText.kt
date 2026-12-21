@@ -3,6 +3,8 @@ package app.leafdam.ui
 import app.leafdam.auth.AuthProblem
 import app.leafdam.auth.ReauthAccount
 import app.leafdam.data.ExportOutcome
+import app.leafdam.data.RestoreOutcome
+import app.leafdam.data.RestoreRefusal
 
 const val ERROR_EMAIL = "이메일 주소를 확인해 주세요. 예: name@example.com"
 const val ERROR_PASSWORD = "비밀번호는 6자 이상이어야 해요."
@@ -84,6 +86,28 @@ fun exportMessage(outcome: ExportOutcome): String = when (outcome) {
     is ExportOutcome.Saved -> "기록을 내보냈어요. 식물 ${outcome.plants}개, 사진 ${outcome.photos}장." +
         if (outcome.missingPhotos > 0) " 이 기기에 파일이 없는 사진 ${outcome.missingPhotos}장은 빠졌어요." else ""
     ExportOutcome.Failed -> MESSAGE_EXPORT_FAILED
+}
+
+/** Under "기록 복원하기" (docs/export-format.md): what a restore adds and what it leaves. */
+const val NOTE_RESTORE = "잎담에서 내보낸 ZIP 파일을 골라 이 계정의 기록과 사진을 되살려요. 이미 있는 기록은 바꾸지 않고 없는 기록만 더해요. 더한 기록은 이 계정의 서버에도 올라가요."
+
+/** What the account screen says after a restore. */
+fun restoreMessage(outcome: RestoreOutcome): String = when (outcome) {
+    is RestoreOutcome.Restored -> {
+        val missing = if (outcome.photosWithoutFile > 0) " 파일이 없는 사진 ${outcome.photosWithoutFile}장은 복원하지 못했어요." else ""
+        if (outcome.added > 0) {
+            "기록을 복원했어요. 식물 ${outcome.plants}개, 사진 ${outcome.photos}장." +
+                (if (outcome.kept > 0) " 이미 있는 기록 ${outcome.kept}개는 그대로 두었어요." else "") + missing
+        } else {
+            "새로 복원할 기록이 없어요. 바꾼 것이 없어요.$missing"
+        }
+    }
+    is RestoreOutcome.Refused -> when (outcome.reason) {
+        RestoreRefusal.DAMAGED -> "잎담에서 내보낸 파일이 아니거나 손상된 파일이에요. 아무것도 복원하지 않았어요."
+        RestoreRefusal.UNSUPPORTED_VERSION -> "이 앱이 읽을 수 없는 버전의 파일이에요. 아무것도 복원하지 않았어요. 앱을 업데이트한 뒤 다시 시도해 주세요."
+        RestoreRefusal.OTHER_ACCOUNT -> "다른 계정에서 내보낸 파일이에요. 아무것도 복원하지 않았어요. 내보낸 계정으로 로그인한 뒤 다시 시도해 주세요."
+        RestoreRefusal.FAILED -> "복원하지 못했어요. 기록은 그대로예요. 다시 시도해 주세요."
+    }
 }
 
 /** [action]: "로그인" or "가입". */

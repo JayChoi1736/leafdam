@@ -195,4 +195,11 @@ interface AccountExports {
 
     /** Writes [userId]'s export to [targetUri]. Never throws for a target that cannot be written. */
     suspend fun write(userId: String, targetUri: String): ExportOutcome
+
+    /** Returns a launcher for the system "open" picker. [onPicked] gets the picked file's URI, or null when canceled. */
+    @Composable
+    fun rememberOpener(onPicked: (String?) -> Unit): () -> Unit
+
+    /** Restores [userId]'s export from [sourceUri] (docs/export-format.md). Never throws for a source that cannot be read. */
+    suspend fun restore(userId: String, sourceUri: String): RestoreOutcome
 }
