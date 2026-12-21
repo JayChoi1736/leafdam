@@ -1,6 +1,7 @@
 package app.leafdam.data
 
 import android.content.Context
+import android.system.Os
 import androidx.room.Room
 import androidx.room.useReaderConnection
 import androidx.test.platform.app.InstrumentationRegistry
@@ -348,10 +349,77 @@ class AccountPartitionsTest {
         }
     }
 
+    /**
+     * TW-2, ACC-08: storage refuses to delete one of a deleted account's photo files (its folder is
+     * read-only for a while). A file already missing counts as deleted. The refused file stays, so
+     * the account's records stay too, out of sight, and nothing that names the file is lost. Once
+     * storage lets go, the next run (here after a restart) deletes the file and then the records;
+     * another account's file and records stay.
+     */
+    @Test
+    fun aPhotoFileStorageRefusesToDeleteGoesOnALaterRunAfterARestart() = runBlocking {
+        val dir = File(context.cacheDir, "account-partitions-test-photos")
+        dir.deleteRecursively()
+        val kept = File(dir, "growth-photos")
+        val photos = AndroidGrowthPhotos(context, filesDir = dir, cacheDir = dir)
+        val deleted = AccountState.Deleted(ReauthAccount("user-a", "a@example.com"))
+        try {
+            val db = open()
+            val partitions = AccountPartitions(db)
+            partitions.signedIn("user-b")
+            recordWithPhoto(db, photos, PlantRepository(db).add("스투키"), "b")
+            partitions.signedIn("user-a")
+            val monstera = PlantRepository(db).add("몬스테라")
+            recordWithPhoto(db, photos, monstera, "a1")
+            recordWithPhoto(db, photos, monstera, "a2")
+            assertTrue(File(kept, "p-a2").delete(), "A's second file is already missing")
+
+            Os.chmod(kept.path, READ_ONLY_DIR)
+            try {
+                assertFalse(File(kept, "p-a1").delete(), "storage refuses to delete files in the folder")
+                partitions.follow(deleted) { photos.delete(it) }
+            } finally {
+                Os.chmod(kept.path, WRITABLE_DIR)
+            }
+            assertTrue(photos.has("p-a1"), "the refused file is still there")
+            assertEquals(Partition.Guest, partitions.active(), "nothing of A is shown")
+            assertEquals(
+                mapOf("plants" to 1, "schedules" to 0, "events" to 0, "growth" to 2, "photos" to 2),
+                db.rowsOf("user-a") - "queue",
+                "A's records stay while a file of theirs is left",
+            )
+            db.close()
+
+            // Restart: the account is still deleted, so the removal runs again and storage lets go now.
+            val reopened = open()
+            val after = launch { followAccounts(MutableStateFlow(deleted), AccountPartitions(reopened), UnsentChanges.None) { photos.delete(it) } }
+            withTimeoutOrNull(10_000) {
+                while (photos.has("p-a1") || reopened.rowsOf("user-a").values.any { it > 0 }) delay(20)
+            }
+            after.cancelAndJoin()
+            assertFalse(photos.has("p-a1"), "A's refused photo file is gone once storage lets go")
+            assertTrue(photos.has("p-b"), "B's photo file stays")
+            assertEquals(mapOf("plants" to 0, "schedules" to 0, "events" to 0, "growth" to 0, "photos" to 0, "queue" to 0), reopened.rowsOf("user-a"))
+            assertEquals(1, reopened.rowsOf("user-b").getValue("photos"), "B's photo record stays")
+            reopened.close()
+        } finally {
+            if (kept.exists()) Os.chmod(kept.path, WRITABLE_DIR)
+            dir.deleteRecursively()
+        }
+    }
+
     /** A growth record of [plant] (in the active partition) with photo `p-[tag]` and its kept file. */
     private suspend fun recordWithPhoto(db: LeafdamDatabase, photos: AndroidGrowthPhotos, plant: Plant, tag: String) {
         val photo = GrowthPhoto("p-$tag", "content://media/external/images/media/$tag", "image/png", 3, morning)
         assertIs<GrowthSaveResult.Saved>(GrowthRepository(db).save("g-$tag", plant.id, due, "사진 $tag", photo, morning))
         assertTrue(photos.store("p-$tag", byteArrayOf(1, 2, 3)))
+    }
+
+    private companion object {
+        /** rwx------: the app's own folder. */
+        const val WRITABLE_DIR = 0b111_000_000
+
+        /** r-x------: files in it can be read but not deleted. */
+        const val READ_ONLY_DIR = 0b101_000_000
     }
 }
