@@ -7,8 +7,18 @@ import androidx.test.platform.app.InstrumentationRegistry
 import app.leafdam.auth.AccountState
 import app.leafdam.auth.ReauthAccount
 import app.leafdam.data.WateringEventKind.COMPLETED
+import app.leafdam.followAccounts
+import java.io.File
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
 import kotlin.test.AfterTest
@@ -16,6 +26,7 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -269,5 +280,71 @@ class AccountPartitionsTest {
         assertEquals(0, db.count("SELECT COUNT(*) FROM sync_queue"))
         assertEquals(0, db.count("SELECT COUNT(*) FROM sync_rows"))
         db.close()
+    }
+
+    /**
+     * TW-2, ACC-08: the app stops (process killed) while a deleted account's photo files are being
+     * deleted. After a restart the account is still deleted, the removal runs again and the rest
+     * of its files go too; another account's photo file stays.
+     */
+    @Test
+    fun aRemovalStoppedWhileDeletingPhotoFilesFinishesAfterARestart() = runBlocking {
+        val dir = File(context.cacheDir, "account-partitions-test-photos")
+        dir.deleteRecursively()
+        val photos = AndroidGrowthPhotos(context, filesDir = dir, cacheDir = dir)
+        val deleted = MutableStateFlow<AccountState>(AccountState.Deleted(ReauthAccount("user-a", "a@example.com")))
+        try {
+            val db = open()
+            val partitions = AccountPartitions(db)
+            partitions.signedIn("user-b")
+            recordWithPhoto(db, photos, PlantRepository(db).add("스투키"), "b")
+            partitions.signedIn("user-a")
+            val monstera = PlantRepository(db).add("몬스테라")
+            recordWithPhoto(db, photos, monstera, "a1")
+            recordWithPhoto(db, photos, monstera, "a2")
+
+            // The second of A's two files is never deleted: the app stops there.
+            val reached = mutableListOf<String>()
+            val stopped = CompletableDeferred<Unit>()
+            val before = launch {
+                followAccounts(deleted, partitions, UnsentChanges.None) { id ->
+                    reached += id
+                    if (reached.size == 2) {
+                        stopped.complete(Unit)
+                        awaitCancellation()
+                    }
+                    photos.delete(id)
+                }
+            }
+            withTimeout(10_000) { stopped.await() }
+            before.cancelAndJoin()
+            assertEquals(setOf("p-a1", "p-a2"), reached.toSet())
+            assertEquals(Partition.Guest, partitions.active(), "nothing of A is shown while it goes")
+            assertEquals(1, listOf("p-a1", "p-a2").count { photos.has(it) }, "one of A's files is left when the app stops")
+            db.close()
+
+            // Restart: the account is still deleted, so the removal runs again on the same file.
+            val reopened = open()
+            val after = launch { followAccounts(deleted, AccountPartitions(reopened), UnsentChanges.None) { photos.delete(it) } }
+            withTimeoutOrNull(10_000) {
+                while (photos.has("p-a1") || photos.has("p-a2") || reopened.rowsOf("user-a").values.any { it > 0 }) delay(20)
+            }
+            after.cancelAndJoin()
+            assertFalse(photos.has("p-a1"), "A's first photo file is gone")
+            assertFalse(photos.has("p-a2"), "A's second photo file is gone after the restart")
+            assertTrue(photos.has("p-b"), "B's photo file stays")
+            assertEquals(mapOf("plants" to 0, "schedules" to 0, "events" to 0, "growth" to 0, "photos" to 0, "queue" to 0), reopened.rowsOf("user-a"))
+            assertEquals(1, reopened.rowsOf("user-b").getValue("photos"), "B's photo record stays")
+            reopened.close()
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    /** A growth record of [plant] (in the active partition) with photo `p-[tag]` and its kept file. */
+    private suspend fun recordWithPhoto(db: LeafdamDatabase, photos: AndroidGrowthPhotos, plant: Plant, tag: String) {
+        val photo = GrowthPhoto("p-$tag", "content://media/external/images/media/$tag", "image/png", 3, morning)
+        assertIs<GrowthSaveResult.Saved>(GrowthRepository(db).save("g-$tag", plant.id, due, "사진 $tag", photo, morning))
+        assertTrue(photos.store("p-$tag", byteArrayOf(1, 2, 3)))
     }
 }
