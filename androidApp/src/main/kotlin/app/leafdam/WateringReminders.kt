@@ -53,6 +53,9 @@ object WateringReminders {
 
     private val lock = Mutex()
 
+    /** Runs [block] while no [sync] runs. */
+    suspend fun <T> withoutSync(block: () -> T): T = lock.withLock { block() }
+
     private fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 

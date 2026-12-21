@@ -78,8 +78,7 @@
 7. 다른 테스트: 실제 두 계정 A·B로 번갈아 로그인한다. 각자 자기 식물만 보이고, 재시작 뒤에도 같다.
 
 ```sh
-supabase start
-scripts/auth_e2e_local.sh   # 마지막 줄 ALL PASS. 건너뛰거나 실패하면 exit 1
+scripts/auth_e2e_local.sh   # 스택이 꺼져 있으면 띄운다. 마지막 줄 ALL PASS. 건너뛰거나 실패하면 exit 1
 ```
 
-스크립트는 `supabase status`에서 주소·anon 키·Mailpit 주소를 읽어 환경 변수로만 빌드에 넘기고, 에뮬레이터용으로 `127.0.0.1`을 `10.0.2.2`로 바꾼다. 다른 디렉터리에서 띄운 스택은 `SUPABASE_WORKDIR`로 가리킨다. 시험 계정은 남으므로 `supabase db reset`으로 지운다.
+스크립트는 스택을 `supabase db reset`으로 초기화하고 `supabase status`에서 주소·anon 키·Mailpit 주소를 읽어 환경 변수로만 빌드에 넘기고, 에뮬레이터용으로 `127.0.0.1`을 `10.0.2.2`로 바꾼다. 다른 디렉터리에서 띄운 스택은 `SUPABASE_WORKDIR`로 가리킨다. 시험 계정은 남지만 다음 실행의 초기화로 지워진다([e2e-local.md](e2e-local.md)).

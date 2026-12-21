@@ -66,4 +66,4 @@
 | `SyncStatusTest` (app, 기기) | `./gradlew :androidApp:api34DebugAndroidTest` | 가짜 서버로 오프라인 저장 → "동기화 대기", 서버 오류 → "동기화 실패", 재연결 → 한 번씩 전송되고 표시 사라짐 |
 | `SyncLocalSupabaseTest` | `scripts/e2e_local.sh` | 로컬 Supabase와 에뮬레이터 실제 비행기 모드: 오프라인 완료·정정·이름 변경이 재시작 뒤에도 대기로 남고, 비행기 모드를 끄면 행마다 한 번씩 전송되어 서버에 물주기 1건(정정된 값)만 있음. 응답 유실 시 같은 요청을 다시 보내 서버 버전이 한 번만 오름 |
 
-`scripts/e2e_local.sh`는 `supabase start` 뒤 `*LocalSupabaseTest` 클래스를 모두 돌리고, 건너뛴 테스트가 있으면 실패한다. 클래스 이름을 주면 그것만 돌린다(`scripts/auth_e2e_local.sh`는 `AuthLocalSupabaseTest`만).
+`scripts/e2e_local.sh`는 로컬 Supabase를 (꺼져 있으면) 띄우고 초기화한 뒤 1단계 시나리오 테스트와 `*LocalSupabaseTest` 클래스를 모두 돌리고, 건너뛴 테스트가 있으면 실패한다. 클래스 이름을 주면 그것만 돌린다(`scripts/auth_e2e_local.sh`는 `AuthLocalSupabaseTest`만). 시나리오 표는 [e2e-local.md](e2e-local.md)에 있다.
