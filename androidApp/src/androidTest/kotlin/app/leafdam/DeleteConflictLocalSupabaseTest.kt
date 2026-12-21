@@ -175,11 +175,11 @@ class DeleteConflictLocalSupabaseTest {
 
     @Before
     fun freshInstallWithServer() {
+        instrumentation.addMonitor(picker) // first: cleanUp removes it, also after a skip
         assumeTrue("build has no local Supabase settings (scripts/e2e_local.sh)", LocalSupabase.configured)
         instrumentation.uiAutomation.grantRuntimePermission(context.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
         airplaneMode(false)
         wipe()
-        instrumentation.addMonitor(picker)
         LeafdamEnvironment.serverConfig = ServerConfig(LocalSupabase.api, LocalSupabase.anonKey)
         LeafdamEnvironment.httpEngine = null
     }
