@@ -13,17 +13,21 @@ import app.leafdam.schedule.historyDay
 import app.leafdam.schedule.recordedDateAt
 import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.TimeZone
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** The schema version every migration path ends at (LeafdamDatabase.version). */
-private const val LATEST_VERSION = 11L
+private const val LATEST_VERSION = 12L
 
 /*
  * Starts from the file an installed V1, V2, V3 or V4 app left behind: the createSql and setupQueries
@@ -974,7 +978,7 @@ class LeafdamMigrationTest {
 
         // Signing in queues the account's records that never went to the server, parents first.
         val serverA = FakeSyncServer(session = "user-a")
-        val queueA = ChangeQueue(v10, serverA) { 1799708400000 }
+        val queueA = ChangeQueue(v10, serverA, MemoryPhotoFiles()) { 1799708400000 }
         partitions.signedIn("user-a")
         assertEquals(5, queueA.count("user-a"))
         assertEquals(0, queueA.count("user-b"), "user-b's records wait for user-b")
@@ -992,9 +996,18 @@ class LeafdamMigrationTest {
         partitions.show(Partition.Guest)
         partitions.signedIn("user-b")
         val serverB = FakeSyncServer(session = "user-b")
-        assertEquals(0, ChangeQueue(v10, serverB) { 1799708400000 }.send("user-b"))
+        // V9 kept photo p-1 on the device only; signing in sends it too, its file first (docs/photo-storage.md).
+        val filesB = MemoryPhotoFiles().apply { files["p-1"] = ByteArray(2048) { 7 } }
+        assertEquals(0, ChangeQueue(v10, serverB, filesB) { 1799708400000 }.send("user-b"))
         assertEquals(listOf("스투키"), serverB.rowsOf("plants").map { it.getValue("name").toString().trim('"') })
-        assertEquals(4, serverB.received.size, "plant, schedule, its canceled event and the growth record (photo stays)")
+        assertEquals(
+            listOf("plants", "watering_schedules", "care_events", "growth_records", "growth_photos"),
+            serverB.received.map { it.second.getValue("table_name").toString().trim('"') },
+            "plant, schedule, its canceled event, the growth record, then the photo's metadata",
+        )
+        val photo = serverB.rowsOf("growth_photos").single()
+        assertEquals(listOf("user-b/${photo.getValue("id").toString().trim('"')}"), serverB.objects.keys.toList(), "the photo's one object")
+        assertEquals(2048, serverB.objects.values.single().size)
         assertTrue(serverA.received.none { it.second.toString().contains("스투키") }, "nothing of user-b went with user-a")
         v10.close()
 
@@ -1084,7 +1097,7 @@ class LeafdamMigrationTest {
 
         val v11 = openLatest()
         val server = FakeSyncServer(session = "user-a")
-        val queue = ChangeQueue(v11, server) { 1799708400000 }
+        val queue = ChangeQueue(v11, server, MemoryPhotoFiles()) { 1799708400000 }
         assertEquals(2, queue.count("user-a"), "both changes still wait")
 
         // The change waiting from V10 goes out as the write it was; the conflict stays for the user.
@@ -1110,14 +1123,18 @@ class LeafdamMigrationTest {
     }
 
     @Test
-    fun v10QueueRowsOnlyGainTheirOpAfterMigratingToV11() = runBlocking {
+    fun v10RowsOnlyGainTheQueueOpAndAnEmptyObjectPathAfterMigratingToV12() = runBlocking {
         val v10 = seedV10()
-        val v11 = openLatest()
-        assertEquals(Partition.Account("user-a"), AccountPartitions(v11).active())
-        v11.close()
+        val latest = openLatest()
+        assertEquals(Partition.Account("user-a"), AccountPartitions(latest).active())
+        latest.close()
         assertEquals(LATEST_VERSION, userVersion())
         v10Tables.forEach { table ->
-            val expected = if (table == "sync_queue") v10.getValue(table).map { it + "upsert" } else v10.getValue(table)
+            val expected = when (table) {
+                "sync_queue" -> v10.getValue(table).map { it + "upsert" } // V11
+                "sync_rows" -> v10.getValue(table).map { it + null } // V12
+                else -> v10.getValue(table)
+            }
             assertEquals(expected, rowsRaw(table), table)
         }
     }
@@ -1138,5 +1155,130 @@ class LeafdamMigrationTest {
 
         assertEquals(10L, userVersion(), "still the V10 file")
         v10Tables.forEach { assertEquals(v10.getValue(it), rowsRaw(it), it) }
+    }
+
+    private val photoServerId = "63000000-0000-4000-8000-0000000000b1"
+    private val eventServerId = "eeeeeeee-0000-4000-8000-000000000002"
+
+    /**
+     * A V11 file as the photo queue and CF-4 left it: user-b's plant 3, its growth record g-2 and
+     * photo p-1 on the server (this device uploaded p-1); user-a's plant 1 on the server at version 1
+     * with a change waiting, and the deletion (op delete) of its watering record e2, which this
+     * device already took off, waiting after it. SQL from schemas/.../11.json.
+     */
+    private fun seedV11(): Map<String, List<List<String?>>> {
+        seedV9()
+        withRawConnection { connection ->
+            connection.execSQL(
+                "CREATE TABLE IF NOT EXISTS `sync_rows` (`table_name` TEXT NOT NULL, `local_id` TEXT NOT NULL, " +
+                    "`server_id` TEXT NOT NULL, `server_version` INTEGER, PRIMARY KEY(`table_name`, `local_id`))",
+            )
+            connection.execSQL(
+                "CREATE UNIQUE INDEX IF NOT EXISTS `index_sync_rows_table_name_server_id` ON `sync_rows` (`table_name`, `server_id`)",
+            )
+            connection.execSQL(
+                "CREATE TABLE IF NOT EXISTS `sync_queue` (`seq` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                    "`user_id` TEXT NOT NULL, `table_name` TEXT NOT NULL, `local_id` TEXT NOT NULL, `plant_id` INTEGER NOT NULL, " +
+                    "`request_id` TEXT NOT NULL, `request` TEXT, `state` TEXT NOT NULL, `attempts` INTEGER NOT NULL, " +
+                    "`next_attempt_at_epoch_ms` INTEGER NOT NULL, `answer` TEXT, `op` TEXT NOT NULL DEFAULT 'upsert')",
+            )
+            connection.execSQL("CREATE INDEX IF NOT EXISTS `index_sync_queue_user_id` ON `sync_queue` (`user_id`)")
+            connection.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_sync_queue_table_name_local_id` ON `sync_queue` (`table_name`, `local_id`)",
+            )
+            connection.execSQL(
+                "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '6d030f8975d72dad47cca18584fcb15a')",
+            )
+            connection.execSQL("INSERT INTO sync_rows VALUES ('plants', '3', '61000000-0000-4000-8000-0000000000b3', 1)")
+            connection.execSQL("INSERT INTO sync_rows VALUES ('growth_records', 'g-2', '62000000-0000-4000-8000-0000000000b2', 1)")
+            connection.execSQL("INSERT INTO sync_rows VALUES ('growth_photos', 'p-1', '$photoServerId', 1)")
+            connection.execSQL("INSERT INTO sync_rows VALUES ('plants', '1', '$plantServerId', 1)")
+            connection.execSQL("INSERT INTO sync_rows VALUES ('care_events', 'e2', '$eventServerId', 1)")
+            connection.execSQL("DELETE FROM watering_events WHERE id = 'e2'")
+            connection.execSQL(
+                "INSERT INTO sync_queue VALUES (1, 'user-a', 'plants', '1', 1, 'bbbbbbbb-0000-4000-8000-000000000011', " +
+                    "NULL, 'waiting', 0, 0, NULL, 'upsert')",
+            )
+            connection.execSQL(
+                "INSERT INTO sync_queue VALUES (2, 'user-a', 'care_events', 'e2', 1, 'bbbbbbbb-0000-4000-8000-000000000012', " +
+                    "NULL, 'waiting', 0, 0, NULL, 'delete')",
+            )
+            connection.execSQL("PRAGMA user_version = 11")
+        }
+        return v10Tables.associateWith(::rowsRaw)
+    }
+
+    @Test
+    fun v11RowsOnlyGainAnEmptyObjectPathAndKnownPhotosStayAtTheirOwnPathAfterMigratingToV12() = runBlocking {
+        val v11 = seedV11()
+        assertEquals(listOf("upsert", "delete"), v11.getValue("sync_queue").map { it.last() })
+        val v12 = openLatest()
+        assertEquals(Partition.Account("user-a"), AccountPartitions(v12).active())
+        assertEquals(2, ChangeQueue(v12, FakeSyncServer(session = null), MemoryPhotoFiles()) { 1799708400000 }.count("user-a"))
+        val known = v12.syncDao().row("growth_photos", "p-1")
+        assertNull(known?.objectPath, "this device uploaded it: no path from the server")
+        assertEquals("user-b/$photoServerId", known?.photoPath("user-b"), "so it is where this device put it")
+        assertEquals(
+            listOf(ServerPhotoRef("p-1", photoServerId, 2048, null)),
+            v12.syncDao().serverPhotos("user-b"),
+            "its file still comes from that path on a new pull",
+        )
+        v12.close()
+
+        // On disk every V11 value is unchanged, the queue's op included; sync_rows only gained object_path.
+        assertEquals(LATEST_VERSION, userVersion())
+        v10Tables.forEach { table ->
+            val expected = if (table == "sync_rows") v11.getValue(table).map { it + null } else v11.getValue(table)
+            assertEquals(expected, rowsRaw(table), table)
+        }
+    }
+
+    @Test
+    fun v11WaitingDeletionStillGoesOutAsADeleteAfterMigratingToV12() = runBlocking {
+        seedV11()
+        val v12 = openLatest()
+        // The server has plant 1 and watering record e2 at version 1, as the V11 app last saw them.
+        val server = FakeSyncServer(session = "user-a")
+        val plant = """{"id": "$plantServerId", "user_id": "user-a", "name": "몬스테라", "location": "거실"}"""
+        val event = """{"id": "$eventServerId", "user_id": "user-a", "plant_id": "$plantServerId", "kind": "snoozed", """ +
+            """"occurred_at": "2027-01-11T15:00:00Z"}"""
+        listOf("plants" to plant, "care_events" to event).forEachIndexed { index, (table, row) ->
+            val request = Json.parseToJsonElement("""{"table_name": "$table", "op": "upsert", "base_version": null, "row_data": $row}""")
+            assertTrue(assertIs<WriteOutcome.Answered>(server.write("seed-$index", request.jsonObject)).applied)
+        }
+        val queue = ChangeQueue(v12, server, MemoryPhotoFiles()) { 1799708400000 }
+
+        assertEquals(0, queue.send("user-a"))
+        assertEquals(
+            listOf("plants" to "upsert", "care_events" to "delete"),
+            server.received.drop(2).map { (_, request) ->
+                request.getValue("table_name").jsonPrimitive.content to request.getValue("op").jsonPrimitive.content
+            },
+            "the V11 deletion is still a deletion",
+        )
+        val tombstone = server.rowsOf("care_events").single()
+        assertEquals(eventServerId, tombstone.getValue("id").jsonPrimitive.content)
+        assertFalse(tombstone.getValue("deleted_at") is kotlinx.serialization.json.JsonNull, "e2 is a tombstone on the server")
+        assertNull(v12.syncDao().row("care_events", "e2"), "the deleted record is forgotten once the server deleted it")
+        assertEquals(listOf("e1"), WateringRepository(v12).historyFor(1).map { it.id })
+        v12.close()
+    }
+
+    @Test
+    fun missingV11ToV12MigrationFailsWithoutTouchingV11Records() = runBlocking {
+        val v11 = seedV11()
+
+        val withoutMigration = Room.databaseBuilder<LeafdamDatabase>(context, dbFile.absolutePath)
+            .setDriver(BundledSQLiteDriver())
+            .addMigrations(
+                MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9,
+                MIGRATION_9_10, MIGRATION_10_11,
+            )
+            .build()
+        assertFailsWith<IllegalStateException> { PlantRepository(withoutMigration).getAll() }
+        withoutMigration.close()
+
+        assertEquals(11L, userVersion(), "still the V11 file")
+        v10Tables.forEach { assertEquals(v11.getValue(it), rowsRaw(it), it) }
     }
 }

@@ -6,7 +6,7 @@
 
 - Docker가 실행 중이어야 한다.
 - Supabase CLI 3.7.0. 에이전트 환경은 `~/.local/bin/supabase`다. CLI 3.1 이상은 `config.jsonc`를 기본으로 만들지만 이 저장소는 이전 CLI도 읽는 `config.toml`을 쓴다.
-- CI는 Docker가 필요한 이 검사를 실행하지 않는다. DB를 바꾸는 PR은 로컬에서 아래 세 명령과 `scripts/supabase_access_e2e.py`(아래 "테스트")를 돌려 결과를 PR에 적는다.
+- CI는 Docker가 필요한 이 검사를 실행하지 않는다. DB를 바꾸는 PR은 로컬에서 아래 세 명령과 `scripts/supabase_access_e2e.py`(아래 "테스트")를 돌려 결과를 PR에 적는다. 기존 데이터가 있는 DB에 올라가는지도 본다(사진 마이그레이션은 `scripts/supabase_photo_upgrade_e2e.py`).
 
 ## 실행
 
@@ -61,7 +61,7 @@ supabase stop       # 컨테이너를 내린다
 - 기본 키는 `(user_id, id)`다. 하위 행은 `(user_id, plant_id)`, `(user_id, record_id)`로 부모를 가리키므로 같은 소유자의 행만 참조한다. 다른 계정이 이미 쓰는 `id`로 만들어도 부딪히지 않아서, 생성 요청으로 남의 행이 있는지 알아낼 수 없다.
 - `care_events.request_id`는 소유자별로 하나뿐이다. 같은 요청을 다시 보내도 이벤트가 두 번 생기지 않는다.
 - `id`와 `user_id`는 만든 뒤 바꿀 수 없다.
-- 사진 서명 URL, 탈퇴 처리는 아직 없다.
+- 탈퇴 처리는 아직 없다. 사진 업로드와 서명 URL은 [photo-storage.md](photo-storage.md)다.
 
 ## 접근 규칙
 
@@ -132,7 +132,7 @@ supabase stop       # 컨테이너를 내린다
 
 ## 테스트
 
-pgTAP 파일. AC 사례 번호는 [account-data-boundary.md](account-data-boundary.md) 5장, SYNC 사례는 [sync-acceptance-scenarios.md](sync-acceptance-scenarios.md)다.
+pgTAP 파일. AC 사례 번호는 [account-data-boundary.md](account-data-boundary.md) 5장, SYNC 사례는 [sync-acceptance-scenarios.md](sync-acceptance-scenarios.md)다. 사진 저장 규칙의 `photo_storage.test.sql`(29개)은 [photo-storage.md](photo-storage.md)에 있다.
 
 `supabase/tests/database/owner_access.test.sql`(73개):
 
@@ -169,8 +169,15 @@ pgTAP 파일. AC 사례 번호는 [account-data-boundary.md](account-data-bounda
 | 요청 기록 | 같은 식물 삭제를 다시 보내면 기록한 응답이고, 같은 `request_id`에 다른 `children`(없음 포함)은 거부한다. `children`이 생기기 전에 기록한 요청은 `children: null`로 다시 보내도 기록한 응답을 받는다 |
 | 보관 | 삭제 표식은 지워지지 않고 `read_own_rows`에 나온다. 계정을 지우면 함께 지워진다 |
 
-HTTP 경로는 `scripts/supabase_access_e2e.py`가 실제 Auth·REST·Storage로 확인한다. `supabase start` 뒤 저장소 어디서나 실행한다(Python 3 표준 라이브러리와, 두 DB 세션 검사에 `docker` 명령을 쓴다). 두 계정을 이메일로 가입시켜 Mailpit에서 확인하고, B와 로그인 안 한 요청의 거부 응답이 없는 대상에 대한 응답과 상태·본문까지 같은지(`sync_write`, S3 프로토콜 경로 포함), 한정 예외 두 경로가 정확히 `200 []`인지, 그 뒤 A의 행과 사진 바이트가 그대로인지 본다. 이어서 A의 두 기기로 SYNC-03a·04·06·07·08을 HTTP로 돌리고(충돌한 요청을 행이 바뀐 뒤 다시 보내 처음 응답이 그대로 오는지 포함), 같은 요청 8개·같은 버전의 다른 수정 8개·같은 `id` 생성 8개를 동시에 보내 하나만 반영되는지, 동시 생성 8개를 행이 바뀐 뒤 다시 보내면 충돌까지 처음 응답이 그대로 오는지 본다. 시험 계정과 행은 남으므로 `supabase db reset`으로 지운다.
+HTTP 경로는 `scripts/supabase_access_e2e.py`가 실제 Auth·REST·Storage로 확인한다. `supabase start` 뒤 저장소 어디서나 실행한다(Python 3 표준 라이브러리와, 두 DB 세션 검사에 `docker` 명령을 쓴다). 두 계정을 이메일로 가입시켜 Mailpit에서 확인하고, B와 로그인 안 한 요청의 거부 응답이 없는 대상에 대한 응답과 상태·본문까지 같은지(`sync_write`, S3 프로토콜 경로 포함), 한정 예외 두 경로가 정확히 `200 []`인지, 그 뒤 A의 행과 사진 바이트가 그대로인지 본다. 이어서 사진 저장 규칙([photo-storage.md](photo-storage.md) "테스트")을 실제 Storage로 보고, A의 두 기기로 SYNC-03a·04·06·07·08을 HTTP로 돌리고(충돌한 요청을 행이 바뀐 뒤 다시 보내 처음 응답이 그대로 오는지 포함), 같은 요청 8개·같은 버전의 다른 수정 8개·같은 `id` 생성 8개를 동시에 보내 하나만 반영되는지, 동시 생성 8개를 행이 바뀐 뒤 다시 보내면 충돌까지 처음 응답이 그대로 오는지 본다. 시험 계정과 행은 남으므로 `supabase db reset`으로 지운다. 다른 디렉터리에서 띄운 스택은 `SUPABASE_WORKDIR=<그 디렉터리>`로 가리킨다.
 
 ```sh
 python3 scripts/supabase_access_e2e.py   # 마지막 줄 ALL PASS, 실패가 있으면 exit 1
+```
+
+마이그레이션이 이미 있는 데이터를 바꾸거나 막으면 새 DB의 `db reset`만으로는 드러나지 않는다. 사진 마이그레이션은 `scripts/supabase_photo_upgrade_e2e.py`가 직전 버전 DB에 이전 규칙의 사진(`<user_id>/<사진 id>.jpg`)과 메모를 실제 API로 넣고 `supabase migration up`으로 올린 뒤 보존·다운로드를 확인한다([photo-storage.md](photo-storage.md) "테스트"). `db reset`으로 스택 데이터를 지우므로 자기 스택에서만 돌린다.
+
+```sh
+SUPABASE_WORKDIR=<내 스택> python3 scripts/supabase_photo_upgrade_e2e.py         # 마지막 줄 ALL PASS
+SUPABASE_WORKDIR=<내 스택> python3 scripts/supabase_photo_upgrade_e2e.py --app   # 이어서 앱 클라이언트(에뮬레이터)로 복원·삭제
 ```

@@ -57,7 +57,8 @@ class DeleteConflictsTest {
         val db: LeafdamDatabase = Room.databaseBuilder<LeafdamDatabase>(context, files[number - 1].absolutePath)
             .buildLeafdamDatabase().also { opened += it }
         val client = server.client(null)
-        val queue = ChangeQueue(db, client) { now }
+        val photoFiles = MemoryPhotoFiles()
+        val queue = ChangeQueue(db, client, photoFiles) { now }
         val conflicts = SyncConflicts(db)
         val deletes = DeleteConflicts(db)
         val plants = PlantRepository(db)
@@ -478,6 +479,68 @@ class DeleteConflictsTest {
         assertEquals(listOf("growth_records" to "delete", "plants" to "delete"), waiting, "the rename went; the deletion carries the note")
         assertEquals("작은 화분", liveRows("plants").single().text("name"))
     }
+
+    @Test
+    fun aPlantBroughtBackComesWithItsPhotoOnEveryDevice() = runBlocking {
+        val jpeg = ByteArray(3_000) { (it % 251).toByte() }
+        val (one, two) = twoDevices {
+            photoFiles.files["p-1"] = jpeg
+            val photo = GrowthPhoto("p-1", "content://media/picker/0/p-1", "image/jpeg", jpeg.size.toLong(), now)
+            assertIs<GrowthSaveResult.Saved>(growth.save("g-1", it.id, due, "새 잎", photo, now))
+        }
+        assertEquals(1, two.queue.fetchPhotos(A))
+        val photoId = one.serverIdOf("growth_photos", "p-1")
+        val objectPath = "$A/$photoId"
+        val plant1 = one.plant()
+
+        // Device two deletes the plant; the server marks the photo deleted with it and keeps its object.
+        one.client.reachable = false
+        val deleted = assertIs<PlantDeleteResult.Deleted>(two.plants.delete(two.plant().id))
+        assertEquals(1, deleted.photoIds.size, "the caller deletes the photo's file")
+        deleted.photoIds.forEach { two.photoFiles.files.remove(it) }
+        assertEquals(0, two.queue.send(A))
+        assertTrue(liveServerPhotos().isEmpty())
+        assertTrue(objectPath in server.objects, "the object stays for bringing the plant back")
+
+        // Device one, offline, changes the note; it comes back later and keeps its photo until it picks.
+        assertIs<GrowthSaveResult.Saved>(one.growth.save("g-1", plant1.id, due, "새 잎 두 장", one.growth.recordsFor(plant1.id).single().photo, now))
+        one.client.reachable = true
+        assertEquals(1, one.queue.send(A))
+        one.pull()
+        assertTrue(one.growth.recordsFor(plant1.id).single().photo != null)
+        val conflict = one.deletes.forPlant(plant1.id).single()
+        assertEquals(DeleteConflictKind.CHANGED_DELETED_PLANT, conflict.kind)
+        assertEquals(emptyList(), one.deletes.resolve(conflict, DeleteChoice.KEEP))
+        assertEquals(0, one.queue.send(A))
+
+        // The photo is live again with the same id; device two gets the plant, the note and the photo's file back.
+        assertEquals(listOf(photoId), liveServerPhotos().map { it.text("id") })
+        two.pull()
+        assertEquals(1, two.queue.fetchPhotos(A))
+        val back = two.growth.recordsFor(two.plant().id).single()
+        assertEquals("새 잎 두 장", back.memo)
+        assertEquals(photoId, two.serverIdOf("growth_photos", checkNotNull(back.photo).id))
+        assertEquals(one.picture(), two.picture())
+        assertEquals(0, one.queue.count(A) + two.queue.count(A))
+    }
+
+    @Test
+    fun aPhotoUploadRefusedForGoodDoesNotHoldBackThePlantsDeletion() = runBlocking {
+        val (one, _) = twoDevices()
+        val plant = one.plant()
+        // No file behind the photo: the upload is refused for good and waits for the user.
+        val photo = GrowthPhoto("p-gone", "content://media/picker/0/p-gone", "image/jpeg", 10, now)
+        assertIs<GrowthSaveResult.Saved>(one.growth.save("g-1", plant.id, due, "새 잎", photo, now))
+        assertEquals(1, one.queue.send(A))
+        assertEquals(SyncState.REJECTED, one.statuses().photo("p-gone")?.state)
+
+        assertIs<PlantDeleteResult.Deleted>(one.plants.delete(plant.id))
+        assertEquals(0, one.queue.send(A))
+        assertEquals(emptyList(), liveRows("plants") + liveRows("growth_records"))
+        assertEquals(emptyList(), one.db.syncDao().itemsUnder(plant.id))
+    }
+
+    private fun liveServerPhotos() = server.rowsOf("growth_photos").filter { it.live() }
 
     @Test
     fun aPlantWithARecordWaitingOnAConflictIsNotDeleted() = runBlocking {

@@ -81,6 +81,9 @@ interface UnsentChanges {
     /** Tries to send [userId]'s waiting changes now; returns how many still wait. */
     suspend fun send(userId: String): Int
 
+    /** The user asks to upload photo [photoId] again now, after it failed or the server refused it. */
+    suspend fun retryPhoto(photoId: String) {}
+
     companion object {
         val None: UnsentChanges = object : UnsentChanges {
             override suspend fun count(userId: String) = 0

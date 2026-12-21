@@ -159,7 +159,8 @@ class DeleteConflicts(private val database: LeafdamDatabase) {
         items.filter { deleteConflictKind(it.table, it.op, checkNotNull(it.answer)) == DeleteConflictKind.CHANGED_DELETED_PLANT }
 
     private suspend fun recordConflict(item: SyncQueueEntity, kind: DeleteConflictKind, plant: PlantEntity): DeleteConflict? {
-        val table = SyncTable.entries.firstOrNull { it.stored == item.table } ?: return null
+        // A photo follows its record and its plant; on its own it is the photo card's (docs/photo-storage.md).
+        val table = SyncTable.entries.firstOrNull { it.stored == item.table }?.takeIf { it != SyncTable.PHOTOS } ?: return null
         val values: Any = if (kind == DeleteConflictKind.CHANGED_DELETED_RECORD) {
             localValues(table, item) ?: return null
         } else {
@@ -177,6 +178,7 @@ class DeleteConflicts(private val database: LeafdamDatabase) {
         SyncTable.SCHEDULES -> dao.schedule(item.plantId)
         SyncTable.CARE_EVENTS -> dao.event(item.localId)
         SyncTable.GROWTH_RECORDS -> dao.growthRecord(item.localId)
+        SyncTable.PHOTOS -> null
     }
 
     /**

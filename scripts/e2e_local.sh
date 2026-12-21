@@ -2,11 +2,12 @@
 # The app on an emulator against the running local Supabase: every class named on the command line,
 # or by default every *LocalSupabaseTest class (AuthLocalSupabaseTest: docs/auth-client.md,
 # docs/account-partition.md; SyncLocalSupabaseTest: docs/sync-push.md; PullLocalSupabaseTest: docs/sync-pull.md;
-# ConflictLocalSupabaseTest, DeleteConflictLocalSupabaseTest: docs/sync-conflicts.md).
+# ConflictLocalSupabaseTest, DeleteConflictLocalSupabaseTest: docs/sync-conflicts.md; PhotoLocalSupabaseTest: docs/photo-storage.md).
 #
 # Needs `supabase start` first, JDK 17+ and an Android SDK (ANDROID_HOME). The stack's URL and public
 # anon key go to the build through environment variables only; nothing is written to the repository.
-# SUPABASE_BIN picks the CLI, SUPABASE_WORKDIR a stack started from another directory.
+# SUPABASE_BIN picks the CLI, SUPABASE_WORKDIR a stack started from another directory. E2E_ARGS adds
+# instrumentation arguments as space-separated key=value pairs (scripts/supabase_photo_upgrade_e2e.py --app).
 # Exits non-zero when a class fails or did not run (a skipped test is a failure here).
 set -euo pipefail
 
@@ -41,12 +42,17 @@ export LEAFDAM_SUPABASE_ANON_KEY=$anon_key
 export LEAFDAM_GOOGLE_WEB_CLIENT_ID=""
 
 filter=$(printf 'app.leafdam.%s,' "${classes[@]}")
+extra=()
+for arg in ${E2E_ARGS:-}; do
+  extra+=("-Pandroid.testInstrumentationRunnerArguments.$arg")
+done
 results="$root/androidApp/build/outputs/androidTest-results/managedDevice/debug/api34"
 rm -rf "$results"
 cd "$root"
 ./gradlew :androidApp:api34DebugAndroidTest --no-daemon \
   "-Pandroid.testInstrumentationRunnerArguments.class=${filter%,}" \
-  "-Pandroid.testInstrumentationRunnerArguments.mailpitUrl=$(emulator_host "$mailpit")"
+  "-Pandroid.testInstrumentationRunnerArguments.mailpitUrl=$(emulator_host "$mailpit")" \
+  ${extra[@]+"${extra[@]}"}
 
 report=$(find "$results" -name 'TEST-*.xml' | head -n 1)
 if [ -z "$report" ]; then

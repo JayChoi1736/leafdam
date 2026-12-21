@@ -20,6 +20,7 @@ import app.leafdam.auth.SECRET_STORE_DIR
 import app.leafdam.auth.SecretStore
 import app.leafdam.auth.ServerConfig
 import app.leafdam.data.AccountPartitions
+import app.leafdam.data.AndroidGrowthPhotos
 import app.leafdam.data.ChangeQueue
 import app.leafdam.data.DeleteConflicts
 import app.leafdam.data.LEAFDAM_DATABASE_FILE
@@ -91,11 +92,13 @@ class DeleteConflictLocalSupabaseTest {
         }
     }
 
-    /** Device Y: its own Room file, its own session, its own change queue. */
+    /** Device Y: its own Room file, photo files, session and change queue. */
     private inner class Device {
         val accounts = Accounts(ServerConfig(LocalSupabase.api, LocalSupabase.anonKey), MemorySecrets(), lifecycleCallbacks = false)
         val db: LeafdamDatabase = Room.databaseBuilder<LeafdamDatabase>(context, deviceFile.absolutePath).buildLeafdamDatabase()
-        val queue = ChangeQueue(db, SupabaseSyncServer(accounts.supabase)) { System.currentTimeMillis() }
+        val home = File(context.cacheDir, "e2e-delete-conflict-device-y").also { it.deleteRecursively() }
+        val photos = AndroidGrowthPhotos(context, filesDir = File(home, "files"), cacheDir = File(home, "cache"))
+        val queue = ChangeQueue(db, SupabaseSyncServer(accounts.supabase), photos) { System.currentTimeMillis() }
         val plants = PlantRepository(db)
         val watering = WateringRepository(db)
 

@@ -14,7 +14,7 @@ sealed interface RecordValues {
 
     data class EventValues(val event: WateringEvent) : RecordValues
 
-    /** A growth note without its photo; photos are not synced yet. */
+    /** A growth note without its photo: a photo's upload has its own state (docs/photo-storage.md). */
     data class GrowthValues(val epochDay: Long, val memo: String) : RecordValues
 }
 
@@ -101,6 +101,7 @@ class SyncConflicts(private val database: LeafdamDatabase) {
             SyncTable.SCHEDULES -> dao.schedule(item.plantId)
             SyncTable.CARE_EVENTS -> dao.event(item.localId)
             SyncTable.GROWTH_RECORDS -> dao.growthRecord(item.localId)
+            SyncTable.PHOTOS -> null // a photo's upload has its own line and no pick (docs/photo-storage.md)
         } ?: return null
         return EditConflict(
             seq = item.seq,

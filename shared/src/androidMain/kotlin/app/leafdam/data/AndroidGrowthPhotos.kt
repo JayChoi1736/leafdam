@@ -22,12 +22,18 @@ private val PHOTO_ID = Regex("[A-Za-z0-9-]{1,64}")
 /**
  * [GrowthPhotos] on Android. Staging lives in the cache dir (the system may clear it; an
  * unsaved pick is then gone and the form says so), kept files in `files/growth-photos/<id>`.
- * Only `content:` URIs from the picker are read.
+ * Only `content:` URIs from the picker are read. [filesDir] and [cacheDir] default to the app's;
+ * tests give a second device of their own.
  */
-class AndroidGrowthPhotos(context: Context, private val maxBytes: Long = MAX_GROWTH_PHOTO_BYTES) : GrowthPhotos {
+class AndroidGrowthPhotos(
+    context: Context,
+    private val maxBytes: Long = MAX_GROWTH_PHOTO_BYTES,
+    filesDir: File = context.applicationContext.filesDir,
+    cacheDir: File = context.applicationContext.cacheDir,
+) : GrowthPhotos {
     private val appContext = context.applicationContext
-    private val stagingDir = File(appContext.cacheDir, "growth-photo-staging")
-    private val keptDir = File(appContext.filesDir, "growth-photos")
+    private val stagingDir = File(cacheDir, "growth-photo-staging")
+    private val keptDir = File(filesDir, "growth-photos")
 
     @Composable
     override fun rememberPicker(onPicked: (String?) -> Unit): () -> Unit {
@@ -76,6 +82,31 @@ class AndroidGrowthPhotos(context: Context, private val maxBytes: Long = MAX_GRO
 
     override suspend fun delete(photoId: String) {
         withContext(Dispatchers.IO) { kept(photoId).delete() }
+    }
+
+    override suspend fun read(photoId: String): ByteArray? = withContext(Dispatchers.IO) {
+        try {
+            kept(photoId).takeIf { it.isFile }?.readBytes()
+        } catch (e: IOException) {
+            null
+        }
+    }
+
+    override suspend fun has(photoId: String): Boolean = withContext(Dispatchers.IO) { kept(photoId).isFile }
+
+    override suspend fun store(photoId: String, bytes: ByteArray): Boolean = withContext(Dispatchers.IO) {
+        val kept = kept(photoId)
+        if (kept.isFile) return@withContext true
+        val part = File(keptDir, "$photoId.part")
+        try {
+            keptDir.mkdirs()
+            part.writeBytes(bytes)
+            part.renameTo(kept) && kept.isFile
+        } catch (e: IOException) {
+            false
+        } finally {
+            part.delete()
+        }
     }
 
     override suspend fun load(photoId: String): ImageBitmap? = withContext(Dispatchers.IO) {

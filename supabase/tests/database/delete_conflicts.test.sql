@@ -61,7 +61,7 @@ $$;
 
 -- Photo metadata of a record: pending, or uploaded with the object path under the owner's folder.
 create function tests.photo_path(n int) returns text language sql as $$
-  select '00000000-0000-4000-8000-0000000000d1/' || tests.id('photo', n) || '.jpg'
+  select '00000000-0000-4000-8000-0000000000d1/' || tests.id('photo', n)
 $$;
 
 create function tests.photo(n int, rec int, uploaded boolean default false) returns jsonb language sql as $$

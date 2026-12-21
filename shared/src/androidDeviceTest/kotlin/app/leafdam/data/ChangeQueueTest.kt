@@ -52,7 +52,7 @@ class ChangeQueueTest {
 
     private fun open(): LeafdamDatabase = Room.databaseBuilder<LeafdamDatabase>(context, dbFile.absolutePath).buildLeafdamDatabase()
 
-    private fun queueOf(db: LeafdamDatabase) = ChangeQueue(db, server) { now }
+    private fun queueOf(db: LeafdamDatabase) = ChangeQueue(db, server, MemoryPhotoFiles()) { now }
 
     @BeforeTest
     @AfterTest
@@ -353,7 +353,7 @@ class ChangeQueueTest {
     fun keepSendingSendsEachChangeAsSavedAndRetriesWhenTheWaitIsOver() = runBlocking {
         val db = open()
         AccountPartitions(db).signedIn(A)
-        val queue = ChangeQueue(db, server) { System.currentTimeMillis() }
+        val queue = ChangeQueue(db, server, MemoryPhotoFiles()) { System.currentTimeMillis() }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
             scope.launch { queue.keepSending(A) }

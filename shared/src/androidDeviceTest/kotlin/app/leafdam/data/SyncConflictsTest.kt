@@ -55,7 +55,7 @@ class SyncConflictsTest {
         val db: LeafdamDatabase = Room.databaseBuilder<LeafdamDatabase>(context, files[number - 1].absolutePath)
             .buildLeafdamDatabase().also { opened += it }
         val client = server.client(null)
-        val queue = ChangeQueue(db, client) { now }
+        val queue = ChangeQueue(db, client, MemoryPhotoFiles()) { now }
         val conflicts = SyncConflicts(db)
         val plants = PlantRepository(db)
         val watering = WateringRepository(db)
