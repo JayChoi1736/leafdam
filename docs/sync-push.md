@@ -19,6 +19,8 @@
 | `watering_schedules` | `watering_schedules` | `plant_id`, `interval_days`, `next_due_on` |
 | `watering_events` | `care_events` | `plant_id`, `kind`, `occurred_at`, `recorded_on`, `recorded_zone_id`, `closed_due_on`, `due_after_on`, `canceled_at`, `corrected_at`. 처음 만드는 요청만 `request_id`(만든 요청)를 함께 보낸다 |
 | `growth_records` | `growth_records` | `plant_id`, `record_date`, `memo`, `client_created_at`, `client_updated_at` (사진 제외) |
+| `care_schedules` (V13) | `fertilizing_schedules`, `repotting_schedules` | `plant_id`, `interval_days`, `next_due_on`. 물주기 일정처럼 식물의 서버 `id`를 쓴다([care-schedules.md](care-schedules.md)) |
+| `care_completions` (V13) | `care_completions` | `plant_id`, `care_type`, `occurred_at`, `recorded_on`, `recorded_zone_id`, `closed_due_on`, `due_after_on`, `canceled_at` |
 
 ## 큐에 넣는 규칙
 
@@ -28,17 +30,18 @@
 
 ## 보내는 규칙 (`ChangeQueue`)
 
-- 만든 순서대로 보낸다. 같은 행의 다음 변경은 앞 변경이 확인될 때까지 기다리고, 식물 아래 기록(일정·물주기·성장 기록)은 서버에 식물이 생긴 뒤에 보낸다.
+- 만든 순서대로 보낸다. 같은 행의 다음 변경은 앞 변경이 확인될 때까지 기다리고, 식물 아래 기록(일정·물주기·성장 기록)은 서버에 식물이 생긴 뒤에, 그리고 그보다 먼저 만든 식물 변경이 대기·실패 상태로 남아 있으면 그 변경이 확인된 뒤에 보낸다. 식물 변경이 오류 응답을 받으면 그 식물 아래 이후 기록도 식물 재시도를 기다린다(다른 식물의 행은 계속 보낸다). `식물 되살리기`가 서버에서 확인되기 전에 그 아래 기록이 먼저 가서 다시 충돌하지 않게 하기 위해서다([sync-conflicts.md](sync-conflicts.md)).
 - 클라이언트 세션의 계정이 항목의 소유자일 때만 보낸다(I-2). 다른 계정 세션이면 아무것도 보내지 않고 요청도 만들지 않는다. 서버도 `row_data.user_id`가 세션과 다르면 거부한다.
 - 처음 보낼 때 요청(`request_id`, 표, `base_version`, 행)을 큐에 저장한 다음 보낸다. 다시 보낼 때는 저장한 요청을 그대로 보내므로, 서버가 반영했는데 응답만 잃은 경우(SYNC-03a, SYNC-04) 서버는 기록해 둔 응답을 돌려주고 아무것도 다시 쓰지 않는다. 그 사이의 새 변경은 새 항목·새 `request_id`가 된다.
 - 앱에서 지우는 기록은 같은 날 중복 완료의 `하나 지우기`(CF-4)뿐이다. 지운 행은 `op`이 `delete`인 항목(V11)이 되어 그 행의 서버 버전으로 보낸다. 서버에 간 적 없는 행이면 보내지 않는다([sync-conflicts.md](sync-conflicts.md)). 사진 빼기·바꾸기는 `upsert` 항목으로 넣고, 보낼 때 사진이 기기에 없으면 객체를 먼저 지운 뒤 메타데이터를 `delete`로 보낸다([photo-storage.md](photo-storage.md)).
 
 | 결과 | 처리 | 화면 |
 | --- | --- | --- |
-| `applied` | 받은 `server_version`을 기록하고 항목을 지운다. 삭제였으면 `sync_rows`도 지운다 | 표시 없음 |
+| `applied` | 받은 `server_version`을 기록하고 항목을 지운다. 삭제였으면 `sync_rows`도 지운다. 이 기기가 이미 더 높은 버전을 알면 그 버전을 그대로 둔다(서버 버전은 행마다 올라가기만 하고, 재전송은 서버가 처음 기록한 응답을 받는다) | 표시 없음 |
 | `conflict`, 서버 행이 보낸 값과 같음(삭제는 이미 삭제 표식) | `applied`와 같이 처리한다. 고를 것이 없다 | 표시 없음 |
+| `conflict`, 식물 삭제로 거절했는데 응답의 식물 버전이 이 기기가 아는 식물 버전보다 낮음 | 식물이 되살아나기 전의 거절을 같은 `request_id`로 다시 받은 것이다(처음 응답을 잃은 경우). 서버는 거절에 아무것도 쓰지 않았으므로 새 `request_id`로 그 순간의 행을 이 기기가 아는 버전에 다시 만들어 바로 보낸다(CF-3). 식물은 이 기기가 되살렸을 수도, 다른 기기가 되살린 것을 내려받았을 수도 있다 | 표시 없음 |
 | `conflict` | 서버 응답(행·버전)을 항목에 남기고 더 보내지 않는다. 그 행의 이후 변경도 기다린다. 다른 행은 계속 보낸다. 기기 값은 그대로다(CF-1, CF-2). 사용자가 충돌 화면에서 고른다 | 동기화 충돌 |
-| 오류 응답(4xx·5xx) | 실패로 두고 대기 뒤 다시 보낸다. 다음 항목은 계속 보낸다 | 동기화 실패 |
+| 오류 응답(4xx·5xx) | 실패로 두고 대기 뒤 다시 보낸다. 다음 항목은 계속 보낸다(식물 변경이면 그 식물 아래 이후 기록만 기다린다) | 동기화 실패 |
 | 응답 없음(오프라인, 시간 초과, 응답 유실) | 실패로 두고 대기 뒤 다시 보낸다. 이번 회차는 멈춘다 | 동기화 실패 |
 
 - **재시도 대기(D-2, 구현값):** 실패할 때마다 10초에서 두 배씩, 최대 30분(`syncRetryDelayMillis`). 횟수 제한은 없다. 사용자 결정이 나오면 이 함수만 바꾼다.

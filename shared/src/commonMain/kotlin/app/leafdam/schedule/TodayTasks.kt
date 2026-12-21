@@ -1,5 +1,6 @@
 package app.leafdam.schedule
 
+import app.leafdam.data.CareSchedule
 import app.leafdam.data.Plant
 import app.leafdam.data.WateringSchedule
 
@@ -20,4 +21,23 @@ fun todayTasks(plants: List<Plant>, schedules: List<WateringSchedule>, todayEpoc
             TodayTask(plant, schedule, schedule.dueStatus(todayEpochDay))
         }
         .sortedWith(compareBy({ it.schedule.nextDueEpochDay }, { it.plant.id }))
+}
+
+/** One open fertilizing or repotting in today's list. */
+data class CareTask(val plant: Plant, val schedule: CareSchedule, val status: DueStatus)
+
+/**
+ * The fertilizing and repotting part of today's list, by the same rules as [todayTasks]: due today
+ * or overdue (an overdue one stays until done, WD-6), at most once per plant and type, oldest due
+ * date first, then plant, then type. Schedules of plants not in [plants] are left out. Pure.
+ */
+fun todayCareTasks(plants: List<Plant>, schedules: List<CareSchedule>, todayEpochDay: Long): List<CareTask> {
+    val byId = plants.associateBy { it.id }
+    return schedules
+        .mapNotNull { schedule ->
+            val plant = byId[schedule.plantId] ?: return@mapNotNull null
+            val status = schedule.dueStatus(todayEpochDay)
+            if (status == DueStatus.UPCOMING) null else CareTask(plant, schedule, status)
+        }
+        .sortedWith(compareBy({ it.schedule.nextDueEpochDay }, { it.plant.id }, { it.schedule.type.ordinal }))
 }

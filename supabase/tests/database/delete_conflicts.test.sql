@@ -8,7 +8,7 @@
 -- tombstone is made by moving its deleted_at back with the stamping trigger switched off.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(70);
+select plan(71);
 
 create schema tests;
 grant usage on schema tests to anon, authenticated, service_role;
@@ -463,6 +463,23 @@ select results_eq(
             ('watering_schedules', tests.id('schedule', 2), 3::bigint, true) $$,
   'CF-2 what was deleted with PB is live again one version up; E6 (deleted before) and H2 (uploaded, object gone) stay tombstones');
 
+-- CF-3: nothing under PB changed a value while it was deleted and brought back, so a device that
+-- saw neither still writes a change it made on the version before them. E4 was changed at version 2.
+select results_eq(
+  $$ select tbl, id, content_version from (
+       select 'care_events' tbl, id, content_version from public.care_events where plant_id = tests.id('plant', 2)
+       union all select 'growth_records', id, content_version from public.growth_records where plant_id = tests.id('plant', 2)
+       union all select 'watering_schedules', id, content_version from public.watering_schedules where plant_id = tests.id('plant', 2)) t
+      order by 1, 2 $$,
+  $$ values ('care_events', tests.id('event', 3), 1::bigint),
+            ('care_events', tests.id('event', 4), 2::bigint),
+            ('care_events', tests.id('event', 6), 1::bigint),
+            ('growth_records', tests.id('record', 1), 1::bigint),
+            ('growth_records', tests.id('record', 2), 1::bigint),
+            ('growth_records', tests.id('record', 3), 1::bigint),
+            ('watering_schedules', tests.id('schedule', 2), 1::bigint) $$,
+  'CF-3 the rows that came back with PB keep the content_version of their last change');
+
 select is(
   tests.put(33, 'care_events', tests.event(7, 2)), 'applied',
   'after the revive a new event for PB is applied');
@@ -603,37 +620,37 @@ select throws_ok(
 
 select throws_ok(
   $$ select public.sync_write(tests.req(72), 'plants', 'delete', 3, tests.row(tests.id('plant', 2)), '[]') $$,
-  '22023', 'children must map watering_schedules, care_events and growth_records to {id: server_version}',
+  '22023', 'children must map watering_schedules, care_events, growth_records, fertilizing_schedules, repotting_schedules and care_completions to {id: server_version}',
   'children as an array is refused');
 
 select throws_ok(
   $$ select public.sync_write(tests.req(73), 'plants', 'delete', 3, tests.row(tests.id('plant', 2)),
                               '{"growth_photos": {}}') $$,
-  '22023', 'children must map watering_schedules, care_events and growth_records to {id: server_version}',
-  'a table other than the three child tables is refused');
+  '22023', 'children must map watering_schedules, care_events, growth_records, fertilizing_schedules, repotting_schedules and care_completions to {id: server_version}',
+  'a table other than the child tables is refused');
 
 select throws_ok(
   $$ select public.sync_write(tests.req(74), 'plants', 'delete', 3, tests.row(tests.id('plant', 2)),
                               jsonb_build_object('care_events', jsonb_build_object(tests.id('event', 3), '1'))) $$,
-  '22023', 'children must map watering_schedules, care_events and growth_records to {id: server_version}',
+  '22023', 'children must map watering_schedules, care_events, growth_records, fertilizing_schedules, repotting_schedules and care_completions to {id: server_version}',
   'a version that is not a number is refused');
 
 select throws_ok(
   $$ select public.sync_write(tests.req(75), 'plants', 'delete', 3, tests.row(tests.id('plant', 2)),
                               jsonb_build_object('care_events', jsonb_build_object(tests.id('event', 3), 1.5))) $$,
-  '22023', 'children must map watering_schedules, care_events and growth_records to {id: server_version}',
+  '22023', 'children must map watering_schedules, care_events, growth_records, fertilizing_schedules, repotting_schedules and care_completions to {id: server_version}',
   'a version that is not a whole number is refused');
 
 select throws_ok(
   $$ select public.sync_write(tests.req(76), 'plants', 'delete', 3, tests.row(tests.id('plant', 2)),
                               '{"care_events": {"not-an-id": 1}}') $$,
-  '22023', 'children must map watering_schedules, care_events and growth_records to {id: server_version}',
+  '22023', 'children must map watering_schedules, care_events, growth_records, fertilizing_schedules, repotting_schedules and care_completions to {id: server_version}',
   'an id that is not a uuid is refused');
 
 select throws_ok(
   $$ select public.sync_write(tests.req(77), 'plants', 'delete', 3, tests.row(tests.id('plant', 2)),
                               '{"care_events": []}') $$,
-  '22023', 'children must map watering_schedules, care_events and growth_records to {id: server_version}',
+  '22023', 'children must map watering_schedules, care_events, growth_records, fertilizing_schedules, repotting_schedules and care_completions to {id: server_version}',
   'a table entry that is not an object is refused');
 
 select throws_ok(

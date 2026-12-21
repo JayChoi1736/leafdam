@@ -99,9 +99,12 @@ internal interface PartitionDao {
     /** Server ids of the account's rows, and of rows only its waiting changes still name. */
     @Query(
         "DELETE FROM sync_rows WHERE " +
-            "(table_name IN ('plants', 'watering_schedules') AND local_id IN (SELECT CAST(id AS TEXT) FROM plants WHERE user_id = :userId)) " +
+            "(table_name IN ('plants', 'watering_schedules', 'fertilizing_schedules', 'repotting_schedules') " +
+            "AND local_id IN (SELECT CAST(id AS TEXT) FROM plants WHERE user_id = :userId)) " +
             "OR (table_name = 'care_events' AND local_id IN " +
             "(SELECT id FROM watering_events WHERE plant_id IN (SELECT id FROM plants WHERE user_id = :userId))) " +
+            "OR (table_name = 'care_completions' AND local_id IN " +
+            "(SELECT id FROM care_completions WHERE plant_id IN (SELECT id FROM plants WHERE user_id = :userId))) " +
             "OR (table_name = 'growth_records' AND local_id IN " +
             "(SELECT id FROM growth_records WHERE plant_id IN (SELECT id FROM plants WHERE user_id = :userId))) " +
             "OR (table_name = 'growth_photos' AND local_id IN (SELECT id FROM growth_photos WHERE record_id IN " +
@@ -128,6 +131,12 @@ internal interface PartitionDao {
 
     @Query("DELETE FROM watering_schedules WHERE plant_id IN (SELECT id FROM plants WHERE user_id = :userId)")
     suspend fun deleteSchedulesOf(userId: String)
+
+    @Query("DELETE FROM care_completions WHERE plant_id IN (SELECT id FROM plants WHERE user_id = :userId)")
+    suspend fun deleteCareCompletionsOf(userId: String)
+
+    @Query("DELETE FROM care_schedules WHERE plant_id IN (SELECT id FROM plants WHERE user_id = :userId)")
+    suspend fun deleteCareSchedulesOf(userId: String)
 
     @Query("DELETE FROM plants WHERE user_id = :userId")
     suspend fun deletePlantsOf(userId: String)
@@ -273,6 +282,87 @@ internal data class GrowthPhotoEntity(
     @ColumnInfo(name = "byte_size") val byteSize: Long,
     @ColumnInfo(name = "added_at_epoch_ms") val addedAtEpochMillis: Long,
 )
+
+/**
+ * A fertilizing or repotting plan of one plant (V13, docs/care-schedules.md): [careType] holds
+ * [CareType.stored], at most one per plant and type, otherwise like [WateringScheduleEntity].
+ */
+@Entity(
+    tableName = "care_schedules",
+    primaryKeys = ["plant_id", "care_type"],
+    foreignKeys = [ForeignKey(entity = PlantEntity::class, parentColumns = ["id"], childColumns = ["plant_id"])],
+)
+internal data class CareScheduleEntity(
+    @ColumnInfo(name = "plant_id") val plantId: Long,
+    @ColumnInfo(name = "care_type") val careType: String,
+    @ColumnInfo(name = "interval_days") val intervalDays: Int,
+    @ColumnInfo(name = "next_due_epoch_day") val nextDueEpochDay: Long,
+)
+
+/**
+ * A fertilizing or repotting the user marked done (V13): when ([occurredAtEpochMillis]), the
+ * device's date and zone at that moment (WD-2), the due date it closed and the one it set.
+ * [canceledAtEpochMillis] is set when the user took it back; the row stays in history. No cascade,
+ * for the same reason as [WateringEventEntity].
+ */
+@Entity(
+    tableName = "care_completions",
+    foreignKeys = [ForeignKey(entity = PlantEntity::class, parentColumns = ["id"], childColumns = ["plant_id"])],
+    indices = [Index("plant_id")],
+)
+internal data class CareCompletionEntity(
+    @PrimaryKey val id: String,
+    @ColumnInfo(name = "plant_id") val plantId: Long,
+    @ColumnInfo(name = "care_type") val careType: String,
+    @ColumnInfo(name = "occurred_at_epoch_ms") val occurredAtEpochMillis: Long,
+    @ColumnInfo(name = "recorded_epoch_day") val recordedEpochDay: Long,
+    @ColumnInfo(name = "recorded_zone_id") val recordedZoneId: String,
+    @ColumnInfo(name = "closed_due_epoch_day") val closedDueEpochDay: Long,
+    @ColumnInfo(name = "due_after_epoch_day") val dueAfterEpochDay: Long,
+    @ColumnInfo(name = "canceled_at_epoch_ms") val canceledAtEpochMillis: Long? = null,
+)
+
+/** Reads only the active partition's care schedules and completions; writes follow such a read in one transaction. */
+@Dao
+internal interface CareDao {
+    @Upsert
+    suspend fun upsertSchedule(schedule: CareScheduleEntity)
+
+    @Query("SELECT * FROM care_schedules WHERE plant_id = :plantId AND care_type = :careType AND plant_id IN ($VISIBLE_PLANT_IDS)")
+    suspend fun schedule(plantId: Long, careType: String): CareScheduleEntity?
+
+    @Query("SELECT * FROM care_schedules WHERE plant_id IN ($VISIBLE_PLANT_IDS) ORDER BY plant_id, care_type")
+    suspend fun schedules(): List<CareScheduleEntity>
+
+    /** Returns the new rowid, or -1 when a completion with the same id already exists. */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertCompletion(completion: CareCompletionEntity): Long
+
+    @Query("SELECT * FROM care_completions WHERE id = :id AND plant_id IN ($VISIBLE_PLANT_IDS)")
+    suspend fun completion(id: String): CareCompletionEntity?
+
+    @Query(
+        "SELECT * FROM care_completions WHERE plant_id = :plantId AND plant_id IN ($VISIBLE_PLANT_IDS) " +
+            "ORDER BY occurred_at_epoch_ms, id",
+    )
+    suspend fun completionsOf(plantId: Long): List<CareCompletionEntity>
+
+    /** The plant's most recent completion of [careType] that is not canceled. */
+    @Query(
+        "SELECT * FROM care_completions WHERE plant_id = :plantId AND care_type = :careType AND plant_id IN ($VISIBLE_PLANT_IDS) " +
+            "AND canceled_at_epoch_ms IS NULL ORDER BY occurred_at_epoch_ms DESC, id DESC LIMIT 1",
+    )
+    suspend fun latestActive(plantId: Long, careType: String): CareCompletionEntity?
+
+    @Query(
+        "UPDATE care_completions SET canceled_at_epoch_ms = :at " +
+            "WHERE id = :id AND canceled_at_epoch_ms IS NULL AND plant_id IN ($VISIBLE_PLANT_IDS)",
+    )
+    suspend fun cancel(id: String, at: Long): Int
+
+    @Query("DELETE FROM care_completions WHERE id = :id AND plant_id IN ($VISIBLE_PLANT_IDS)")
+    suspend fun deleteCompletion(id: String): Int
+}
 
 /** Reads only growth records of the active partition's plants; photo writes follow such a read in one transaction. */
 @Dao
@@ -481,6 +571,29 @@ val MIGRATION_11_12 = object : Migration(11, 12) {
 }
 
 /**
+ * V12 -> V13 adds fertilizing and repotting schedules and their completions
+ * (docs/care-schedules.md). Both start empty and no existing table changes. SQL copied from
+ * schemas/.../13.json.
+ */
+val MIGRATION_12_13 = object : Migration(12, 13) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL(
+            "CREATE TABLE IF NOT EXISTS `care_schedules` (`plant_id` INTEGER NOT NULL, `care_type` TEXT NOT NULL, " +
+                "`interval_days` INTEGER NOT NULL, `next_due_epoch_day` INTEGER NOT NULL, PRIMARY KEY(`plant_id`, `care_type`), " +
+                "FOREIGN KEY(`plant_id`) REFERENCES `plants`(`id`) ON UPDATE NO ACTION ON DELETE NO ACTION )",
+        )
+        connection.execSQL(
+            "CREATE TABLE IF NOT EXISTS `care_completions` (`id` TEXT NOT NULL, `plant_id` INTEGER NOT NULL, " +
+                "`care_type` TEXT NOT NULL, `occurred_at_epoch_ms` INTEGER NOT NULL, `recorded_epoch_day` INTEGER NOT NULL, " +
+                "`recorded_zone_id` TEXT NOT NULL, `closed_due_epoch_day` INTEGER NOT NULL, `due_after_epoch_day` INTEGER NOT NULL, " +
+                "`canceled_at_epoch_ms` INTEGER, PRIMARY KEY(`id`), " +
+                "FOREIGN KEY(`plant_id`) REFERENCES `plants`(`id`) ON UPDATE NO ACTION ON DELETE NO ACTION )",
+        )
+        connection.execSQL("CREATE INDEX IF NOT EXISTS `index_care_completions_plant_id` ON `care_completions` (`plant_id`)")
+    }
+}
+
+/**
  * Local store. Schema history lives in shared/schemas; bump [version] only together with a
  * Migration and a migration test. No destructive fallback: a missing migration must fail loudly
  * instead of wiping records (docs/local-schema-migration-recovery.md M-4, MF-04).
@@ -489,9 +602,9 @@ val MIGRATION_11_12 = object : Migration(11, 12) {
     entities = [
         PlantEntity::class, WateringEventEntity::class, WateringScheduleEntity::class,
         GrowthRecordEntity::class, GrowthPhotoEntity::class, ActiveAccountEntity::class,
-        SyncRowEntity::class, SyncQueueEntity::class,
+        SyncRowEntity::class, SyncQueueEntity::class, CareScheduleEntity::class, CareCompletionEntity::class,
     ],
-    version = 12,
+    version = 13,
 )
 @ConstructedBy(LeafdamDatabaseConstructor::class)
 abstract class LeafdamDatabase : RoomDatabase() {
@@ -499,6 +612,7 @@ abstract class LeafdamDatabase : RoomDatabase() {
     internal abstract fun wateringEventDao(): WateringEventDao
     internal abstract fun wateringScheduleDao(): WateringScheduleDao
     internal abstract fun growthDao(): GrowthDao
+    internal abstract fun careDao(): CareDao
     internal abstract fun partitionDao(): PartitionDao
     internal abstract fun syncDao(): SyncDao
     internal abstract fun pullDao(): PullDao
@@ -518,6 +632,6 @@ fun RoomDatabase.Builder<LeafdamDatabase>.buildLeafdamDatabase(): LeafdamDatabas
         .setQueryCoroutineContext(Dispatchers.IO)
         .addMigrations(
             MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9,
-            MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12,
+            MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13,
         )
         .build()

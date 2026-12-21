@@ -16,6 +16,10 @@ sealed interface RecordValues {
 
     /** A growth note without its photo: a photo's upload has its own state (docs/photo-storage.md). */
     data class GrowthValues(val epochDay: Long, val memo: String) : RecordValues
+
+    data class CareScheduleValues(val type: CareType, val intervalDays: Int, val nextDueEpochDay: Long) : RecordValues
+
+    data class CareCompletionValues(val completion: CareCompletion) : RecordValues
 }
 
 /**
@@ -74,6 +78,8 @@ class SyncConflicts(private val database: LeafdamDatabase) {
                 is WateringScheduleEntity -> pull.upsertSchedule(values.copy(plantId = conflict.plantId))
                 is WateringEventEntity -> pull.upsertEvent(values.copy(id = conflict.localId, plantId = conflict.plantId))
                 is GrowthRecordEntity -> pull.upsertGrowthRecord(values.copy(id = conflict.localId, plantId = conflict.plantId))
+                is CareScheduleEntity -> pull.upsertCareSchedule(values.copy(plantId = conflict.plantId))
+                is CareCompletionEntity -> pull.upsertCareCompletion(values.copy(id = conflict.localId, plantId = conflict.plantId))
                 else -> error("unexpected values of ${conflict.table}")
             }
         }
@@ -96,13 +102,7 @@ class SyncConflicts(private val database: LeafdamDatabase) {
         } catch (e: Exception) {
             return null // an answer this version cannot read stays a plain 충돌 line
         }
-        val mine: Any = when (table) {
-            SyncTable.PLANTS -> dao.plant(item.plantId)
-            SyncTable.SCHEDULES -> dao.schedule(item.plantId)
-            SyncTable.CARE_EVENTS -> dao.event(item.localId)
-            SyncTable.GROWTH_RECORDS -> dao.growthRecord(item.localId)
-            SyncTable.PHOTOS -> null // a photo's upload has its own line and no pick (docs/photo-storage.md)
-        } ?: return null
+        val mine: Any = localValuesOf(dao, table, item) ?: return null
         return EditConflict(
             seq = item.seq,
             table = table,
@@ -117,11 +117,28 @@ class SyncConflicts(private val database: LeafdamDatabase) {
     }
 }
 
+/**
+ * The record [item] changes as this device has it now, in the shape [rowValues] reads the server's;
+ * null when it is gone here, and for a photo, whose upload has its own line and no pick
+ * (docs/photo-storage.md).
+ */
+internal suspend fun localValuesOf(dao: SyncDao, table: SyncTable, item: SyncQueueEntity): Any? = when (table) {
+    SyncTable.PLANTS -> dao.plant(item.plantId)
+    SyncTable.SCHEDULES -> dao.schedule(item.plantId)
+    SyncTable.CARE_EVENTS -> dao.event(item.localId)
+    SyncTable.GROWTH_RECORDS -> dao.growthRecord(item.localId)
+    SyncTable.PHOTOS -> null
+    SyncTable.FERTILIZING_SCHEDULES, SyncTable.REPOTTING_SCHEDULES -> dao.careSchedule(item.plantId, checkNotNull(table.careType).stored)
+    SyncTable.CARE_COMPLETIONS -> dao.careCompletion(item.localId)
+}
+
 /** [values], a local or server row of [item]'s record, as the conflict screens show it. */
 internal fun recordValuesOf(values: Any, item: SyncQueueEntity): RecordValues = when (values) {
     is PlantEntity -> RecordValues.PlantValues(values.name, values.location)
     is WateringScheduleEntity -> RecordValues.ScheduleValues(values.intervalDays, values.nextDueEpochDay)
     is WateringEventEntity -> RecordValues.EventValues(values.copy(id = item.localId, plantId = item.plantId).toEvent())
     is GrowthRecordEntity -> RecordValues.GrowthValues(values.epochDay, values.memo)
+    is CareScheduleEntity -> RecordValues.CareScheduleValues(CareType.fromStored(values.careType), values.intervalDays, values.nextDueEpochDay)
+    is CareCompletionEntity -> RecordValues.CareCompletionValues(values.copy(id = item.localId, plantId = item.plantId).toCompletion())
     else -> error("unexpected values of ${item.table}")
 }

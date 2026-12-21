@@ -13,6 +13,7 @@ import app.leafdam.schedule.historyDay
 import app.leafdam.schedule.recordedDateAt
 import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.TimeZone
+import kotlinx.datetime.atStartOfDayIn
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -27,7 +28,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** The schema version every migration path ends at (LeafdamDatabase.version). */
-private const val LATEST_VERSION = 12L
+private const val LATEST_VERSION = 13L
 
 /*
  * Starts from the file an installed V1, V2, V3 or V4 app left behind: the createSql and setupQueries
@@ -1280,5 +1281,112 @@ class LeafdamMigrationTest {
 
         assertEquals(11L, userVersion(), "still the V11 file")
         v10Tables.forEach { assertEquals(v11.getValue(it), rowsRaw(it), it) }
+    }
+
+    private val careTables = listOf("care_schedules", "care_completions")
+
+    /**
+     * A V12 file as the photo path left it: [seedV11]'s records and queue, and the server's object
+     * path of photo p-1, which the server listed under another name. SQL from schemas/.../12.json.
+     */
+    private fun seedV12(): Map<String, List<List<String?>>> {
+        seedV11()
+        withRawConnection { connection ->
+            connection.execSQL("ALTER TABLE `sync_rows` ADD COLUMN `object_path` TEXT")
+            connection.execSQL(
+                "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '1d7e190b2cee5959b99314878353ad95')",
+            )
+            connection.execSQL("UPDATE sync_rows SET object_path = 'user-b/$photoServerId.jpg' WHERE local_id = 'p-1'")
+            connection.execSQL("PRAGMA user_version = 12")
+        }
+        return v10Tables.associateWith(::rowsRaw)
+    }
+
+    /** Fertilizing of plant [plantId] every 30 days, due [due]: saved, then marked done on [due] at noon in Seoul. */
+    private suspend fun fertilizeOnDue(db: LeafdamDatabase, plantId: Long, due: Long, id: String): CareCloseResult {
+        val care = CareRepository(db)
+        care.saveSchedule(CareSchedule(plantId, CareType.FERTILIZING, 30, due))
+        val noon = kotlinx.datetime.LocalDate.fromEpochDays(due).atStartOfDayIn(seoul).toEpochMilliseconds() + 12 * 3_600_000
+        return care.complete(plantId, CareType.FERTILIZING, due, id, noon, seoul)
+    }
+
+    private val seoul = TimeZone.of("Asia/Seoul")
+
+    @Test
+    fun v12RecordsAreKeptAndCareTablesStartEmptyAfterMigratingToV13() = runBlocking {
+        val v12 = seedV12()
+        assertEquals("user-b/$photoServerId.jpg", v12.getValue("sync_rows").single { it[1] == "p-1" }[4])
+
+        val v13 = openLatest()
+        assertEquals(Partition.Account("user-a"), AccountPartitions(v13).active())
+        assertEquals(2, ChangeQueue(v13, FakeSyncServer(session = null), MemoryPhotoFiles()) { 1799708400000 }.count("user-a"))
+        assertEquals(emptyList(), CareRepository(v13).schedules())
+        assertEquals(emptyList(), CareRepository(v13).historyFor(1))
+        assertEquals("user-b/$photoServerId.jpg", v13.syncDao().row("growth_photos", "p-1")?.photoPath("user-b"))
+        v13.close()
+
+        // On disk every V12 value is unchanged and the two new tables are empty.
+        assertEquals(LATEST_VERSION, userVersion())
+        v10Tables.forEach { assertEquals(v12.getValue(it), rowsRaw(it), it) }
+        careTables.forEach { assertEquals(0L, countRows(it), it) }
+    }
+
+    @Test
+    fun careAddedAfterV13MigrationSurvivesReopeningAndGoesOutAfterTheV12Changes() = runBlocking {
+        seedV12()
+        val jan12 = kotlinx.datetime.LocalDate(2027, 1, 12).toEpochDays()
+        val first = openLatest()
+        val closed = assertIs<CareCloseResult.Closed>(fertilizeOnDue(first, 1, jan12, "c-1"))
+        assertEquals(jan12 + 30, closed.nextDueEpochDay)
+        first.close()
+
+        val v13 = openLatest()
+        val care = CareRepository(v13)
+        assertEquals(listOf(CareSchedule(1, CareType.FERTILIZING, 30, jan12 + 30)), care.schedules())
+        assertEquals(listOf("c-1"), care.historyFor(1).map { it.id })
+        assertEquals(listOf("e1"), WateringRepository(v13).historyFor(1).map { it.id }, "watering history is apart")
+
+        // The server has plant 1 and watering record e2 at version 1, as the V12 app last saw them.
+        val server = FakeSyncServer(session = "user-a")
+        val plant = """{"id": "$plantServerId", "user_id": "user-a", "name": "몬스테라", "location": "거실"}"""
+        val event = """{"id": "$eventServerId", "user_id": "user-a", "plant_id": "$plantServerId", "kind": "snoozed", """ +
+            """"occurred_at": "2027-01-11T15:00:00Z"}"""
+        listOf("plants" to plant, "care_events" to event).forEachIndexed { index, (table, row) ->
+            val request = Json.parseToJsonElement("""{"table_name": "$table", "op": "upsert", "base_version": null, "row_data": $row}""")
+            assertTrue(assertIs<WriteOutcome.Answered>(server.write("seed-$index", request.jsonObject)).applied)
+        }
+        val queue = ChangeQueue(v13, server, MemoryPhotoFiles()) { 1799708400000 }
+        assertEquals(4, queue.count("user-a"), "the V12 plant change and deletion, the care schedule and its completion")
+        assertEquals(0, queue.send("user-a"))
+        assertEquals(
+            listOf("plants" to "upsert", "care_events" to "delete", "fertilizing_schedules" to "upsert", "care_completions" to "upsert"),
+            server.received.drop(2).map { (_, request) ->
+                request.getValue("table_name").jsonPrimitive.content to request.getValue("op").jsonPrimitive.content
+            },
+            "waiting V12 changes first, in the order they were made",
+        )
+        val schedule = server.rowsOf("fertilizing_schedules").single()
+        assertEquals(plantServerId, schedule.getValue("id").jsonPrimitive.content, "a schedule shares its plant's server id")
+        assertEquals("2027-02-11", schedule.getValue("next_due_on").jsonPrimitive.content)
+        assertEquals("fertilizing", server.rowsOf("care_completions").single().getValue("care_type").jsonPrimitive.content)
+        v13.close()
+    }
+
+    @Test
+    fun missingV12ToV13MigrationFailsWithoutTouchingV12Records() = runBlocking {
+        val v12 = seedV12()
+
+        val withoutMigration = Room.databaseBuilder<LeafdamDatabase>(context, dbFile.absolutePath)
+            .setDriver(BundledSQLiteDriver())
+            .addMigrations(
+                MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9,
+                MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12,
+            )
+            .build()
+        assertFailsWith<IllegalStateException> { PlantRepository(withoutMigration).getAll() }
+        withoutMigration.close()
+
+        assertEquals(12L, userVersion(), "still the V12 file")
+        v10Tables.forEach { assertEquals(v12.getValue(it), rowsRaw(it), it) }
     }
 }

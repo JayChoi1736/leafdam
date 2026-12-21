@@ -6,8 +6,14 @@ import kotlinx.datetime.LocalDate
 const val MAX_SCHEDULE_DAYS = 365
 
 const val ERROR_BLANK_NAME = "식물 이름을 입력해 주세요."
-const val ERROR_INTERVAL = "물주기 주기는 1~${MAX_SCHEDULE_DAYS} 사이의 숫자(일)로 입력해 주세요."
-const val ERROR_NEXT_IN = "다음 물주기는 0~${MAX_SCHEDULE_DAYS} 사이의 숫자(일 후)로 입력해 주세요. 0은 오늘입니다."
+val ERROR_INTERVAL = scheduleIntervalError("물주기", MAX_SCHEDULE_DAYS)
+val ERROR_NEXT_IN = scheduleNextInError("물주기", MAX_SCHEDULE_DAYS)
+
+/** The interval field's error for a [label] schedule (물주기, 비료, 분갈이) that takes 1..[maxDays]. */
+fun scheduleIntervalError(label: String, maxDays: Int): String = "$label 주기는 1~$maxDays 사이의 숫자(일)로 입력해 주세요."
+
+/** The "days until next" field's error for a [label] schedule. */
+fun scheduleNextInError(label: String, maxDays: Int): String = "다음 ${label}는 0~$maxDays 사이의 숫자(일 후)로 입력해 주세요. 0은 오늘입니다."
 
 /** Plant form result: trimmed values ready to store, or the error to show on the name field. */
 sealed interface PlantInput {
@@ -32,17 +38,24 @@ data class ScheduleInput(val intervalDays: Int, val daysUntilNext: Int?)
 data class ScheduleInputResult(val input: ScheduleInput?, val intervalError: String?, val nextInError: String?)
 
 /**
- * Validates the schedule form. [intervalText] must be a whole number 1..[MAX_SCHEDULE_DAYS].
- * [nextInText] is days from today to the next watering, 0..[MAX_SCHEDULE_DAYS] (0 = today); it
- * may be left blank only when [hasSchedule], meaning "keep the current next due date".
+ * Validates the schedule form. [intervalText] must be a whole number 1..[maxDays].
+ * [nextInText] is days from today to the next one, 0..[maxDays] (0 = today); it may be left
+ * blank only when [hasSchedule], meaning "keep the current next due date". [label] names the
+ * schedule in the error messages; the defaults are watering's.
  */
-fun parseScheduleInput(intervalText: String, nextInText: String, hasSchedule: Boolean): ScheduleInputResult {
-    val interval = intervalText.trim().toIntOrNull()?.takeIf { it in 1..MAX_SCHEDULE_DAYS }
+fun parseScheduleInput(
+    intervalText: String,
+    nextInText: String,
+    hasSchedule: Boolean,
+    maxDays: Int = MAX_SCHEDULE_DAYS,
+    label: String = "물주기",
+): ScheduleInputResult {
+    val interval = intervalText.trim().toIntOrNull()?.takeIf { it in 1..maxDays }
     val nextTrimmed = nextInText.trim()
-    val nextIn = nextTrimmed.toIntOrNull()?.takeIf { it in 0..MAX_SCHEDULE_DAYS }
+    val nextIn = nextTrimmed.toIntOrNull()?.takeIf { it in 0..maxDays }
     val nextValid = nextIn != null || (nextTrimmed.isEmpty() && hasSchedule)
-    val intervalError = if (interval == null) ERROR_INTERVAL else null
-    val nextError = if (nextValid) null else ERROR_NEXT_IN
+    val intervalError = if (interval == null) scheduleIntervalError(label, maxDays) else null
+    val nextError = if (nextValid) null else scheduleNextInError(label, maxDays)
     val input = if (interval != null && nextValid) ScheduleInput(interval, nextIn) else null
     return ScheduleInputResult(input, intervalError, nextError)
 }
