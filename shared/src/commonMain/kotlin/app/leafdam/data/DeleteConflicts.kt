@@ -162,7 +162,7 @@ class DeleteConflicts(private val database: LeafdamDatabase) {
         // A photo follows its record and its plant; on its own it is the photo card's (docs/photo-storage.md).
         val table = SyncTable.entries.firstOrNull { it.stored == item.table }?.takeIf { it != SyncTable.PHOTOS } ?: return null
         val values: Any = if (kind == DeleteConflictKind.CHANGED_DELETED_RECORD) {
-            localValues(table, item) ?: return null
+            localValuesOf(dao, table, item) ?: return null
         } else {
             try {
                 rowValues(table, checkNotNull(answerOf(checkNotNull(item.answer)).row))
@@ -171,14 +171,6 @@ class DeleteConflicts(private val database: LeafdamDatabase) {
             }
         }
         return DeleteConflict(kind, item.plantId, plant.name, recordValuesOf(values, item), 0, listOf(item))
-    }
-
-    private suspend fun localValues(table: SyncTable, item: SyncQueueEntity): Any? = when (table) {
-        SyncTable.PLANTS -> dao.plant(item.plantId)
-        SyncTable.SCHEDULES -> dao.schedule(item.plantId)
-        SyncTable.CARE_EVENTS -> dao.event(item.localId)
-        SyncTable.GROWTH_RECORDS -> dao.growthRecord(item.localId)
-        SyncTable.PHOTOS -> null
     }
 
     /**
@@ -198,6 +190,10 @@ class DeleteConflicts(private val database: LeafdamDatabase) {
         return when (item.table) {
             SyncTable.SCHEDULES.stored -> emptyList<String>().also { pull.deleteSchedule(item.plantId) }
             SyncTable.CARE_EVENTS.stored -> emptyList<String>().also { pull.deleteEvent(item.localId) }
+            SyncTable.FERTILIZING_SCHEDULES.stored, SyncTable.REPOTTING_SCHEDULES.stored -> emptyList<String>().also {
+                pull.deleteCareSchedule(item.plantId, checkNotNull(SyncTable.entries.single { it.stored == item.table }.careType).stored)
+            }
+            SyncTable.CARE_COMPLETIONS.stored -> emptyList<String>().also { pull.deleteCareCompletion(item.localId) }
             SyncTable.GROWTH_RECORDS.stored -> pull.photosOfRecord(item.localId).also {
                 pull.deletePhotosOfRecord(item.localId)
                 pull.deleteGrowthRecord(item.localId)
@@ -223,6 +219,8 @@ class DeleteConflicts(private val database: LeafdamDatabase) {
             is WateringScheduleEntity -> pull.upsertSchedule(values.copy(plantId = item.plantId))
             is WateringEventEntity -> pull.upsertEvent(values.copy(id = item.localId, plantId = item.plantId))
             is GrowthRecordEntity -> pull.upsertGrowthRecord(values.copy(id = item.localId, plantId = item.plantId))
+            is CareScheduleEntity -> pull.upsertCareSchedule(values.copy(plantId = item.plantId))
+            is CareCompletionEntity -> pull.upsertCareCompletion(values.copy(id = item.localId, plantId = item.plantId))
             else -> error("a plant's deletion is a plant conflict")
         }
         return emptyList()
@@ -241,11 +239,7 @@ class DeleteConflicts(private val database: LeafdamDatabase) {
             dao.itemsUnder(plantId).forEach { dao.forgetRow(it.table, it.localId) }
             pull.forgetPlant(plantId)
             dao.deleteItemsUnder(plantId)
-            pull.deletePhotosOfPlant(plantId)
-            pull.deleteGrowthRecordsOfPlant(plantId)
-            pull.deleteEventsOfPlant(plantId)
-            pull.deleteSchedule(plantId)
-            pull.deletePlant(plantId)
+            pull.deletePlantAndRecords(plantId)
             return dropped
         }
         val answers = items.associate { it.seq to answerOf(checkNotNull(it.answer)) }

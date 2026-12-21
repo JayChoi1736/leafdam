@@ -203,7 +203,7 @@ class FakeSyncServer(session: String?) : SyncServer {
         if (failWith != null || session == null) return null
         reads++
         return buildJsonObject {
-            for (table in listOf("plants", "watering_schedules", "care_events", "growth_records", "growth_photos")) {
+            for (table in listOf("plants", "watering_schedules", "care_events", "growth_records", "growth_photos") + CARE_TABLES) {
                 val mine = rows.filterKeys { it.first == table }.values
                     .filter { readsLeakOtherAccounts || it["user_id"]?.jsonPrimitive?.content == session }
                     .sortedBy { it.getValue("id").jsonPrimitive.content }
@@ -405,4 +405,7 @@ class FakeSyncServer(session: String?) : SyncServer {
     }.toString()
 }
 
-private val CHILD_TABLES = listOf("watering_schedules", "care_events", "growth_records")
+/** The fertilizing and repotting tables (20261221210000_care_schedules.sql): children of a plant like the three before them. */
+private val CARE_TABLES = listOf("fertilizing_schedules", "repotting_schedules", "care_completions")
+
+private val CHILD_TABLES = listOf("watering_schedules", "care_events", "growth_records") + CARE_TABLES

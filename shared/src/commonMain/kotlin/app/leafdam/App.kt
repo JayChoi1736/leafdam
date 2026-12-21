@@ -60,6 +60,11 @@ import androidx.compose.ui.unit.sp
 import app.leafdam.auth.Accounts
 import app.leafdam.auth.GoogleIdTokens
 import app.leafdam.data.AccountPartitions
+import app.leafdam.data.CareCompletion
+import app.leafdam.data.CareRepository
+import app.leafdam.data.CareSameDay
+import app.leafdam.data.CareSchedule
+import app.leafdam.data.CareType
 import app.leafdam.data.ConflictChoice
 import app.leafdam.data.DeleteChoice
 import app.leafdam.data.DeleteConflict
@@ -92,16 +97,19 @@ import app.leafdam.data.WateringSchedule
 import app.leafdam.data.WateringScheduleRepository
 import app.leafdam.data.dueAfterIfKind
 import app.leafdam.data.syncStatuses
+import app.leafdam.schedule.CareTask
 import app.leafdam.schedule.DueStatus
 import app.leafdam.schedule.TodayTask
 import app.leafdam.schedule.dueStatus
 import app.leafdam.schedule.epochDayAt
+import app.leafdam.schedule.todayCareTasks
 import app.leafdam.schedule.todayTasks
 import app.leafdam.ui.CONFLICTS_NONE
 import app.leafdam.ui.CONFLICT_SCREEN_INTRO
 import app.leafdam.ui.CONFLICT_SCREEN_TITLE
 import app.leafdam.ui.ERROR_BLANK_NAME
 import app.leafdam.ui.EventEdit
+import app.leafdam.ui.MAX_SCHEDULE_DAYS
 import app.leafdam.ui.MESSAGE_CONFLICT_GONE
 import app.leafdam.ui.MESSAGE_EDIT_REFUSED
 import app.leafdam.ui.MESSAGE_NOT_A_REPEAT
@@ -112,6 +120,12 @@ import app.leafdam.ui.MESSAGE_PLANT_WAITS_FOR_CONFLICT
 import app.leafdam.ui.MESSAGE_REPEAT_WAITS_FOR_CONFLICT
 import app.leafdam.ui.MESSAGE_SAVE_FAILED
 import app.leafdam.ui.PlantInput
+import app.leafdam.ui.careCancelQuestion
+import app.leafdam.ui.careCloseMessage
+import app.leafdam.ui.careHistoryLine
+import app.leafdam.ui.careLabel
+import app.leafdam.ui.careSameDayDeleteQuestion
+import app.leafdam.ui.careSameDayNotice
 import app.leafdam.ui.closeMessage
 import app.leafdam.ui.conflictButtonLabel
 import app.leafdam.ui.conflictRecordLabel
@@ -182,6 +196,9 @@ sealed interface Screen {
     data class EditPlant(val plantId: Long) : Screen
     data class EditSchedule(val plantId: Long) : Screen
 
+    /** Set or change the plant's fertilizing or repotting schedule. */
+    data class EditCareSchedule(val plantId: Long, val type: CareType) : Screen
+
     /** Correct or cancel the plant's latest editable watering event. */
     data class EditEvent(val plantId: Long) : Screen
 
@@ -232,6 +249,7 @@ class Navigator(initial: List<Screen> = listOf(Screen.Home)) {
             is Screen.PlantDetail -> "detail:${screen.plantId}"
             is Screen.EditPlant -> "edit:${screen.plantId}"
             is Screen.EditSchedule -> "schedule:${screen.plantId}"
+            is Screen.EditCareSchedule -> "care-schedule:${screen.type.name}:${screen.plantId}"
             is Screen.EditEvent -> "event:${screen.plantId}"
             is Screen.EditGrowth -> "growth:${screen.plantId}" + (screen.recordId?.let { ":$it" } ?: "")
             is Screen.Conflicts -> "conflicts:${screen.plantId}"
@@ -243,6 +261,12 @@ class Navigator(initial: List<Screen> = listOf(Screen.Home)) {
                 val parts = value.split(':', limit = 3)
                 val plantId = parts[1].toLongOrNull() ?: return Screen.Home
                 return Screen.EditGrowth(plantId, parts.getOrNull(2)?.takeIf { it.isNotBlank() })
+            }
+            if (value.startsWith("care-schedule:")) {
+                val parts = value.split(':')
+                val type = CareType.entries.firstOrNull { it.name == parts.getOrNull(1) } ?: return Screen.Home
+                val plantId = parts.getOrNull(2)?.toLongOrNull() ?: return Screen.Home
+                return Screen.EditCareSchedule(plantId, type)
             }
             val id = value.substringAfter(':', "").toLongOrNull()
             return when {
@@ -308,6 +332,7 @@ fun App(
     val schedules = remember(database) { WateringScheduleRepository(database) }
     val watering = remember(database) { WateringRepository(database) }
     val growth = remember(database) { GrowthRepository(database) }
+    val care = remember(database) { CareRepository(database) }
     val conflicts = remember(database) { SyncConflicts(database) }
     val deletes = remember(database) { DeleteConflicts(database) }
     val partitions = remember(database) { AccountPartitions(database) }
@@ -347,7 +372,7 @@ fun App(
         key(switches) {
             when (screen) {
                 Screen.Home -> HomeScreen(
-                    plants, schedules, watering, deletes, clock, refreshKey, today, navigator, notifications, accounts, sync, forgetDeleted,
+                    plants, schedules, watering, care, deletes, clock, refreshKey, today, navigator, notifications, accounts, sync, forgetDeleted,
                 )
                 Screen.AddPlant -> PlantForm(
                     title = "식물 추가",
@@ -356,7 +381,8 @@ fun App(
                     navigator = navigator,
                 )
                 is Screen.PlantDetail -> PlantDetailScreen(
-                    screen.plantId, plants, schedules, watering, growth, conflicts, deletes, photos, refreshKey, today, navigator, sync, unsent,
+                    screen.plantId, plants, schedules, watering, care, growth, conflicts, deletes, photos, refreshKey, today, navigator, sync,
+                    unsent, clock,
                 )
                 is Screen.EditPlant -> {
                     val plant = produceState<Plant?>(null, screen.plantId) { value = plants.get(screen.plantId) }.value
@@ -369,8 +395,29 @@ fun App(
                         )
                     }
                 }
-                is Screen.EditSchedule ->
-                    ScheduleForm(screen.plantId, plants, schedules, clock, today, navigator, notifications.onScheduleSaved)
+                is Screen.EditSchedule -> ScheduleForm(
+                    screen.plantId,
+                    label = "물주기",
+                    maxDays = MAX_SCHEDULE_DAYS,
+                    load = {
+                        val saved = schedules.scheduleFor(screen.plantId)
+                        ScheduleFormData(plants.get(screen.plantId), saved?.intervalDays, saved?.nextDueEpochDay)
+                    },
+                    save = { interval, nextDue -> schedules.save(WateringSchedule(screen.plantId, interval, nextDue)) },
+                    clock, today, navigator, notifications.onScheduleSaved,
+                )
+                // No reminders for these yet: today's list shows them (docs/care-schedules.md).
+                is Screen.EditCareSchedule -> ScheduleForm(
+                    screen.plantId,
+                    label = careLabel(screen.type),
+                    maxDays = screen.type.maxIntervalDays,
+                    load = {
+                        val saved = care.scheduleFor(screen.plantId, screen.type)
+                        ScheduleFormData(plants.get(screen.plantId), saved?.intervalDays, saved?.nextDueEpochDay)
+                    },
+                    save = { interval, nextDue -> care.saveSchedule(CareSchedule(screen.plantId, screen.type, interval, nextDue)) },
+                    clock, today, navigator, onSaved = {},
+                )
                 is Screen.EditEvent -> EditEventScreen(screen.plantId, plants, schedules, watering, clock, today, navigator)
                 is Screen.EditGrowth -> GrowthForm(screen.plantId, screen.recordId, plants, growth, photos, clock, navigator)
                 is Screen.Conflicts -> ConflictScreen(screen.plantId, plants, conflicts, deletes, photos, today, navigator)
@@ -380,13 +427,14 @@ fun App(
     }
 }
 
-private data class HomeData(val plants: List<Plant>, val schedules: List<WateringSchedule>)
+private data class HomeData(val plants: List<Plant>, val schedules: List<WateringSchedule>, val careSchedules: List<CareSchedule>)
 
 @Composable
 private fun HomeScreen(
     plants: PlantRepository,
     schedules: WateringScheduleRepository,
     watering: WateringRepository,
+    care: CareRepository,
     deletes: DeleteConflicts,
     clock: AppClock,
     refreshKey: Int,
@@ -402,7 +450,7 @@ private fun HomeScreen(
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val data = produceState<HomeData?>(null, refreshKey, reload) {
-        value = HomeData(plants.getAll(), schedules.getAll())
+        value = HomeData(plants.getAll(), schedules.getAll(), care.schedules())
     }.value
     // Plants deleted here whose deletion met another device's change: they are gone from the list,
     // so they are reached from here (CF-2). Read again whenever the queue changes.
@@ -429,12 +477,33 @@ private fun HomeScreen(
         }
     }
 
+    /** 완료 on a fertilizing or repotting in today's list, guarded against double taps like [close]. */
+    fun complete(task: CareTask) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            message = try {
+                val now = clock.nowMillis()
+                val type = task.schedule.type
+                val id = "c-${task.plant.id}-${type.stored}-${task.schedule.nextDueEpochDay}-$now-${Random.nextLong().toULong()}"
+                careCloseMessage(task.plant.name, type, care.complete(task.plant.id, type, task.schedule.nextDueEpochDay, id, now, clock.zone()))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                MESSAGE_SAVE_FAILED
+            }
+            busy = false
+            reload++
+        }
+    }
+
     ScreenColumn {
         Title(APP_NAME)
         accounts?.let { AccountSummary(it, navigator, forgetDeleted) }
         if (data == null) return@ScreenColumn
         // WD-7: recomputed from the loaded rows as soon as today changes, with no reload.
         val tasks = todayTasks(data.plants, data.schedules, today.epochDay)
+        val careTasks = todayCareTasks(data.plants, data.careSchedules, today.epochDay)
         val scheduleOf = data.schedules.associateBy { it.plantId }
         message?.let { BasicText(it, Modifier.testTag("action-message"), style = BodyStyle) }
         // N-1: the notice sits above today's list and never replaces it.
@@ -468,6 +537,27 @@ private fun HomeScreen(
                     ) { close(task, kind) }
                 }
             }
+        }
+        // Fertilizing and repotting due today or overdue, under the waterings (docs/care-schedules.md).
+        careTasks.forEach { task ->
+            val label = careLabel(task.schedule.type)
+            val key = "${task.schedule.type.stored}-${task.plant.id}"
+            val due = task.schedule.nextDueEpochDay
+            val overdue = task.status == DueStatus.OVERDUE
+            Card("today-care-$key", onClick = { navigator.open(Screen.PlantDetail(task.plant.id)) }) {
+                BasicText(task.plant.name, style = BodyStyle.copy(fontWeight = FontWeight.Bold))
+                BasicText(
+                    "$label ${if (overdue) "연체" else "오늘"} · ${formatEpochDay(due)} (${relativeDueLabel(due, today.epochDay)})",
+                    style = if (overdue) ErrorStyle else BodyStyle,
+                )
+            }
+            ActionButton(
+                "$label 완료",
+                "care-done-$key",
+                enabled = !busy,
+                primary = true,
+                description = "${task.plant.name} $label 완료",
+            ) { complete(task) }
         }
         Section("내 식물")
         heldDeletes.forEach { held ->
@@ -507,6 +597,11 @@ private data class DetailData(
     val sameDay: List<SameDayCompletions>,
     val editable: WateringEvent?,
     val growth: List<GrowthRecord>,
+    val careSchedules: Map<CareType, CareSchedule>,
+    /** Newest first. */
+    val careHistory: List<CareCompletion>,
+    val careSameDay: List<CareSameDay>,
+    val cancelable: Map<CareType, CareCompletion>,
 )
 
 @Composable
@@ -515,6 +610,7 @@ private fun PlantDetailScreen(
     plants: PlantRepository,
     schedules: WateringScheduleRepository,
     watering: WateringRepository,
+    care: CareRepository,
     growth: GrowthRepository,
     conflicts: SyncConflicts,
     deletes: DeleteConflicts,
@@ -524,6 +620,7 @@ private fun PlantDetailScreen(
     navigator: Navigator,
     sync: SyncStatuses,
     unsent: UnsentChanges,
+    clock: AppClock,
 ) {
     var reload by remember { mutableIntStateOf(0) }
     val data = produceState<DetailData?>(null, plantId, refreshKey, reload) {
@@ -534,6 +631,10 @@ private fun PlantDetailScreen(
             watering.sameDayCompletionsFor(plantId),
             watering.editableEvent(plantId),
             growth.recordsFor(plantId),
+            CareType.entries.mapNotNull { type -> care.scheduleFor(plantId, type)?.let { type to it } }.toMap(),
+            care.historyFor(plantId).asReversed(),
+            care.sameDayFor(plantId),
+            CareType.entries.mapNotNull { type -> care.cancelable(plantId, type)?.let { type to it } }.toMap(),
         )
     }.value
     // CF-1, CF-2, CF-3: records of this plant that wait for the user's pick, read again whenever the queue changes.
@@ -590,6 +691,29 @@ private fun PlantDetailScreen(
                 MESSAGE_SAVE_FAILED
             }
             pendingRepeat = null
+            deleting = false
+            reload++
+        }
+    }
+
+    // Fertilizing and repotting: one question open at a time, for a same-day repeat or the latest completion.
+    var pendingCareRepeat by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingCareCancel by rememberSaveable { mutableStateOf<String?>(null) }
+    var careMessage by remember { mutableStateOf<String?>(null) }
+
+    fun changeCare(change: suspend () -> String?) {
+        if (deleting) return
+        deleting = true
+        scope.launch {
+            careMessage = try {
+                change()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                MESSAGE_SAVE_FAILED
+            }
+            pendingCareRepeat = null
+            pendingCareCancel = null
             deleting = false
             reload++
         }
@@ -660,6 +784,28 @@ private fun PlantDetailScreen(
                     navigator.open(Screen.EditEvent(plantId))
                 }
             }
+            CareSections(
+                plantId, data, today, sync, navigator,
+                pendingRepeat = pendingCareRepeat,
+                pendingCancel = pendingCareCancel,
+                message = careMessage,
+                enabled = !deleting,
+                ask = { repeat, cancel ->
+                    pendingCareRepeat = repeat
+                    pendingCareCancel = cancel
+                    careMessage = null
+                },
+                deleteRepeat = { id ->
+                    changeCare {
+                        when (care.deleteRepeat(id)) {
+                            DeleteRepeatResult.DELETED -> null
+                            DeleteRepeatResult.NOT_A_REPEAT -> MESSAGE_NOT_A_REPEAT
+                            DeleteRepeatResult.WAITS_FOR_CONFLICT -> MESSAGE_REPEAT_WAITS_FOR_CONFLICT
+                        }
+                    }
+                },
+                cancel = { id -> changeCare { editMessage(care.cancel(id, clock.nowMillis())) } },
+            )
             Section("성장 기록")
             if (data.growth.isEmpty()) {
                 BasicText("아직 성장 기록이 없어요.", Modifier.testTag("growth-empty"), style = SecondaryStyle)
@@ -707,6 +853,82 @@ private fun PlantDetailScreen(
     }
 }
 
+/**
+ * The plant's fertilizing and repotting: each schedule with its way to the form, then the history
+ * newest first, CF-4 days with "하나 지우기", and taking back the latest completion of each type.
+ * Questions are asked in place: [pendingRepeat] or [pendingCancel] is the completion asked about.
+ */
+@Composable
+private fun CareSections(
+    plantId: Long,
+    data: DetailData,
+    today: Today,
+    sync: SyncStatuses,
+    navigator: Navigator,
+    pendingRepeat: String?,
+    pendingCancel: String?,
+    message: String?,
+    enabled: Boolean,
+    ask: (repeat: String?, cancel: String?) -> Unit,
+    deleteRepeat: (String) -> Unit,
+    cancel: (String) -> Unit,
+) {
+    Section("비료·분갈이 일정")
+    for (type in CareType.entries) {
+        val label = careLabel(type)
+        val schedule = data.careSchedules[type]
+        if (schedule == null) {
+            BasicText("$label 일정이 아직 없어요.", Modifier.testTag("detail-care-${type.stored}"), style = SecondaryStyle)
+        } else {
+            val due = schedule.nextDueEpochDay
+            BasicText(
+                "$label: ${schedule.intervalDays}일마다 · 다음 ${formatEpochDay(due)} (${relativeDueLabel(due, today.epochDay)})",
+                Modifier.testTag("detail-care-${type.stored}"),
+                style = if (schedule.dueStatus(today.epochDay) == DueStatus.OVERDUE) ErrorStyle else BodyStyle,
+            )
+            SyncLine(sync.careSchedule(plantId, type), "sync-care-schedule-${type.stored}")
+        }
+        ActionButton(if (schedule == null) "$label 일정 설정" else "$label 일정 수정", "edit-care-${type.stored}") {
+            navigator.open(Screen.EditCareSchedule(plantId, type))
+        }
+    }
+    Section("비료·분갈이 이력")
+    if (data.careHistory.isEmpty()) {
+        BasicText("아직 기록이 없어요.", Modifier.testTag("care-history-empty"), style = SecondaryStyle)
+    }
+    data.careHistory.forEachIndexed { index, completion ->
+        BasicText(
+            careHistoryLine(completion),
+            Modifier.testTag("care-history-$index"),
+            style = if (completion.isCanceled) SecondaryStyle else BodyStyle,
+        )
+        SyncLine(sync.careCompletion(completion.id), "sync-care-history-$index")
+    }
+    // CF-4: both completions stay; the user may delete one of them.
+    data.careSameDay.forEachIndexed { index, day ->
+        BasicText(careSameDayNotice(day), Modifier.testTag("care-same-day-$index"), style = BodyStyle.copy(fontWeight = FontWeight.Bold))
+        if (pendingRepeat == day.repeat.id) {
+            BasicText(careSameDayDeleteQuestion(day, today.zone), Modifier.testTag("care-delete-repeat-question"), style = BodyStyle)
+            ActionButton("지우기", "confirm-care-delete-repeat", enabled = enabled, primary = true) { deleteRepeat(day.repeat.id) }
+            ActionButton("그만두기", "dismiss-care-delete-repeat", enabled = enabled) { ask(null, null) }
+        } else {
+            ActionButton("하나 지우기", "care-delete-repeat-$index", enabled = enabled) { ask(day.repeat.id, null) }
+        }
+    }
+    for ((type, completion) in data.cancelable) {
+        val label = careLabel(type)
+        val currentDue = data.careSchedules[type]?.nextDueEpochDay
+        if (pendingCancel == completion.id && currentDue != null) {
+            BasicText(careCancelQuestion(completion, currentDue), Modifier.testTag("care-cancel-question"), style = BodyStyle)
+            ActionButton("취소하기", "confirm-care-cancel", enabled = enabled, primary = true) { cancel(completion.id) }
+            ActionButton("그만두기", "dismiss-care-cancel", enabled = enabled) { ask(null, null) }
+        } else {
+            ActionButton("최근 $label 완료 취소", "cancel-care-${type.stored}", enabled = enabled) { ask(null, completion.id) }
+        }
+    }
+    message?.let { BasicText(it, Modifier.testTag("care-message"), style = ErrorStyle) }
+}
+
 @Composable
 private fun PlantForm(title: String, initial: Plant?, onSave: suspend (PlantInput.Valid) -> Unit, navigator: Navigator) {
     var name by rememberSaveable { mutableStateOf(initial?.name ?: "") }
@@ -747,23 +969,28 @@ private fun PlantForm(title: String, initial: Plant?, onSave: suspend (PlantInpu
     }
 }
 
-private data class ScheduleFormData(val plant: Plant?, val schedule: WateringSchedule?)
+/** What the schedule form starts from: the plant, and the saved schedule's interval and next due date when it has one. */
+private data class ScheduleFormData(val plant: Plant?, val intervalDays: Int?, val nextDueEpochDay: Long?)
 
+/**
+ * Sets or changes one schedule of a plant: watering, fertilizing or repotting ([label]), with an
+ * interval of 1..[maxDays] days and the days until the next one. [save] stores it; [onSaved] runs after.
+ */
 @Composable
 private fun ScheduleForm(
     plantId: Long,
-    plants: PlantRepository,
-    schedules: WateringScheduleRepository,
+    label: String,
+    maxDays: Int,
+    load: suspend () -> ScheduleFormData,
+    save: suspend (intervalDays: Int, nextDueEpochDay: Long) -> Unit,
     clock: AppClock,
     today: Today,
     navigator: Navigator,
     onSaved: () -> Unit,
 ) {
-    val data = produceState<ScheduleFormData?>(null, plantId) {
-        value = ScheduleFormData(plants.get(plantId), schedules.scheduleFor(plantId))
-    }.value ?: return
-    val existing = data.schedule
-    var interval by rememberSaveable { mutableStateOf(existing?.intervalDays?.toString() ?: "") }
+    val data = produceState<ScheduleFormData?>(null, plantId, label) { value = load() }.value ?: return
+    val existingDue = data.nextDueEpochDay
+    var interval by rememberSaveable { mutableStateOf(data.intervalDays?.toString() ?: "") }
     var nextIn by rememberSaveable { mutableStateOf("") }
     var intervalError by rememberSaveable { mutableStateOf<String?>(null) }
     var nextInError by rememberSaveable { mutableStateOf<String?>(null) }
@@ -771,14 +998,14 @@ private fun ScheduleForm(
     var saving by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     ScreenColumn {
-        Title(if (existing == null) "물주기 일정 설정" else "물주기 일정 수정")
+        Title(if (existingDue == null) "$label 일정 설정" else "$label 일정 수정")
         data.plant?.let { BasicText(it.name, style = BodyStyle) }
-        LabeledField("물주기 주기 (며칠마다)", interval, "schedule-interval", intervalError, KeyboardType.Number) {
+        LabeledField("$label 주기 (며칠마다)", interval, "schedule-interval", intervalError, KeyboardType.Number) {
             interval = it
             intervalError = null
         }
         LabeledField(
-            if (existing == null) "다음 물주기까지 남은 날 (0 = 오늘)" else "다음 물주기까지 남은 날 (0 = 오늘, 비우면 유지)",
+            if (existingDue == null) "다음 ${label}까지 남은 날 (0 = 오늘)" else "다음 ${label}까지 남은 날 (0 = 오늘, 비우면 유지)",
             nextIn,
             "schedule-next-in",
             nextInError,
@@ -787,10 +1014,9 @@ private fun ScheduleForm(
             nextIn = it
             nextInError = null
         }
-        if (existing != null) {
-            val due = existing.nextDueEpochDay
+        if (existingDue != null) {
             BasicText(
-                "현재 다음 물주기: ${formatEpochDay(due)} (${relativeDueLabel(due, today.epochDay)})",
+                "현재 다음 $label: ${formatEpochDay(existingDue)} (${relativeDueLabel(existingDue, today.epochDay)})",
                 Modifier.testTag("schedule-current"),
                 style = SecondaryStyle,
             )
@@ -798,7 +1024,7 @@ private fun ScheduleForm(
         saveError?.let { BasicText(it, style = ErrorStyle) }
         ActionButton("저장", "save", enabled = !saving, primary = true) {
             if (saving) return@ActionButton
-            val result = parseScheduleInput(interval, nextIn, hasSchedule = existing != null)
+            val result = parseScheduleInput(interval, nextIn, hasSchedule = existingDue != null, maxDays = maxDays, label = label)
             intervalError = result.intervalError
             nextInError = result.nextInError
             val input = result.input ?: return@ActionButton
@@ -806,8 +1032,8 @@ private fun ScheduleForm(
             scope.launch {
                 try {
                     // Today at the moment of saving, in the current zone (WD-1), plus whole calendar days (WR-1).
-                    val nextDue = input.daysUntilNext?.let { clock.todayEpochDay() + it } ?: existing!!.nextDueEpochDay
-                    schedules.save(WateringSchedule(plantId, input.intervalDays, nextDue))
+                    val nextDue = input.daysUntilNext?.let { clock.todayEpochDay() + it } ?: existingDue!!
+                    save(input.intervalDays, nextDue)
                     navigator.back()
                     onSaved() // N-2: only after the save, so a permission dialog never holds the schedule back
                 } catch (e: CancellationException) {

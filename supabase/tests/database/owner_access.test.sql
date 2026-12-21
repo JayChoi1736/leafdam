@@ -224,10 +224,13 @@ select results_eq(
 select results_eq(
   $$ select k, (select array_agg(e->>'id') from jsonb_array_elements(v) e)
        from jsonb_each(public.read_own_rows()) as kv(k, v) order by k $$,
-  $$ values ('care_events', array['30000000-0000-4000-8000-00000000000a']),
+  $$ values ('care_completions', null),
+            ('care_events', array['30000000-0000-4000-8000-00000000000a']),
+            ('fertilizing_schedules', null),
             ('growth_photos', array['50000000-0000-4000-8000-00000000000a']),
             ('growth_records', array['40000000-0000-4000-8000-00000000000a']),
             ('plants', array['10000000-0000-4000-8000-00000000000a']),
+            ('repotting_schedules', null),
             ('watering_schedules', array['20000000-0000-4000-8000-00000000000a']) $$,
   'AC-01 rpc/read_own_rows gives A every own row, per table');
 
@@ -471,10 +474,10 @@ select results_eq(
 select results_eq(
   $$ select k, (select array_agg(e->>'user_id') from jsonb_array_elements(v) e)
        from jsonb_each(public.read_own_rows()) as kv(k, v) order by k $$,
-  $$ values ('care_events', array['00000000-0000-4000-8000-00000000000b']),
-            ('growth_photos', null), ('growth_records', null),
+  $$ values ('care_completions', null), ('care_events', array['00000000-0000-4000-8000-00000000000b']),
+            ('fertilizing_schedules', null), ('growth_photos', null), ('growth_records', null),
             ('plants', array['00000000-0000-4000-8000-00000000000b']),
-            ('watering_schedules', null) $$,
+            ('repotting_schedules', null), ('watering_schedules', null) $$,
   'AC-03 rpc/read_own_rows gives B only B''s rows');
 
 select throws_ok(

@@ -90,6 +90,8 @@ class AccountPartitions(private val database: LeafdamDatabase) {
             dao.deleteGrowthRecordsOf(userId)
             dao.deleteEventsOf(userId)
             dao.deleteSchedulesOf(userId)
+            dao.deleteCareCompletionsOf(userId)
+            dao.deleteCareSchedulesOf(userId)
             dao.deletePlantsOf(userId)
         }
         return true

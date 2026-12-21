@@ -47,6 +47,9 @@ internal class ServerSnapshot(
     val photos: List<ServerRow<ServerPhoto>>,
     /** Rows left out because a column was missing or could not be read. */
     val unreadable: Int,
+    /** Fertilizing and repotting schedules, both tables; [CareScheduleEntity.careType] tells which. */
+    val careSchedules: List<ServerRow<CareScheduleEntity>> = emptyList(),
+    val careCompletions: List<ServerRow<CareCompletionEntity>> = emptyList(),
 )
 
 /** What one pull changed on this device. */
@@ -92,14 +95,14 @@ internal fun serverSnapshotOf(answer: JsonObject): ServerSnapshot {
                 null
             }
         }
-    return ServerSnapshot(
-        rows(SyncTable.PLANTS, ::plantValues),
-        rows(SyncTable.SCHEDULES, ::scheduleValues),
-        rows(SyncTable.CARE_EVENTS, ::eventValues),
-        rows(SyncTable.GROWTH_RECORDS, ::growthValues),
-        rows(SyncTable.PHOTOS, ::photoValues),
-        unreadable,
-    )
+    val plants = rows(SyncTable.PLANTS, ::plantValues)
+    val schedules = rows(SyncTable.SCHEDULES, ::scheduleValues)
+    val events = rows(SyncTable.CARE_EVENTS, ::eventValues)
+    val growthRecords = rows(SyncTable.GROWTH_RECORDS, ::growthValues)
+    val photos = rows(SyncTable.PHOTOS, ::photoValues)
+    val careSchedules = CareType.entries.flatMap { type -> rows(type.scheduleTable) { careScheduleValues(type, it) } }
+    val careCompletions = rows(SyncTable.CARE_COMPLETIONS, ::careCompletionValues)
+    return ServerSnapshot(plants, schedules, events, growthRecords, photos, unreadable, careSchedules, careCompletions)
 }
 
 /*
@@ -154,12 +157,31 @@ internal fun photoValues(row: JsonObject) = ServerPhoto(
     ),
 )
 
+/** A fertilizing or repotting schedule: the columns of a watering schedule, the type by its table. */
+internal fun careScheduleValues(type: CareType, row: JsonObject) =
+    CareScheduleEntity(0, type.stored, row.required("interval_days").toInt(), dayOf(row.required("next_due_on")))
+
+internal fun careCompletionValues(row: JsonObject) = CareCompletionEntity(
+    id = "",
+    plantId = 0,
+    careType = CareType.fromStored(row.required("care_type")).stored,
+    occurredAtEpochMillis = millisOf(row.required("occurred_at")),
+    recordedEpochDay = dayOf(row.required("recorded_on")),
+    recordedZoneId = row.required("recorded_zone_id"),
+    closedDueEpochDay = dayOf(row.required("closed_due_on")),
+    dueAfterEpochDay = dayOf(row.required("due_after_on")),
+    canceledAtEpochMillis = row.text("canceled_at")?.let(::millisOf),
+)
+
 internal fun rowValues(table: SyncTable, row: JsonObject): Any = when (table) {
     SyncTable.PLANTS -> plantValues(row)
     SyncTable.SCHEDULES -> scheduleValues(row)
     SyncTable.CARE_EVENTS -> eventValues(row)
     SyncTable.GROWTH_RECORDS -> growthValues(row)
     SyncTable.PHOTOS -> photoValues(row)
+    SyncTable.FERTILIZING_SCHEDULES -> careScheduleValues(CareType.FERTILIZING, row)
+    SyncTable.REPOTTING_SCHEDULES -> careScheduleValues(CareType.REPOTTING, row)
+    SyncTable.CARE_COMPLETIONS -> careCompletionValues(row)
 }
 
 /** Whether a server row is a tombstone (`deleted_at`). */
@@ -213,6 +235,30 @@ internal interface PullDao {
 
     @Query("DELETE FROM watering_schedules WHERE plant_id = :plantId")
     suspend fun deleteSchedule(plantId: Long)
+
+    @Query("SELECT EXISTS(SELECT 1 FROM care_schedules WHERE plant_id = :plantId AND care_type = :careType)")
+    suspend fun hasCareSchedule(plantId: Long, careType: String): Boolean
+
+    @Upsert
+    suspend fun upsertCareSchedule(schedule: CareScheduleEntity)
+
+    @Query("DELETE FROM care_schedules WHERE plant_id = :plantId AND care_type = :careType")
+    suspend fun deleteCareSchedule(plantId: Long, careType: String)
+
+    @Query("SELECT plant_id FROM care_completions WHERE id = :id")
+    suspend fun careCompletionPlant(id: String): Long?
+
+    @Upsert
+    suspend fun upsertCareCompletion(completion: CareCompletionEntity)
+
+    @Query("DELETE FROM care_completions WHERE id = :id")
+    suspend fun deleteCareCompletion(id: String)
+
+    @Query("DELETE FROM care_completions WHERE plant_id = :plantId")
+    suspend fun deleteCareCompletionsOfPlant(plantId: Long)
+
+    @Query("DELETE FROM care_schedules WHERE plant_id = :plantId")
+    suspend fun deleteCareSchedulesOfPlant(plantId: Long)
 
     @Query("SELECT plant_id FROM watering_events WHERE id = :id")
     suspend fun eventPlant(id: String): Long?
@@ -269,8 +315,10 @@ internal interface PullDao {
 
     /** The server ids of plant [plantId] and every record under it; call before the rows go. */
     @Query(
-        "DELETE FROM sync_rows WHERE (table_name IN ('plants', 'watering_schedules') AND local_id = CAST(:plantId AS TEXT)) " +
+        "DELETE FROM sync_rows WHERE (table_name IN ('plants', 'watering_schedules', 'fertilizing_schedules', 'repotting_schedules') " +
+            "AND local_id = CAST(:plantId AS TEXT)) " +
             "OR (table_name = 'care_events' AND local_id IN (SELECT id FROM watering_events WHERE plant_id = :plantId)) " +
+            "OR (table_name = 'care_completions' AND local_id IN (SELECT id FROM care_completions WHERE plant_id = :plantId)) " +
             "OR (table_name = 'growth_records' AND local_id IN (SELECT id FROM growth_records WHERE plant_id = :plantId)) " +
             "OR (table_name = 'growth_photos' AND local_id IN (SELECT id FROM growth_photos WHERE record_id IN " +
             "(SELECT id FROM growth_records WHERE plant_id = :plantId)))",
@@ -288,6 +336,20 @@ internal interface PullDao {
 
     @Query("DELETE FROM plants WHERE id = :plantId")
     suspend fun deletePlant(plantId: Long)
+}
+
+/**
+ * Deletes plant [plantId] here with everything under it: photo metadata, growth records, watering
+ * history, care history and every schedule. The caller handles the photo files and server ids.
+ */
+internal suspend fun PullDao.deletePlantAndRecords(plantId: Long) {
+    deletePhotosOfPlant(plantId)
+    deleteGrowthRecordsOfPlant(plantId)
+    deleteEventsOfPlant(plantId)
+    deleteSchedule(plantId)
+    deleteCareCompletionsOfPlant(plantId)
+    deleteCareSchedulesOfPlant(plantId)
+    deletePlant(plantId)
 }
 
 /** True when the server's [version] is newer than [known], the version this device last saw (null: none). */
@@ -346,11 +408,7 @@ internal suspend fun LeafdamDatabase.writeServerRows(userId: String, rows: Serve
             } else {
                 dropped += pull.photosOfPlant(local)
                 pull.forgetPlant(local)
-                pull.deletePhotosOfPlant(local)
-                pull.deleteGrowthRecordsOfPlant(local)
-                pull.deleteEventsOfPlant(local)
-                pull.deleteSchedule(local)
-                pull.deletePlant(local)
+                pull.deletePlantAndRecords(local)
                 removed++
             }
             !newer(sync.row(SyncTable.PLANTS.stored, key)?.serverVersion, row.version) -> Unit
@@ -363,66 +421,101 @@ internal suspend fun LeafdamDatabase.writeServerRows(userId: String, rows: Serve
         }
     }
 
-    // One schedule per plant, keyed locally by the plant.
-    for (row in rows.schedules.of(userId)) {
-        val plant = ownPlant(row.plantId)?.takeIf { it !in held } ?: continue
-        val key = plant.toString()
-        val known = sync.row(SyncTable.SCHEDULES.stored, key)
-        when {
-            known == null -> if (!row.deleted && !pull.hasSchedule(plant) && pull.localIdOf(SyncTable.SCHEDULES.stored, row.id) == null) {
-                pull.upsertSchedule(row.entity.copy(plantId = plant))
-                sync.insertRow(SyncRowEntity(SyncTable.SCHEDULES.stored, key, row.id, row.version))
-                written++
-            }
-            known.serverId != row.id -> Unit // another server schedule is this plant's; a deleted one came first and freed it
-            row.deleted -> if (pull.queued(SyncTable.SCHEDULES.stored, key)) {
-                heldBack++
-            } else {
-                pull.deleteSchedule(plant)
-                pull.forget(SyncTable.SCHEDULES.stored, key)
-                removed++
-            }
-            !newer(known.serverVersion, row.version) -> Unit
-            pull.queued(SyncTable.SCHEDULES.stored, key) -> heldBack++
-            else -> {
-                pull.upsertSchedule(row.entity.copy(plantId = plant))
-                sync.confirm(SyncTable.SCHEDULES.stored, key, row.version)
-                written++
+    /** One schedule per plant in each schedule table, keyed locally by the plant. */
+    suspend fun <T> schedules(
+        table: SyncTable,
+        serverRows: List<ServerRow<T>>,
+        has: suspend (plant: Long) -> Boolean,
+        put: suspend (plant: Long, values: T) -> Unit,
+        delete: suspend (plant: Long) -> Unit,
+    ) {
+        for (row in serverRows.of(userId)) {
+            val plant = ownPlant(row.plantId)?.takeIf { it !in held } ?: continue
+            val key = plant.toString()
+            val known = sync.row(table.stored, key)
+            when {
+                known == null -> if (!row.deleted && !has(plant) && pull.localIdOf(table.stored, row.id) == null) {
+                    put(plant, row.entity)
+                    sync.insertRow(SyncRowEntity(table.stored, key, row.id, row.version))
+                    written++
+                }
+                known.serverId != row.id -> Unit // another server schedule is this plant's; a deleted one came first and freed it
+                row.deleted -> if (pull.queued(table.stored, key)) {
+                    heldBack++
+                } else {
+                    delete(plant)
+                    pull.forget(table.stored, key)
+                    removed++
+                }
+                !newer(known.serverVersion, row.version) -> Unit
+                pull.queued(table.stored, key) -> heldBack++
+                else -> {
+                    put(plant, row.entity)
+                    sync.confirm(table.stored, key, row.version)
+                    written++
+                }
             }
         }
     }
 
-    for (row in rows.events.of(userId)) {
-        val table = SyncTable.CARE_EVENTS.stored
-        val local = pull.localIdOf(table, row.id)
-        if (local == null) {
-            val plant = ownPlant(row.plantId)
-            if (row.deleted || plant == null || plant in held) continue
-            val id = if (pull.eventPlant(row.id) == null) row.id else newUuid()
-            pull.upsertEvent(row.entity.copy(id = id, plantId = plant))
-            sync.insertRow(SyncRowEntity(table, id, row.id, row.version))
-            written++
-            continue
-        }
-        val plant = pull.eventPlant(local)?.takeIf { it !in held } ?: continue
-        when {
-            sync.plantOwner(plant) != userId -> Unit
-            row.deleted -> if (pull.queued(table, local)) {
-                heldBack++
-            } else {
-                pull.deleteEvent(local)
-                pull.forget(table, local)
-                removed++
-            }
-            !newer(sync.row(table, local)?.serverVersion, row.version) || ownPlant(row.plantId) != plant -> Unit
-            pull.queued(table, local) -> heldBack++
-            else -> {
-                pull.upsertEvent(row.entity.copy(id = local, plantId = plant))
-                sync.confirm(table, local, row.version)
+    /** Records under a plant keyed locally by their own id: watering events and care completions. */
+    suspend fun <T> records(
+        table: SyncTable,
+        serverRows: List<ServerRow<T>>,
+        plantOf: suspend (localId: String) -> Long?,
+        put: suspend (localId: String, plant: Long, values: T) -> Unit,
+        delete: suspend (localId: String) -> Unit,
+    ) {
+        for (row in serverRows.of(userId)) {
+            val local = pull.localIdOf(table.stored, row.id)
+            if (local == null) {
+                val plant = ownPlant(row.plantId)
+                if (row.deleted || plant == null || plant in held) continue
+                val id = if (plantOf(row.id) == null) row.id else newUuid()
+                put(id, plant, row.entity)
+                sync.insertRow(SyncRowEntity(table.stored, id, row.id, row.version))
                 written++
+                continue
+            }
+            val plant = plantOf(local)?.takeIf { it !in held } ?: continue
+            when {
+                sync.plantOwner(plant) != userId -> Unit
+                row.deleted -> if (pull.queued(table.stored, local)) {
+                    heldBack++
+                } else {
+                    delete(local)
+                    pull.forget(table.stored, local)
+                    removed++
+                }
+                !newer(sync.row(table.stored, local)?.serverVersion, row.version) || ownPlant(row.plantId) != plant -> Unit
+                pull.queued(table.stored, local) -> heldBack++
+                else -> {
+                    put(local, plant, row.entity)
+                    sync.confirm(table.stored, local, row.version)
+                    written++
+                }
             }
         }
     }
+
+    schedules(SyncTable.SCHEDULES, rows.schedules, pull::hasSchedule, { plant, values -> pull.upsertSchedule(values.copy(plantId = plant)) }, pull::deleteSchedule)
+    for (type in CareType.entries) {
+        schedules(
+            type.scheduleTable,
+            rows.careSchedules.filter { it.entity.careType == type.stored },
+            { plant -> pull.hasCareSchedule(plant, type.stored) },
+            { plant, values -> pull.upsertCareSchedule(values.copy(plantId = plant)) },
+            { plant -> pull.deleteCareSchedule(plant, type.stored) },
+        )
+    }
+    records(SyncTable.CARE_EVENTS, rows.events, pull::eventPlant, { id, plant, values -> pull.upsertEvent(values.copy(id = id, plantId = plant)) }, pull::deleteEvent)
+    records(
+        SyncTable.CARE_COMPLETIONS,
+        rows.careCompletions,
+        pull::careCompletionPlant,
+        { id, plant, values -> pull.upsertCareCompletion(values.copy(id = id, plantId = plant)) },
+        pull::deleteCareCompletion,
+    )
 
     for (row in rows.growthRecords.of(userId)) {
         val table = SyncTable.GROWTH_RECORDS.stored

@@ -44,6 +44,18 @@ internal enum class SyncTable(val stored: String) {
 
     /** Photo metadata; the photo's file goes to the private bucket first (docs/photo-storage.md). */
     PHOTOS("growth_photos"),
+
+    /** Fertilizing and repotting schedules and their completions (V13, docs/care-schedules.md). */
+    FERTILIZING_SCHEDULES("fertilizing_schedules"),
+    REPOTTING_SCHEDULES("repotting_schedules"),
+    CARE_COMPLETIONS("care_completions"),
+    ;
+
+    /** The care type whose schedules this table holds; null for every other table. */
+    val careType: CareType? get() = CareType.entries.firstOrNull { it.scheduleTable == this }
+
+    /** A schedule table: one row per plant, keyed here by the plant's local id and on the server by the plant's server id. */
+    val isSchedule: Boolean get() = this == SCHEDULES || careType != null
 }
 
 /** Where a local change stands on its way to the server (docs/sync-push.md). A row with no state is on the server, or has no account. */
@@ -258,6 +270,22 @@ internal interface SyncDao {
     @Query("SELECT * FROM watering_events WHERE id = :id")
     suspend fun event(id: String): WateringEventEntity?
 
+    @Query("SELECT * FROM care_schedules WHERE plant_id = :plantId AND care_type = :careType")
+    suspend fun careSchedule(plantId: Long, careType: String): CareScheduleEntity?
+
+    @Query("SELECT * FROM care_completions WHERE id = :id")
+    suspend fun careCompletion(id: String): CareCompletionEntity?
+
+    @Query("SELECT id FROM care_completions WHERE plant_id = :plantId ORDER BY id")
+    suspend fun careCompletionIdsOf(plantId: Long): List<String>
+
+    /** The server ids of plant [plantId]'s care completions (CF-4 order). */
+    @Query(
+        "SELECT * FROM sync_rows WHERE table_name = 'care_completions' " +
+            "AND local_id IN (SELECT id FROM care_completions WHERE plant_id = :plantId)",
+    )
+    suspend fun rowsOfCareCompletions(plantId: Long): List<SyncRowEntity>
+
     @Query("SELECT * FROM growth_records WHERE id = :id")
     suspend fun growthRecord(id: String): GrowthRecordEntity?
 
@@ -363,6 +391,19 @@ internal interface SyncDao {
     suspend fun neverQueuedEvents(userId: String): List<LocalRef>
 
     @Query(
+        "SELECT plant_id FROM care_schedules WHERE care_type = :careType AND plant_id IN (SELECT id FROM plants WHERE user_id = :userId) " +
+            "AND CAST(plant_id AS TEXT) NOT IN (SELECT local_id FROM sync_rows WHERE table_name = :table) ORDER BY plant_id",
+    )
+    suspend fun neverQueuedCareSchedules(userId: String, careType: String, table: String): List<Long>
+
+    @Query(
+        "SELECT id, plant_id FROM care_completions WHERE plant_id IN (SELECT id FROM plants WHERE user_id = :userId) " +
+            "AND id NOT IN (SELECT local_id FROM sync_rows WHERE table_name = 'care_completions') " +
+            "ORDER BY occurred_at_epoch_ms, id",
+    )
+    suspend fun neverQueuedCareCompletions(userId: String): List<LocalRef>
+
+    @Query(
         "SELECT id, plant_id FROM growth_records WHERE plant_id IN (SELECT id FROM plants WHERE user_id = :userId) " +
             "AND id NOT IN (SELECT local_id FROM sync_rows WHERE table_name = 'growth_records') " +
             "ORDER BY created_at_epoch_ms, id",
@@ -398,7 +439,7 @@ internal suspend fun LeafdamDatabase.queueChange(table: SyncTable, plantId: Long
         queueChange(SyncTable.PLANTS, plantId, plantKey) // the server needs the plant before anything under it
     }
     if (dao.row(table.stored, localId) == null) {
-        val serverId = if (table == SyncTable.SCHEDULES) checkNotNull(dao.row(SyncTable.PLANTS.stored, plantKey)).serverId else newUuid()
+        val serverId = if (table.isSchedule) checkNotNull(dao.row(SyncTable.PLANTS.stored, plantKey)).serverId else newUuid()
         dao.insertRow(SyncRowEntity(table.stored, localId, serverId))
     }
     if (!dao.hasUnsent(table.stored, localId)) {
@@ -432,8 +473,8 @@ internal suspend fun LeafdamDatabase.queueDelete(table: SyncTable, plantId: Long
 }
 
 /**
- * Queues the deletion of plant [plantId] with its schedule, watering history and growth records,
- * which the caller deletes in its write transaction right after this (CF-3). Every record the
+ * Queues the deletion of plant [plantId] with its schedules, watering and care history and growth
+ * records, which the caller deletes in its write transaction right after this (CF-3). Every record the
  * server has gets a deletion that is not sent on its own: the plant's deletion goes once nothing
  * else under the plant waits, and carries their server ids and versions (`children`). The server
  * refuses it when another device changed the plant or added or changed a record meanwhile, and
@@ -454,6 +495,8 @@ internal suspend fun LeafdamDatabase.queuePlantDelete(plantId: Long) {
     if (dao.schedule(plantId) != null) queueDelete(SyncTable.SCHEDULES, plantId, key)
     dao.eventIdsOf(plantId).forEach { queueDelete(SyncTable.CARE_EVENTS, plantId, it) }
     dao.growthRecordIdsOf(plantId).forEach { queueDelete(SyncTable.GROWTH_RECORDS, plantId, it) }
+    CareType.entries.forEach { if (dao.careSchedule(plantId, it.stored) != null) queueDelete(it.scheduleTable, plantId, key) }
+    dao.careCompletionIdsOf(plantId).forEach { queueDelete(SyncTable.CARE_COMPLETIONS, plantId, it) }
     queueDelete(SyncTable.PLANTS, plantId, key)
 }
 
@@ -494,6 +537,10 @@ internal suspend fun LeafdamDatabase.queueNeverSent(userId: String) {
     dao.neverQueuedPlants(userId).forEach { queueChange(SyncTable.PLANTS, it, it.toString()) }
     dao.neverQueuedSchedules(userId).forEach { queueChange(SyncTable.SCHEDULES, it, it.toString()) }
     dao.neverQueuedEvents(userId).forEach { queueChange(SyncTable.CARE_EVENTS, it.plantId, it.id) }
+    CareType.entries.forEach { type ->
+        dao.neverQueuedCareSchedules(userId, type.stored, type.scheduleTable.stored).forEach { queueChange(type.scheduleTable, it, it.toString()) }
+    }
+    dao.neverQueuedCareCompletions(userId).forEach { queueChange(SyncTable.CARE_COMPLETIONS, it.plantId, it.id) }
     dao.neverQueuedGrowthRecords(userId).forEach { queueChange(SyncTable.GROWTH_RECORDS, it.plantId, it.id) }
     dao.neverQueuedPhotos(userId).forEach { queueChange(SyncTable.PHOTOS, it.plantId, it.id) }
 }
@@ -513,12 +560,29 @@ internal object SyncRows {
         put("location", plant.location)
     }
 
-    fun schedule(id: String, userId: String, plantId: String, schedule: WateringScheduleEntity) = buildJsonObject {
+    fun schedule(id: String, userId: String, plantId: String, schedule: WateringScheduleEntity) =
+        schedule(id, userId, plantId, schedule.intervalDays, schedule.nextDueEpochDay)
+
+    /** A watering, fertilizing or repotting schedule: the three tables have the same columns. */
+    fun schedule(id: String, userId: String, plantId: String, intervalDays: Int, nextDueEpochDay: Long) = buildJsonObject {
         put("id", id)
         put("user_id", userId)
         put("plant_id", plantId)
-        put("interval_days", schedule.intervalDays)
-        put("next_due_on", serverDate(schedule.nextDueEpochDay))
+        put("interval_days", intervalDays)
+        put("next_due_on", serverDate(nextDueEpochDay))
+    }
+
+    fun careCompletion(id: String, userId: String, plantId: String, completion: CareCompletionEntity) = buildJsonObject {
+        put("id", id)
+        put("user_id", userId)
+        put("plant_id", plantId)
+        put("care_type", completion.careType)
+        put("occurred_at", serverTime(completion.occurredAtEpochMillis))
+        put("recorded_on", serverDate(completion.recordedEpochDay))
+        put("recorded_zone_id", completion.recordedZoneId)
+        put("closed_due_on", serverDate(completion.closedDueEpochDay))
+        put("due_after_on", serverDate(completion.dueAfterEpochDay))
+        put("canceled_at", completion.canceledAtEpochMillis?.let(::serverTime))
     }
 
     /**
@@ -936,6 +1000,13 @@ class ChangeQueue(
                 val record = dao.row(SyncTable.GROWTH_RECORDS.stored, it.recordId) ?: return null
                 SyncRows.photo(known.serverId, item.userId, record.serverId, it, known.photoPath(item.userId))
             }
+            SyncTable.FERTILIZING_SCHEDULES.stored, SyncTable.REPOTTING_SCHEDULES.stored -> {
+                val type = checkNotNull(SyncTable.entries.single { it.stored == item.table }.careType)
+                dao.careSchedule(item.plantId, type.stored)?.let { SyncRows.schedule(known.serverId, item.userId, plantId, it.intervalDays, it.nextDueEpochDay) }
+            }
+            SyncTable.CARE_COMPLETIONS.stored -> dao.careCompletion(item.localId)?.takeIf { it.plantId == item.plantId }?.let {
+                SyncRows.careCompletion(known.serverId, item.userId, plantId, it)
+            }
             else -> null
         }
     }
@@ -1022,6 +1093,10 @@ class SyncStatuses internal constructor(rows: List<SyncStateRow>, private val ph
     fun event(id: String): SyncState? = byRow[SyncTable.CARE_EVENTS.stored to id]
 
     fun growthRecord(id: String): SyncState? = byRow[SyncTable.GROWTH_RECORDS.stored to id]
+
+    fun careSchedule(plantId: Long, type: CareType): SyncState? = byRow[type.scheduleTable.stored to plantId.toString()]
+
+    fun careCompletion(id: String): SyncState? = byRow[SyncTable.CARE_COMPLETIONS.stored to id]
 
     /** The furthest-from-sent state of plant [plantId] and every record under it, photos aside. */
     fun anyOfPlant(plantId: Long): SyncState? = byPlant[plantId]

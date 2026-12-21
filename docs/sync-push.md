@@ -19,6 +19,8 @@
 | `watering_schedules` | `watering_schedules` | `plant_id`, `interval_days`, `next_due_on` |
 | `watering_events` | `care_events` | `plant_id`, `kind`, `occurred_at`, `recorded_on`, `recorded_zone_id`, `closed_due_on`, `due_after_on`, `canceled_at`, `corrected_at`. 처음 만드는 요청만 `request_id`(만든 요청)를 함께 보낸다 |
 | `growth_records` | `growth_records` | `plant_id`, `record_date`, `memo`, `client_created_at`, `client_updated_at` (사진 제외) |
+| `care_schedules` (V13) | `fertilizing_schedules`, `repotting_schedules` | `plant_id`, `interval_days`, `next_due_on`. 물주기 일정처럼 식물의 서버 `id`를 쓴다([care-schedules.md](care-schedules.md)) |
+| `care_completions` (V13) | `care_completions` | `plant_id`, `care_type`, `occurred_at`, `recorded_on`, `recorded_zone_id`, `closed_due_on`, `due_after_on`, `canceled_at` |
 
 ## 큐에 넣는 규칙
 

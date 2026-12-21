@@ -47,6 +47,8 @@ supabase stop       # 컨테이너를 내린다
 | `care_events` | `watering_events` | 식물, `request_id`, 완료·미루기·건너뛰기, 발생 시각, 기록 날짜·시간대, 닫은 예정일, 새 예정일, 취소·정정 시각 |
 | `growth_records` | `growth_records` | 식물, 기록 날짜, 메모, 기기에서 쓴·고친 시각 |
 | `growth_photos` | `growth_photos` | 기록, 형식, 크기, 업로드 상태(`pending`·`uploaded`), 객체 경로. 기록당 삭제되지 않은 사진 1장. 기기의 사진 선택기 URI는 올리지 않는다 |
+| `fertilizing_schedules`, `repotting_schedules` | `care_schedules` | 식물, 주기(비료 1~365일, 분갈이 1~1095일), 다음 예정일. 식물당 삭제되지 않은 일정 1개씩([care-schedules.md](care-schedules.md)) |
+| `care_completions` | `care_completions` | 식물, 종류(`fertilizing`·`repotting`), 발생 시각, 기록 날짜·시간대, 닫은 예정일, 새 예정일, 취소 시각 |
 
 모든 테이블에 아래 열이 있다.
 
@@ -107,11 +109,11 @@ supabase stop       # 컨테이너를 내린다
 | 요청 키 | 뜻 |
 | --- | --- |
 | `request_id` | 이 변경의 멱등 키. 기기가 만들고, 다시 보낼 때 같은 값을 쓴다 |
-| `table_name` | `plants`, `watering_schedules`, `care_events`, `growth_records`, `growth_photos` 중 하나 |
+| `table_name` | `plants`, `watering_schedules`, `care_events`, `growth_records`, `growth_photos`, `fertilizing_schedules`, `repotting_schedules`, `care_completions` 중 하나 |
 | `op` | `upsert`(생성·수정·되살리기) 또는 `delete`(삭제 표식) |
 | `base_version` | 기기가 마지막으로 본 `server_version`. 서버에 아직 없는 행을 만들 때는 `null` |
 | `row_data` | 행 JSON. `id`, `user_id`와 쓸 열. 보낸 열만 바뀐다. 서버 열(`created_at`, `updated_at`, `server_version`, `deleted_at`)은 무시한다 |
-| `children` | 선택. 식물 삭제(`plants`의 `delete`)에만 쓴다. 기기가 그 식물 아래 알고 있던 살아 있는 기록 `{"watering_schedules": {id: 버전}, "care_events": {...}, "growth_records": {...}}`. 키는 일부만 써도 되고 `null`(생략)은 아는 기록이 없다는 뜻이다. 다른 요청에 넣거나 모양이 다르면 거부한다 |
+| `children` | 선택. 식물 삭제(`plants`의 `delete`)에만 쓴다. 기기가 그 식물 아래 알고 있던 살아 있는 기록 `{"watering_schedules": {id: 버전}, "care_events": {...}, "growth_records": {...}}`. 비료·분갈이 세 표(`fertilizing_schedules`, `repotting_schedules`, `care_completions`)도 같은 모양의 키로 넣는다. 키는 일부만 써도 되고 `null`(생략)은 아는 기록이 없다는 뜻이다. 다른 요청에 넣거나 모양이 다르면 거부한다 |
 
 응답은 HTTP 200 JSON `{"status", "server_version", "row"}`다. 아래 두 경우의 `conflict`에는 키가 하나 더 붙는다.
 
@@ -127,13 +129,13 @@ supabase stop       # 컨테이너를 내린다
 - **하위 기록 되살리기:** 식물의 삭제 표식 버전으로 `upsert`하면 식물과 함께 삭제된 일정·이력·성장 기록(`deleted_at`이 식물의 이전 `deleted_at`과 같은 것)도 되살아나고 버전이 1씩 오른다. 그전에 따로 지운 행은 삭제 표식으로 남는다. 사진 메타데이터도 같이 삭제된 것만 되살리고, `uploaded`인 것은 Storage에 객체가 있을 때만 되살린다.
 - **멱등:** 응답(`applied`·`conflict`)은 같은 트랜잭션에서 `private.sync_requests`에 `(user_id, request_id)`로 기록한다. 같은 요청을 다시 보내면 기록한 응답을 그대로 돌려주고 아무것도 쓰지 않는다. 그 사이 행이 바뀌었어도 다시 판정하지 않는다. 반영된 요청은 충돌이 되지 않고(SYNC-03, SYNC-04), 충돌한 요청은 처음 판정한 행과 버전을 그대로 받는다. 같은 `request_id`로 다른 내용을 보내면 거부한다(D-3 제안). 그래서 충돌을 해결한 뒤의 쓰기는 새 변경이고 새 `request_id`를 쓴다. `request_id`는 계정별이라 다른 계정이 같은 값을 써도 섞이지 않는다.
 - **동시 요청:** 같은 `request_id`는 한 번에 하나만 처리하고(advisory lock), 같은 행은 행 잠금으로 차례로 판정한다. 같은 버전의 수정이나 같은 `id`의 생성이 동시에 와도 하나만 반영되고 나머지는 `conflict`다. 하위 행 쓰기는 먼저 식물 행을 공유 잠금하고 식물 삭제·되살리기는 식물 행을 잠근 채 하위 행을 건드리므로, 둘이 동시에 와도 하위 행 쪽이 기다렸다가 결과를 보고 교착되지 않는다.
-- **거부:** `row_data.user_id`가 세션 사용자와 다르거나 없으면 403 `permission denied`. 대상을 찾기 전에 정해지므로 남의 행과 없는 행이 같다. 로그인 안 한 요청은 401. 모르는 테이블·열, 잘못된 `op`, `base_version` 없는 삭제, `deleted_at`을 넣은 `upsert`, `id` 없음, 식물 삭제가 아닌 요청의 `children`, 모양이 틀린 `children`(객체가 아님, 세 테이블 밖의 키, uuid가 아닌 `id`, 정수가 아닌 버전), 다른 내용의 `request_id` 재사용은 400(`22023`). 테이블 제약 위반은 그대로 오류다(예: 없는 식물에 붙인 이력은 409 `23503`). 오류 난 요청은 아무것도 쓰지 않았고 기록하지 않는다(트랜잭션이 되돌려진다). 원인을 고친 뒤(예: 식물을 먼저 올린 뒤) 같은 요청을 다시 보내면 새로 판정한다.
+- **거부:** `row_data.user_id`가 세션 사용자와 다르거나 없으면 403 `permission denied`. 대상을 찾기 전에 정해지므로 남의 행과 없는 행이 같다. 로그인 안 한 요청은 401. 모르는 테이블·열, 잘못된 `op`, `base_version` 없는 삭제, `deleted_at`을 넣은 `upsert`, `id` 없음, 식물 삭제가 아닌 요청의 `children`, 모양이 틀린 `children`(객체가 아님, 하위 표 여섯 개 밖의 키, uuid가 아닌 `id`, 정수가 아닌 버전), 다른 내용의 `request_id` 재사용은 400(`22023`). 테이블 제약 위반은 그대로 오류다(예: 없는 식물에 붙인 이력은 409 `23503`). 오류 난 요청은 아무것도 쓰지 않았고 기록하지 않는다(트랜잭션이 되돌려진다). 원인을 고친 뒤(예: 식물을 먼저 올린 뒤) 같은 요청을 다시 보내면 새로 판정한다.
 - **보관:** 요청 기록은 계정이 지워질 때 함께 지워진다. 보관 기간(D-3)이 정해지지 않아 그때까지 남긴다. 삭제 표식도 지우지 않고 계정이 지워질 때까지 남는다(`rpc/read_own_rows`가 계속 돌려준다).
 - 같은 날 중복 완료(SYNC-05) 같은 자동 규칙은 이 함수에 없다.
 
 ## 테스트
 
-pgTAP 파일. AC 사례 번호는 [account-data-boundary.md](account-data-boundary.md) 5장, SYNC 사례는 [sync-acceptance-scenarios.md](sync-acceptance-scenarios.md)다. 사진 저장 규칙의 `photo_storage.test.sql`(29개)은 [photo-storage.md](photo-storage.md)에 있다.
+pgTAP 파일. AC 사례 번호는 [account-data-boundary.md](account-data-boundary.md) 5장, SYNC 사례는 [sync-acceptance-scenarios.md](sync-acceptance-scenarios.md)다. 사진 저장 규칙의 `photo_storage.test.sql`(29개)은 [photo-storage.md](photo-storage.md)에, 비료·분갈이 표의 `care_schedules.test.sql`(62개)은 [care-schedules.md](care-schedules.md)에 있다.
 
 `supabase/tests/database/owner_access.test.sql`(73개):
 

@@ -1,0 +1,274 @@
+package app.leafdam.data
+
+import android.content.Context
+import androidx.room.Room
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlin.time.Instant
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.TimeZone
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+
+private const val A = "11111111-1111-1111-1111-111111111111"
+
+private val NOTHING = PullResult(written = 0, removed = 0, heldBack = 0, droppedPhotoIds = emptyList())
+
+/**
+ * Fertilizing and repotting between two devices of one account (docs/care-schedules.md), each with
+ * its own Room file and session on one server with the rules of sync_write and
+ * 20261221210000_care_schedules.sql ([FakeSyncServer]): the same queue, pull, conflict (CF-1),
+ * same-day (CF-4) and deletion (CF-3) rules as watering.
+ */
+class CareSyncTest {
+    private val context: Context = InstrumentationRegistry.getInstrumentation().targetContext
+    private val files = (1..2).map { context.getDatabasePath("care-sync-test-$it.db") }
+    private val seoul = TimeZone.of("Asia/Seoul")
+    private val due = LocalDate.parse("2027-01-12").toEpochDays()
+    private val now = Instant.parse("2027-01-11T23:00:00Z").toEpochMilliseconds() // 2027-01-12 08:00 in Seoul
+    private val server = FakeSyncServer(session = null)
+    private val opened = mutableListOf<LeafdamDatabase>()
+
+    @BeforeTest
+    @AfterTest
+    fun deleteDatabases() {
+        opened.forEach { it.close() }
+        opened.clear()
+        files.forEach { context.deleteDatabase(it.absolutePath) }
+    }
+
+    private inner class Device(number: Int) {
+        val db: LeafdamDatabase = Room.databaseBuilder<LeafdamDatabase>(context, files[number - 1].absolutePath)
+            .buildLeafdamDatabase().also { opened += it }
+        val client = server.client(null)
+        val queue = ChangeQueue(db, client, MemoryPhotoFiles()) { now }
+        val conflicts = SyncConflicts(db)
+        val deletes = DeleteConflicts(db)
+        val plants = PlantRepository(db)
+        val care = CareRepository(db)
+
+        suspend fun signIn(userId: String) {
+            client.session = userId
+            AccountPartitions(db).signedIn(userId)
+        }
+
+        suspend fun pull(): PullResult = checkNotNull(queue.pull(A)) { "the server was not read" }
+
+        suspend fun plant(): Plant = plants.getAll().single()
+
+        suspend fun serverIdOf(table: String, localId: String): String = checkNotNull(db.syncDao().row(table, localId)).serverId
+
+        /** What this device shows of care, by server id so two devices compare. */
+        suspend fun picture(): List<String> = buildList {
+            for (plant in plants.getAll()) {
+                val plantId = serverIdOf("plants", plant.id.toString())
+                add("plant $plantId ${plant.name}")
+                care.schedules().filter { it.plantId == plant.id }.forEach {
+                    add("${it.type} of $plantId: ${it.intervalDays} ${it.nextDueEpochDay}")
+                }
+                care.historyFor(plant.id).forEach {
+                    add("completion ${serverIdOf("care_completions", it.id)} of $plantId: ${it.copy(id = "", plantId = 0)}")
+                }
+            }
+        }.sorted()
+    }
+
+    /** Device one makes a plant (and what [setUp] adds) and sends it; device two, empty, signs in and pulls it. */
+    private suspend fun twoDevices(setUp: suspend Device.(Plant) -> Unit = {}): Pair<Device, Device> {
+        val one = Device(1)
+        one.signIn(A)
+        val plant = one.plants.add("몬스테라", "거실")
+        one.setUp(plant)
+        assertEquals(0, one.queue.send(A))
+        val two = Device(2)
+        two.signIn(A)
+        two.pull()
+        assertEquals(one.picture(), two.picture())
+        return one to two
+    }
+
+    private fun liveRows(table: String): List<JsonObject> = server.rowsOf(table).filter { it["deleted_at"] is JsonNull }
+
+    private fun JsonObject.text(key: String) = getValue(key).jsonPrimitive.content
+
+    @Test
+    fun schedulesAndHistoryReachTheOtherDeviceAndATombstoneTakesAnEntryOff() = runBlocking {
+        val (one, two) = twoDevices {
+            care.saveSchedule(CareSchedule(it.id, CareType.FERTILIZING, 30, due))
+            care.saveSchedule(CareSchedule(it.id, CareType.REPOTTING, 365, due + 100))
+            assertIs<CareCloseResult.Closed>(care.complete(it.id, CareType.FERTILIZING, due, "c-1", now, seoul))
+        }
+        val plant1 = one.plant()
+        val plant2 = two.plant()
+        val plantId = one.serverIdOf("plants", plant1.id.toString())
+
+        // The server has one row per table, the schedules keyed by the plant's server id as watering's is.
+        assertEquals(plantId, liveRows("fertilizing_schedules").single().text("id"))
+        assertEquals(plantId, liveRows("repotting_schedules").single().text("id"))
+        assertEquals(
+            listOf("fertilizing", "2027-01-12", "Asia/Seoul", "2027-01-12", "2027-02-11"),
+            liveRows("care_completions").single().let {
+                listOf(it.text("care_type"), it.text("recorded_on"), it.text("recorded_zone_id"), it.text("closed_due_on"), it.text("due_after_on"))
+            },
+        )
+        assertEquals(due + 30, two.care.scheduleFor(plant2.id, CareType.FERTILIZING)?.nextDueEpochDay)
+        assertEquals(1, two.care.historyFor(plant2.id).size)
+
+        // Device two cancels the completion; device one gets the canceled row and the reopened date.
+        val pulled = two.care.historyFor(plant2.id).single()
+        assertEquals(EditResult.Done(due), two.care.cancel(pulled.id, now + 60_000))
+        assertEquals(0, two.queue.send(A))
+        assertEquals(NOTHING.copy(written = 2), one.pull())
+        assertEquals(due, one.care.scheduleFor(plant1.id, CareType.FERTILIZING)?.nextDueEpochDay)
+        assertEquals(now + 60_000, one.care.historyFor(plant1.id).single().canceledAtEpochMillis)
+        assertEquals(one.picture(), two.picture())
+
+        // Another device deleted the entry and the repotting schedule: both go here, the rest stays.
+        server.deleteElsewhere("care_completions", one.serverIdOf("care_completions", "c-1"))
+        server.deleteElsewhere("repotting_schedules", plantId)
+        assertEquals(NOTHING.copy(removed = 2), one.pull())
+        assertEquals(emptyList(), one.care.historyFor(plant1.id))
+        assertNull(one.care.scheduleFor(plant1.id, CareType.REPOTTING))
+        assertEquals(CareSchedule(plant1.id, CareType.FERTILIZING, 30, due), one.care.scheduleFor(plant1.id, CareType.FERTILIZING))
+        assertEquals(NOTHING.copy(removed = 2), two.pull())
+        assertEquals(one.picture(), two.picture())
+    }
+
+    @Test
+    fun aCareScheduleChangedOnBothDevicesIsAConflictOfTheWholeSchedule() = runBlocking {
+        val (one, two) = twoDevices { care.saveSchedule(CareSchedule(it.id, CareType.REPOTTING, 365, due)) }
+        val plant1 = one.plant()
+        val plant2 = two.plant()
+        one.client.reachable = false
+        two.client.reachable = false
+        one.care.saveSchedule(CareSchedule(plant1.id, CareType.REPOTTING, 730, due + 30))
+        two.care.saveSchedule(CareSchedule(plant2.id, CareType.REPOTTING, 180, due))
+        one.client.reachable = true
+        assertEquals(0, one.queue.send(A))
+        two.client.reachable = true
+        assertEquals(1, two.queue.send(A), "the later device waits for the user")
+
+        val conflict = two.conflicts.forPlant(plant2.id).single()
+        assertEquals(RecordValues.CareScheduleValues(CareType.REPOTTING, 180, due), conflict.mine)
+        assertEquals(RecordValues.CareScheduleValues(CareType.REPOTTING, 730, due + 30), conflict.theirs)
+        assertEquals(SyncState.CONFLICT, two.db.syncStatuses().first().careSchedule(plant2.id, CareType.REPOTTING))
+        assertEquals(NOTHING.copy(heldBack = 1), two.pull(), "the pull does not overwrite it")
+        assertEquals(180, two.care.scheduleFor(plant2.id, CareType.REPOTTING)?.intervalDays)
+
+        // Keeping this device's schedule sends it whole on the server's version.
+        assertTrue(two.conflicts.resolve(conflict, ConflictChoice.MINE))
+        assertEquals(0, two.queue.send(A))
+        assertEquals(listOf("180", "2027-01-12", "3"), liveRows("repotting_schedules").single().let {
+            listOf(it.text("interval_days"), it.text("next_due_on"), it.text("server_version"))
+        })
+        assertEquals(NOTHING.copy(written = 1), one.pull())
+        assertEquals(one.picture(), two.picture())
+    }
+
+    @Test
+    fun twoCompletionsOfOneDayStayAndDeletingOneDeletesItEverywhere() = runBlocking {
+        val (one, two) = twoDevices { care.saveSchedule(CareSchedule(it.id, CareType.FERTILIZING, 30, due)) }
+        val plant1 = one.plant()
+        val plant2 = two.plant()
+        one.client.reachable = false
+        two.client.reachable = false
+        assertIs<CareCloseResult.Closed>(one.care.complete(plant1.id, CareType.FERTILIZING, due, "c-a", now, seoul))
+        assertIs<CareCloseResult.Closed>(two.care.complete(plant2.id, CareType.FERTILIZING, due, "c-b", now + 5 * 60_000, seoul))
+        one.client.reachable = true
+        assertEquals(0, one.queue.send(A))
+        two.client.reachable = true
+        assertEquals(0, two.queue.send(A), "both moved the schedule to the same date: nothing to choose")
+        assertEquals(emptyList(), two.conflicts.forPlant(plant2.id))
+        assertEquals(2, liveRows("care_completions").size)
+
+        assertEquals(NOTHING.copy(written = 1), two.pull())
+        assertEquals(NOTHING.copy(written = 1), one.pull())
+        assertEquals(one.picture(), two.picture())
+        for ((device, plant) in listOf(one to plant1, two to plant2)) {
+            val day = device.care.sameDayFor(plant.id).single()
+            assertEquals(CareType.FERTILIZING to due, day.type to day.epochDay)
+            assertEquals(
+                listOf(one.serverIdOf("care_completions", "c-a"), two.serverIdOf("care_completions", "c-b")),
+                day.completions.map { device.serverIdOf("care_completions", it.id) },
+            )
+        }
+
+        val repeat = two.care.sameDayFor(plant2.id).single().repeat
+        assertEquals("c-b", repeat.id)
+        assertEquals(DeleteRepeatResult.DELETED, two.care.deleteRepeat(repeat.id))
+        assertEquals(DeleteRepeatResult.NOT_A_REPEAT, two.care.deleteRepeat(two.care.historyFor(plant2.id).single().id))
+        assertEquals(0, two.queue.send(A))
+        assertEquals("delete", server.received.last().second.text("op"))
+        assertEquals(NOTHING.copy(removed = 1), one.pull())
+        assertEquals(emptyList(), one.care.sameDayFor(plant1.id))
+        assertEquals(due + 30, one.care.scheduleFor(plant1.id, CareType.FERTILIZING)?.nextDueEpochDay, "the schedule stays")
+        assertEquals(one.picture(), two.picture())
+    }
+
+    @Test
+    fun aPlantDeletionCarriesItsCareAndTakesItOffEveryDevice() = runBlocking {
+        val (one, two) = twoDevices {
+            care.saveSchedule(CareSchedule(it.id, CareType.FERTILIZING, 30, due))
+            care.saveSchedule(CareSchedule(it.id, CareType.REPOTTING, 365, due))
+            assertIs<CareCloseResult.Closed>(care.complete(it.id, CareType.REPOTTING, due, "c-1", now, seoul))
+        }
+        val plant1 = one.plant()
+        val known = listOf(
+            "fertilizing_schedules" to plant1.id.toString(), "repotting_schedules" to plant1.id.toString(), "care_completions" to "c-1",
+        ).associate { (table, local) -> table to (one.serverIdOf(table, local) to one.db.syncDao().row(table, local)?.serverVersion) }
+        val writes = server.received.size
+        assertIs<PlantDeleteResult.Deleted>(one.plants.delete(plant1.id))
+        assertEquals(0, one.queue.send(A))
+
+        val request = server.received.drop(writes).single().second
+        assertEquals(listOf("plants", "delete"), listOf(request.text("table_name"), request.text("op")))
+        val children = request.getValue("children").jsonObject
+        for ((table, idAndVersion) in known) {
+            assertEquals(idAndVersion.second.toString(), children.getValue(table).jsonObject.getValue(idAndVersion.first).jsonPrimitive.content, table)
+        }
+        assertEquals(emptyList(), listOf("plants", "fertilizing_schedules", "repotting_schedules", "care_completions").flatMap(::liveRows))
+        assertEquals(0, one.queue.count(A))
+        assertEquals(NOTHING.copy(removed = 1), two.pull())
+        assertEquals(emptyList(), two.plants.getAll())
+        assertEquals(emptyList(), two.care.schedules())
+        assertEquals(one.picture(), two.picture())
+    }
+
+    @Test
+    fun cancellingTheDeletionOfAPlantFertilizedElsewhereBringsItsCareBack() = runBlocking {
+        val (one, two) = twoDevices { care.saveSchedule(CareSchedule(it.id, CareType.FERTILIZING, 30, due)) }
+        val plant1 = one.plant()
+        val plantId = one.serverIdOf("plants", plant1.id.toString())
+        one.client.reachable = false
+        assertIs<PlantDeleteResult.Deleted>(one.plants.delete(plant1.id))
+        assertIs<CareCloseResult.Closed>(two.care.complete(two.plant().id, CareType.FERTILIZING, due, "c-9", now, seoul))
+        assertEquals(0, two.queue.send(A))
+        one.client.reachable = true
+        assertEquals(1, one.queue.send(A), "the deletion waits for the user")
+        assertEquals(1, liveRows("care_completions").size, "nothing deleted without the user")
+
+        val conflict = one.deletes.deletedPlants().single()
+        assertEquals(DeleteConflictKind.DELETED_CHANGED_PLANT, conflict.kind)
+        assertEquals(2, conflict.records, "the fertilizing schedule and the completion")
+        val writes = server.received.size
+        assertEquals(emptyList(), one.deletes.resolve(conflict, DeleteChoice.KEEP))
+        assertEquals(0, one.queue.send(A))
+        assertEquals(writes, server.received.size, "nothing is sent")
+        val back = one.plant()
+        assertEquals(plantId, one.serverIdOf("plants", back.id.toString()))
+        assertEquals(CareSchedule(back.id, CareType.FERTILIZING, 30, due + 30), one.care.scheduleFor(back.id, CareType.FERTILIZING))
+        assertEquals(1, one.care.historyFor(back.id).size)
+        two.pull()
+        assertEquals(one.picture(), two.picture())
+    }
+}

@@ -1,5 +1,6 @@
 package app.leafdam.schedule
 
+import app.leafdam.data.CareSchedule
 import app.leafdam.data.RecordedDate
 import app.leafdam.data.WateringEvent
 import app.leafdam.data.WateringEventKind
@@ -47,7 +48,12 @@ fun WateringEvent.historyDay(currentZone: TimeZone): HistoryDay = when (val date
 enum class DueStatus { UPCOMING, DUE_TODAY, OVERDUE }
 
 /** WR-7. */
-fun WateringSchedule.dueStatus(todayEpochDay: Long): DueStatus = when {
+fun WateringSchedule.dueStatus(todayEpochDay: Long): DueStatus = dueStatusOf(nextDueEpochDay, todayEpochDay)
+
+/** WR-7 for a fertilizing or repotting schedule, the same as for watering. */
+fun CareSchedule.dueStatus(todayEpochDay: Long): DueStatus = dueStatusOf(nextDueEpochDay, todayEpochDay)
+
+private fun dueStatusOf(nextDueEpochDay: Long, todayEpochDay: Long): DueStatus = when {
     nextDueEpochDay > todayEpochDay -> DueStatus.UPCOMING
     nextDueEpochDay == todayEpochDay -> DueStatus.DUE_TODAY
     else -> DueStatus.OVERDUE

@@ -8,7 +8,6 @@ import app.leafdam.data.PhotoSyncStatus
 import app.leafdam.data.RecordValues
 import app.leafdam.data.SameDayCompletions
 import app.leafdam.data.SyncState
-import app.leafdam.data.WateringEvent
 import kotlin.time.Instant
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
@@ -63,6 +62,8 @@ fun conflictRecordLabel(values: RecordValues): String = when (values) {
     is RecordValues.ScheduleValues -> "물주기 일정"
     is RecordValues.EventValues -> "물주기 기록"
     is RecordValues.GrowthValues -> "성장 기록"
+    is RecordValues.CareScheduleValues -> "${careLabel(values.type)} 일정"
+    is RecordValues.CareCompletionValues -> "${careLabel(values.completion.type)} 기록"
 }
 
 /** One side of a conflict: the whole record as the user would see it, so the two read side by side. */
@@ -71,6 +72,9 @@ fun conflictValueText(values: RecordValues, currentZone: TimeZone): String = whe
     is RecordValues.ScheduleValues -> "${values.intervalDays}일마다 · 다음 물주기 ${formatEpochDay(values.nextDueEpochDay)}"
     is RecordValues.EventValues -> historyLine(values.event, currentZone)
     is RecordValues.GrowthValues -> "${formatEpochDay(values.epochDay)} · ${values.memo.ifEmpty { "메모 없음" }}"
+    is RecordValues.CareScheduleValues ->
+        "${values.intervalDays}일마다 · 다음 ${careLabel(values.type)} ${formatEpochDay(values.nextDueEpochDay)}"
+    is RecordValues.CareCompletionValues -> careHistoryLine(values.completion)
 }
 
 /** CF-4: the notice under a plant's history for a day with more than one completion. */
@@ -80,15 +84,15 @@ fun sameDayNotice(day: SameDayCompletions): String {
     return "같은 날 $times 기록됨 · ${formatEpochDay(day.epochDay)} 완료 ${count}건"
 }
 
-/** The time of day [event] was recorded at, in [zone]: "08:05". */
-private fun timeOf(event: WateringEvent, zone: TimeZone): String {
-    val time = Instant.fromEpochMilliseconds(event.occurredAtEpochMillis).toLocalDateTime(zone).time
+/** The time of day [epochMillis] was recorded at, in [zone]: "08:05". */
+internal fun timeOf(epochMillis: Long, zone: TimeZone): String {
+    val time = Instant.fromEpochMilliseconds(epochMillis).toLocalDateTime(zone).time
     return "${time.hour.toString().padStart(2, '0')}:${time.minute.toString().padStart(2, '0')}"
 }
 
 /** CF-4: asked before "하나 지우기" deletes the day's latest completion. */
 fun sameDayDeleteQuestion(day: SameDayCompletions, currentZone: TimeZone): String =
-    "${formatEpochDay(day.epochDay)} ${timeOf(day.repeat, currentZone)}에 기록한 완료 1건을 지울까요? " +
+    "${formatEpochDay(day.epochDay)} ${timeOf(day.repeat.occurredAtEpochMillis, currentZone)}에 기록한 완료 1건을 지울까요? " +
         "같은 날 다른 완료 기록은 남고 다음 물주기는 그대로예요. 다른 기기에서도 지워져요."
 
 const val MESSAGE_REPEAT_WAITS_FOR_CONFLICT = "이 기록은 동기화 충돌을 먼저 해결해야 지울 수 있어요."
@@ -97,7 +101,7 @@ const val MESSAGE_NOT_A_REPEAT = "같은 날 기록이 이제 하나뿐이라 �
 
 /** CF-3: asked before a plant is deleted with everything under it. */
 fun plantDeleteQuestion(name: String): String =
-    "'$name' 식물과 물주기 일정·물주기 기록·성장 기록을 모두 지울까요? 다른 기기에서도 지워져요."
+    "'$name' 식물과 물주기·비료·분갈이 일정과 기록, 성장 기록을 모두 지울까요? 다른 기기에서도 지워져요."
 
 const val MESSAGE_PLANT_WAITS_FOR_CONFLICT = "이 식물은 동기화 충돌을 먼저 해결해야 지울 수 있어요."
 

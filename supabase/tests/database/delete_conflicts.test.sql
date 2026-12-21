@@ -603,37 +603,37 @@ select throws_ok(
 
 select throws_ok(
   $$ select public.sync_write(tests.req(72), 'plants', 'delete', 3, tests.row(tests.id('plant', 2)), '[]') $$,
-  '22023', 'children must map watering_schedules, care_events and growth_records to {id: server_version}',
+  '22023', 'children must map watering_schedules, care_events, growth_records, fertilizing_schedules, repotting_schedules and care_completions to {id: server_version}',
   'children as an array is refused');
 
 select throws_ok(
   $$ select public.sync_write(tests.req(73), 'plants', 'delete', 3, tests.row(tests.id('plant', 2)),
                               '{"growth_photos": {}}') $$,
-  '22023', 'children must map watering_schedules, care_events and growth_records to {id: server_version}',
-  'a table other than the three child tables is refused');
+  '22023', 'children must map watering_schedules, care_events, growth_records, fertilizing_schedules, repotting_schedules and care_completions to {id: server_version}',
+  'a table other than the child tables is refused');
 
 select throws_ok(
   $$ select public.sync_write(tests.req(74), 'plants', 'delete', 3, tests.row(tests.id('plant', 2)),
                               jsonb_build_object('care_events', jsonb_build_object(tests.id('event', 3), '1'))) $$,
-  '22023', 'children must map watering_schedules, care_events and growth_records to {id: server_version}',
+  '22023', 'children must map watering_schedules, care_events, growth_records, fertilizing_schedules, repotting_schedules and care_completions to {id: server_version}',
   'a version that is not a number is refused');
 
 select throws_ok(
   $$ select public.sync_write(tests.req(75), 'plants', 'delete', 3, tests.row(tests.id('plant', 2)),
                               jsonb_build_object('care_events', jsonb_build_object(tests.id('event', 3), 1.5))) $$,
-  '22023', 'children must map watering_schedules, care_events and growth_records to {id: server_version}',
+  '22023', 'children must map watering_schedules, care_events, growth_records, fertilizing_schedules, repotting_schedules and care_completions to {id: server_version}',
   'a version that is not a whole number is refused');
 
 select throws_ok(
   $$ select public.sync_write(tests.req(76), 'plants', 'delete', 3, tests.row(tests.id('plant', 2)),
                               '{"care_events": {"not-an-id": 1}}') $$,
-  '22023', 'children must map watering_schedules, care_events and growth_records to {id: server_version}',
+  '22023', 'children must map watering_schedules, care_events, growth_records, fertilizing_schedules, repotting_schedules and care_completions to {id: server_version}',
   'an id that is not a uuid is refused');
 
 select throws_ok(
   $$ select public.sync_write(tests.req(77), 'plants', 'delete', 3, tests.row(tests.id('plant', 2)),
                               '{"care_events": []}') $$,
-  '22023', 'children must map watering_schedules, care_events and growth_records to {id: server_version}',
+  '22023', 'children must map watering_schedules, care_events, growth_records, fertilizing_schedules, repotting_schedules and care_completions to {id: server_version}',
   'a table entry that is not an object is refused');
 
 select throws_ok(
