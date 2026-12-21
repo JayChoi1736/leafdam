@@ -147,14 +147,17 @@ internal fun photoValues(row: JsonObject) = ServerPhoto(
     recordId = row.required("record_id"),
     uploaded = row.required("upload_state") == "uploaded",
     objectPath = row.text("object_path"),
-    entity = GrowthPhotoEntity(
-        id = "",
-        recordId = "",
-        sourceUri = "",
-        mimeType = row.text("mime_type"),
-        byteSize = row.required("byte_size").toLong(),
-        addedAtEpochMillis = millisOf(row.required("client_added_at")),
-    ),
+    entity = photoMetadataValues(row),
+)
+
+/** A photo's own metadata, the columns `data.json` keeps too (docs/export-format.md); no picker URI. */
+internal fun photoMetadataValues(row: JsonObject) = GrowthPhotoEntity(
+    id = "",
+    recordId = "",
+    sourceUri = "",
+    mimeType = row.text("mime_type"),
+    byteSize = row.required("byte_size").toLong(),
+    addedAtEpochMillis = millisOf(row.required("client_added_at")),
 )
 
 /** A fertilizing or repotting schedule: the columns of a watering schedule, the type by its table. */

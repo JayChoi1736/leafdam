@@ -1,0 +1,493 @@
+package app.leafdam.data
+
+import android.content.Context
+import androidx.room.Room
+import androidx.room.useReaderConnection
+import androidx.test.platform.app.InstrumentationRegistry
+import app.leafdam.data.WateringEventKind.COMPLETED
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlin.time.Instant
+import kotlinx.coroutines.runBlocking
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.TimeZone
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+
+private const val A = "user-a"
+private const val B = "user-b"
+
+/** Every row of A's export: 3 plants, 2 watering, 1 fertilizing and 1 repotting schedule, 3 watering, 2 care, 3 growth records, 2 photos. */
+private const val ROWS = 17
+
+/** The arrays of data.json, which are the server's tables. */
+private val TABLES = listOf(
+    "plants", "watering_schedules", "fertilizing_schedules", "repotting_schedules",
+    "care_events", "care_completions", "growth_records", "growth_photos",
+)
+
+/** Every local table, for "nothing was written" checks. */
+private val LOCAL_TABLES = listOf(
+    "plants", "watering_schedules", "care_schedules", "watering_events", "care_completions",
+    "growth_records", "growth_photos", "sync_rows", "sync_queue", "active_account",
+)
+
+/**
+ * Restoring an account export (docs/export-format.md) into a real Room file: a reinstalled device
+ * gets A's records and photo files back as the same export, they reach the server once through the
+ * change queue, restoring again or onto the device that made it adds nothing, and a file of another
+ * account, a damaged or changed one, another version or a source that cannot be read again writes
+ * nothing at all.
+ */
+class AccountRestoreTest {
+    private val context: Context = InstrumentationRegistry.getInstrumentation().targetContext
+    private val dbFiles = (1..2).map { context.getDatabasePath("account-restore-test-$it.db") }
+    private val seoul = TimeZone.of("Asia/Seoul")
+    private val due = LocalDate.parse("2027-01-12").toEpochDays()
+
+    /** 2027-01-12 08:00 in Seoul. */
+    private val morning = Instant.parse("2027-01-11T23:00:00Z").toEpochMilliseconds()
+    private val hour = 3_600_000L
+    private val minute = 60_000L
+
+    private val png = byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte(), 1, 2, 3, 4)
+    private val jpeg = ByteArray(5_000) { (it % 251).toByte() }
+    private val pngB = byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte(), 9, 8, 7, 6, 5)
+
+    private val server = FakeSyncServer(session = A)
+    private val opened = mutableListOf<LeafdamDatabase>()
+
+    @BeforeTest
+    @AfterTest
+    fun deleteDatabases() {
+        opened.forEach { it.close() }
+        opened.clear()
+        dbFiles.forEach { context.deleteDatabase(it.absolutePath) }
+    }
+
+    /** One device: its own Room file and photo files, and A's session on the shared server. */
+    private inner class Device(number: Int, val files: MemoryPhotoFiles = MemoryPhotoFiles()) {
+        val db: LeafdamDatabase = Room.databaseBuilder<LeafdamDatabase>(context, dbFiles[number - 1].absolutePath)
+            .buildLeafdamDatabase().also { opened += it }
+        val queue = ChangeQueue(db, server.client(A), files) { morning }
+
+        suspend fun restore(zip: ByteArray, userId: String = A, photos: PhotoFiles = files): RestoreOutcome =
+            restoreAccountExport(db, photos, userId) { ByteArrayInputStream(zip) }
+
+        suspend fun export(): ByteArray {
+            val out = ByteArrayOutputStream()
+            assertIs<ExportOutcome.Saved>(writeAccountExport(db, files, A, morning, out))
+            return out.toByteArray()
+        }
+
+        suspend fun serverId(table: String, localId: String): String = checkNotNull(db.syncDao().row(table, localId)).serverId
+
+        suspend fun localId(table: String, serverId: String): String? = db.pullDao().localIdOf(table, serverId)
+
+        suspend fun names(): List<String> = PlantRepository(db).getAll().map { it.name }
+
+        /** Every row of every local table as text, sorted per table. */
+        suspend fun dump(): List<String> = db.useReaderConnection { connection ->
+            LOCAL_TABLES.flatMap { table ->
+                connection.usePrepared("SELECT * FROM $table") { row ->
+                    buildList {
+                        while (row.step()) {
+                            add("$table: " + (0 until row.getColumnCount()).joinToString(" | ") { if (row.isNull(it)) "null" else row.getText(it) })
+                        }
+                    }
+                }.sorted()
+            }
+        }
+
+        suspend fun query(sql: String): List<String> = db.useReaderConnection { connection ->
+            connection.usePrepared(sql) { row ->
+                buildList { while (row.step()) add((0 until row.getColumnCount()).joinToString(" ") { if (row.isNull(it)) "null" else row.getText(it) }) }
+            }
+        }
+    }
+
+    /**
+     * The device that makes the export: A's 몬스테라 with every kind of record (a canceled watering and
+     * a canceled fertilizing among them) and two photos with files; then B's 스투키; then A's
+     * 올리브나무, with a schedule, a watering and a note, and 아레카야자; a guest 고무나무 last.
+     * [afterFirstPlant] runs once 몬스테라 has everything.
+     */
+    private suspend fun source(afterFirstPlant: suspend (Device) -> Unit = {}): Device {
+        val device = Device(1)
+        val db = device.db
+        val partitions = AccountPartitions(db)
+
+        partitions.signedIn(A)
+        val monstera = PlantRepository(db).add("몬스테라", "거실")
+        WateringScheduleRepository(db).save(WateringSchedule(monstera.id, 3, due))
+        val watering = WateringRepository(db)
+        assertIs<CloseResult.Closed>(watering.close(monstera.id, due, COMPLETED, "w-a1", morning, seoul))
+        assertIs<EditResult.Done>(watering.cancel("w-a1", morning + hour))
+        assertIs<CloseResult.Closed>(watering.close(monstera.id, due, COMPLETED, "w-a2", morning + 2 * hour, seoul))
+        val care = CareRepository(db)
+        care.saveSchedule(CareSchedule(monstera.id, CareType.FERTILIZING, 30, due))
+        assertIs<CareCloseResult.Closed>(care.complete(monstera.id, CareType.FERTILIZING, due, "c-a1", morning, seoul))
+        assertIs<EditResult.Done>(care.cancel("c-a1", morning + hour))
+        assertIs<CareCloseResult.Closed>(care.complete(monstera.id, CareType.FERTILIZING, due, "c-a2", morning + 2 * hour, seoul))
+        care.saveSchedule(CareSchedule(monstera.id, CareType.REPOTTING, 365, due))
+        val growth = GrowthRepository(db)
+        val leaf = GrowthPhoto("p-a1", "content://media/external/images/media/1", "image/png", png.size.toLong(), morning)
+        assertIs<GrowthSaveResult.Saved>(growth.save("g-a1", monstera.id, due, "새 잎", leaf, morning))
+        assertTrue(device.files.store("p-a1", png))
+        val pot = GrowthPhoto("p-a2", "content://media/external/images/media/2", "image/jpeg", jpeg.size.toLong(), morning + minute)
+        assertIs<GrowthSaveResult.Saved>(growth.save("g-a2", monstera.id, due, "", pot, morning + minute))
+        assertTrue(device.files.store("p-a2", jpeg))
+        afterFirstPlant(device)
+
+        partitions.show(Partition.Guest)
+        partitions.signedIn(B)
+        val stucky = PlantRepository(db).add("스투키")
+        WateringScheduleRepository(db).save(WateringSchedule(stucky.id, 7, due))
+        assertIs<CloseResult.Closed>(WateringRepository(db).close(stucky.id, due, COMPLETED, "w-b", morning, seoul))
+        val photoB = GrowthPhoto("p-b", "content://media/external/images/media/3", "image/png", pngB.size.toLong(), morning)
+        assertIs<GrowthSaveResult.Saved>(GrowthRepository(db).save("g-b", stucky.id, due, "스투키 새 순", photoB, morning))
+        assertTrue(device.files.store("p-b", pngB))
+
+        partitions.signedIn(A)
+        val olive = PlantRepository(db).add("올리브나무", "베란다")
+        WateringScheduleRepository(db).save(WateringSchedule(olive.id, 7, due))
+        assertIs<CloseResult.Closed>(WateringRepository(db).close(olive.id, due, COMPLETED, "w-o1", morning + 3 * hour, seoul))
+        assertIs<GrowthSaveResult.Saved>(GrowthRepository(db).save("g-o1", olive.id, due, "가지치기", null, morning + 3 * hour))
+        PlantRepository(db).add("아레카야자")
+
+        // Made after both accounts, so no sign-in took it over (AB-1).
+        partitions.show(Partition.Guest)
+        PlantRepository(db).add("고무나무")
+        return device
+    }
+
+    /** A new, empty device where A signed in, after a reinstall. */
+    private suspend fun fresh(): Device = Device(2).also { AccountPartitions(it.db).signedIn(A) }
+
+    /** The ZIP's entries in order, by name. */
+    private fun entriesOf(zip: ByteArray): List<Pair<String, ByteArray>> = ZipInputStream(ByteArrayInputStream(zip)).use { input ->
+        buildList {
+            while (true) {
+                val entry = input.nextEntry ?: break
+                add(entry.name to input.readBytes())
+            }
+        }
+    }
+
+    /** A ZIP of [entries] in this order. */
+    private fun zipOf(entries: List<Pair<String, ByteArray>>): ByteArray {
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zip ->
+            entries.forEach { (name, bytes) ->
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(bytes)
+                zip.closeEntry()
+            }
+        }
+        return out.toByteArray()
+    }
+
+    /** [zip] rebuilt with entry [name]'s bytes passed through [change]. */
+    private fun rebuilt(zip: ByteArray, name: String, change: (ByteArray) -> ByteArray): ByteArray =
+        zipOf(entriesOf(zip).map { (entryName, bytes) -> entryName to if (entryName == name) change(bytes) else bytes })
+
+    private fun ByteArray.withOneByteChanged(): ByteArray = copyOf().also { it[0] = (it[0].toInt() xor 1).toByte() }
+
+    /** The ids of each array of [zip]'s data.json. */
+    private fun idsOf(zip: ByteArray): Map<String, Set<String>> {
+        val data = Json.parseToJsonElement(entriesOf(zip).first().second.decodeToString()).jsonObject
+        return TABLES.associateWith { table -> data.getValue(table).jsonArray.map { it.jsonObject.getValue("id").jsonPrimitive.content }.toSet() }
+    }
+
+    private fun serverIds(): Map<String, Set<String>> =
+        TABLES.associateWith { table -> server.rowsOf(table).map { it.getValue("id").jsonPrimitive.content }.toSet() }
+
+    private fun serverCounts(): Map<String, Int> = TABLES.associateWith { server.rowsOf(it).size }
+
+    private fun JsonObject.text(key: String): String? = (get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+    private fun serverRow(table: String, id: String): JsonObject = server.rowsOf(table).single { it.text("id") == id }
+
+    private val allKept = RestoreOutcome.Restored(plants = 0, photos = 0, added = 0, kept = ROWS, photosWithoutFile = 0)
+
+    @Test
+    fun aReinstalledDeviceGetsEveryRecordAndPhotoBackAsTheSameExport() = runBlocking {
+        val source = source()
+        val zip = source.export()
+        val fresh = fresh()
+
+        assertEquals(RestoreOutcome.Restored(plants = 3, photos = 2, added = ROWS, kept = 0, photosWithoutFile = 0), fresh.restore(zip))
+        assertContentEquals(zip, fresh.export(), "same dates, zones, history, canceled records, photo bytes, plant order and ids")
+        assertEquals(listOf("몬스테라", "올리브나무", "아레카야자"), fresh.names())
+
+        val photo1 = source.serverId("growth_photos", "p-a1")
+        val photo2 = source.serverId("growth_photos", "p-a2")
+        assertEquals(photo1, fresh.localId("growth_photos", photo1), "a photo is kept here under its own id")
+        assertEquals(photo2, fresh.localId("growth_photos", photo2))
+        assertEquals(setOf(photo1, photo2), fresh.files.files.keys)
+        assertContentEquals(png, fresh.files.files.getValue(photo1))
+        assertContentEquals(jpeg, fresh.files.files.getValue(photo2))
+        assertEquals(ROWS, fresh.db.syncDao().countRows(A), "every restored row waits to be sent")
+    }
+
+    @Test
+    fun restoredRowsReachTheServerOnceWithTheirPhotos() = runBlocking {
+        val source = source()
+        val zip = source.export()
+        val fresh = fresh()
+        assertIs<RestoreOutcome.Restored>(fresh.restore(zip))
+
+        assertEquals(0, fresh.queue.send(A))
+        assertEquals(
+            mapOf(
+                "plants" to 3, "watering_schedules" to 2, "fertilizing_schedules" to 1, "repotting_schedules" to 1,
+                "care_events" to 3, "care_completions" to 2, "growth_records" to 3, "growth_photos" to 2,
+            ),
+            serverCounts(),
+        )
+        assertEquals(idsOf(zip), serverIds(), "every row of the file under its own id, once")
+
+        val monstera = source.serverId("plants", "1")
+        val olive = source.serverId("plants", "3")
+        assertEquals("몬스테라", serverRow("plants", monstera).text("name"))
+        assertEquals("거실", serverRow("plants", monstera).text("location"))
+        assertEquals("올리브나무", serverRow("plants", olive).text("name"))
+        assertEquals("2027-01-15", serverRow("watering_schedules", monstera).text("next_due_on"))
+        assertEquals("2027-01-19", serverRow("watering_schedules", olive).text("next_due_on"))
+        assertEquals("2027-02-11", serverRow("fertilizing_schedules", monstera).text("next_due_on"))
+        assertEquals("2027-01-12", serverRow("repotting_schedules", monstera).text("next_due_on"))
+        val canceledWatering = serverRow("care_events", source.serverId("care_events", "w-a1"))
+        assertEquals("2027-01-12T00:00:00Z", canceledWatering.text("canceled_at"))
+        assertEquals("Asia/Seoul", canceledWatering.text("recorded_zone_id"))
+        assertEquals("2027-01-12T00:00:00Z", serverRow("care_completions", source.serverId("care_completions", "c-a1")).text("canceled_at"))
+        assertEquals("2027-02-11", serverRow("care_completions", source.serverId("care_completions", "c-a2")).text("due_after_on"))
+        assertEquals("가지치기", serverRow("growth_records", source.serverId("growth_records", "g-o1")).text("memo"))
+
+        val photo1 = source.serverId("growth_photos", "p-a1")
+        val photo2 = source.serverId("growth_photos", "p-a2")
+        assertEquals("$A/$photo2", serverRow("growth_photos", photo2).text("object_path"))
+        assertEquals(setOf(photoObjectPath(A, photo1), photoObjectPath(A, photo2)), server.objects.keys)
+        assertContentEquals(png, server.objects.getValue(photoObjectPath(A, photo1)))
+        assertContentEquals(jpeg, server.objects.getValue(photoObjectPath(A, photo2)))
+    }
+
+    @Test
+    fun restoringTheSameFileTwiceAddsNothing() = runBlocking {
+        val zip = source().export()
+        val fresh = fresh()
+        assertIs<RestoreOutcome.Restored>(fresh.restore(zip))
+        val once = fresh.dump()
+
+        assertEquals(allKept, fresh.restore(zip))
+        assertEquals(once, fresh.dump(), "no row, server id or queue item added")
+        assertEquals(0, fresh.queue.send(A))
+        assertEquals(allKept, fresh.restore(zip))
+        assertEquals(0, fresh.queue.send(A))
+        assertEquals(idsOf(zip), serverIds())
+        assertEquals(ROWS, serverCounts().values.sum(), "each row once on the server")
+    }
+
+    @Test
+    fun restoringOntoTheDeviceThatMadeTheFileChangesNothing() = runBlocking {
+        val source = source()
+        val zip = source.export()
+        val before = source.dump()
+        val files = source.files.files.keys.toSet()
+
+        assertEquals(allKept, source.restore(zip))
+        assertEquals(before, source.dump())
+        assertEquals(files, source.files.files.keys)
+    }
+
+    @Test
+    fun rowsTheServerAlreadyHasAreNotCreatedTwice() = runBlocking {
+        val source = source()
+        val zip = source.export()
+        assertEquals(0, source.queue.send(A))
+        val sent = serverCounts()
+        val writes = server.received.size
+
+        val fresh = fresh() // never pulled
+        assertEquals(RestoreOutcome.Restored(plants = 3, photos = 2, added = ROWS, kept = 0, photosWithoutFile = 0), fresh.restore(zip))
+        assertEquals(0, fresh.queue.send(A))
+        assertEquals(ROWS, server.received.size - writes, "each restored row went once")
+        assertEquals(listOf("0"), fresh.query("SELECT COUNT(*) FROM sync_queue"), "nothing left, in conflict or otherwise")
+        assertEquals(sent, serverCounts(), "each row once on the server")
+        assertEquals(idsOf(zip), serverIds())
+    }
+
+    @Test
+    fun afterAPullOnlyWhatTheServerLacksIsAdded() = runBlocking {
+        val source = source { assertEquals(0, it.queue.send(A), "only 몬스테라 and its records reach the server") }
+        val zip = source.export()
+        val fresh = fresh()
+        assertEquals(12, checkNotNull(fresh.queue.pull(A)).written)
+        val pulled = fresh.query("SELECT table_name, local_id, server_id, server_version FROM sync_rows")
+        assertEquals(12, pulled.count { !it.endsWith(" null") })
+
+        assertEquals(RestoreOutcome.Restored(plants = 2, photos = 0, added = 5, kept = 12, photosWithoutFile = 0), fresh.restore(zip))
+        val after = fresh.query("SELECT table_name, local_id, server_id, server_version FROM sync_rows")
+        assertTrue(after.containsAll(pulled), "the pulled rows keep their server versions")
+        assertEquals(17, after.size)
+        assertEquals(listOf("몬스테라", "올리브나무", "아레카야자"), fresh.names())
+        assertEquals(listOf("1 몬스테라", "2 올리브나무", "3 아레카야자"), fresh.query("SELECT id, name FROM plants ORDER BY id"))
+        assertEquals(5, fresh.db.syncDao().countRows(A))
+
+        assertEquals(0, fresh.queue.send(A))
+        assertEquals(idsOf(zip), serverIds())
+        assertEquals(ROWS, serverCounts().values.sum())
+    }
+
+    @Test
+    fun anotherAccountsFileWritesNothing() = runBlocking {
+        val zip = source().export()
+        val fresh = Device(2)
+        AccountPartitions(fresh.db).signedIn(B)
+        PlantRepository(fresh.db).add("스투키")
+        val before = fresh.dump()
+
+        assertEquals(RestoreOutcome.Refused(RestoreRefusal.OTHER_ACCOUNT), fresh.restore(zip, userId = B))
+        assertEquals(before, fresh.dump())
+        assertTrue(fresh.files.files.isEmpty())
+    }
+
+    @Test
+    fun aDamagedOrChangedFileWritesNothing() = runBlocking {
+        val zip = source().export()
+        val entries = entriesOf(zip)
+        val photo = entries[1].first
+        assertTrue(photo.startsWith("photos/"))
+        val cases = mapOf(
+            "a photo byte changed" to rebuilt(zip, photo) { it.withOneByteChanged() },
+            "a data.json byte changed" to rebuilt(zip, "data.json") { it.withOneByteChanged() },
+            "an extra entry" to zipOf(entries.dropLast(1) + ("photos/extra.png" to png) + entries.last()),
+            "no manifest" to zipOf(entries.filter { it.first != "manifest.json" }),
+            "cut in half" to zip.copyOf(zip.size / 2),
+            "not a ZIP" to "leafdam".encodeToByteArray(),
+            "an empty file" to ByteArray(0),
+        )
+        val fresh = fresh()
+        val before = fresh.dump()
+        for ((case, bytes) in cases) {
+            assertEquals(RestoreOutcome.Refused(RestoreRefusal.DAMAGED), fresh.restore(bytes), case)
+            assertEquals(before, fresh.dump(), case)
+            assertTrue(fresh.files.files.isEmpty(), case)
+        }
+    }
+
+    @Test
+    fun anotherFormatVersionWritesNothing() = runBlocking {
+        val zip = source().export()
+        val version2 = rebuilt(zip, "manifest.json") { bytes ->
+            val manifest = Json.parseToJsonElement(bytes.decodeToString()).jsonObject
+            JsonObject(manifest + ("format_version" to JsonPrimitive(2))).toString().encodeToByteArray()
+        }
+        val fresh = fresh()
+        val before = fresh.dump()
+
+        assertEquals(RestoreOutcome.Refused(RestoreRefusal.UNSUPPORTED_VERSION), fresh.restore(version2))
+        assertEquals(before, fresh.dump())
+        assertTrue(fresh.files.files.isEmpty())
+    }
+
+    @Test
+    fun aPhotoListedWithoutAFileIsLeftOutAndNotQueued() = runBlocking {
+        val source = source()
+        assertTrue(source.files.delete("p-a2"))
+        val zip = source.export()
+        val fresh = fresh()
+
+        assertEquals(RestoreOutcome.Restored(plants = 3, photos = 1, added = ROWS - 1, kept = 0, photosWithoutFile = 1), fresh.restore(zip))
+        val photo2 = source.serverId("growth_photos", "p-a2")
+        val record = fresh.localId("growth_records", source.serverId("growth_records", "g-a2"))
+        assertNotNull(record, "its growth record is restored")
+        assertEquals(listOf("0"), fresh.query("SELECT COUNT(*) FROM growth_photos WHERE record_id = '$record'"))
+        assertNull(fresh.localId("growth_photos", photo2))
+        assertEquals(listOf("1"), fresh.query("SELECT COUNT(*) FROM sync_queue WHERE table_name = 'growth_photos'"), "only the photo with a file")
+        assertEquals(setOf(source.serverId("growth_photos", "p-a1")), fresh.files.files.keys)
+    }
+
+    @Test
+    fun aSourceThatCannotBeReadAgainOrChangedWritesNothingAndLeavesNoFile() = runBlocking {
+        val zip = source().export()
+        val fresh = fresh()
+        val before = fresh.dump()
+
+        var opens = 0
+        val once = restoreAccountExport(fresh.db, fresh.files, A) { if (opens++ == 0) ByteArrayInputStream(zip) else null }
+        assertEquals(RestoreOutcome.Refused(RestoreRefusal.FAILED), once)
+        assertEquals(2, opens)
+        assertEquals(before, fresh.dump())
+        assertTrue(fresh.files.files.isEmpty())
+
+        opens = 0
+        assertEquals(RestoreOutcome.Refused(RestoreRefusal.FAILED), restoreAccountExport(fresh.db, fresh.files, A) { opens++; null })
+        assertEquals(1, opens)
+
+        // The file changed between the two reads: the first photo was stored and is deleted again.
+        val stored = mutableListOf<String>()
+        val recording = object : PhotoFiles by fresh.files {
+            override suspend fun store(photoId: String, bytes: ByteArray): Boolean = fresh.files.store(photoId, bytes).also { stored += photoId }
+        }
+        val secondPhoto = entriesOf(zip)[2].first
+        val changed = rebuilt(zip, secondPhoto) { it.withOneByteChanged() }
+        opens = 0
+        val outcome = restoreAccountExport(fresh.db, recording, A) { ByteArrayInputStream(if (opens++ == 0) zip else changed) }
+        assertEquals(RestoreOutcome.Refused(RestoreRefusal.DAMAGED), outcome)
+        assertEquals(1, stored.size)
+        assertEquals(before, fresh.dump())
+        assertTrue(fresh.files.files.isEmpty())
+
+        // The device cannot store the second photo.
+        stored.clear()
+        val full = object : PhotoFiles by fresh.files {
+            override suspend fun store(photoId: String, bytes: ByteArray): Boolean {
+                stored += photoId
+                return stored.size == 1 && fresh.files.store(photoId, bytes)
+            }
+        }
+        assertEquals(RestoreOutcome.Refused(RestoreRefusal.FAILED), fresh.restore(zip, photos = full))
+        assertEquals(2, stored.size)
+        assertEquals(before, fresh.dump())
+        assertTrue(fresh.files.files.isEmpty())
+    }
+
+    @Test
+    fun guestAndOtherAccountRowsStayAndRestoredPlantsAreTheAccountsWhateverIsShown() = runBlocking {
+        val zip = source().export()
+        val device = Device(2)
+        val partitions = AccountPartitions(device.db)
+        partitions.signedIn(B)
+        val stucky = PlantRepository(device.db).add("스투키")
+        WateringScheduleRepository(device.db).save(WateringSchedule(stucky.id, 7, due))
+        partitions.show(Partition.Guest)
+        PlantRepository(device.db).add("고무나무")
+        val before = device.dump()
+
+        assertEquals(RestoreOutcome.Restored(plants = 3, photos = 2, added = ROWS, kept = 0, photosWithoutFile = 0), device.restore(zip))
+        assertTrue(device.dump().containsAll(before), "every row that was here is as it was")
+        assertEquals(
+            listOf("스투키 user-b", "고무나무 null", "몬스테라 user-a", "올리브나무 user-a", "아레카야자 user-a"),
+            device.query("SELECT name, user_id FROM plants ORDER BY id"),
+        )
+        assertEquals(Partition.Guest, partitions.active())
+        assertEquals(listOf("고무나무"), device.names(), "the guest partition still shows only its own plant")
+        assertEquals(ROWS, device.db.syncDao().countRows(A))
+    }
+}

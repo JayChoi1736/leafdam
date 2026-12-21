@@ -34,6 +34,11 @@ class MemoryPhotoFiles : PhotoFiles {
         files.putIfAbsent(photoId, bytes.copyOf())
         return true
     }
+
+    override suspend fun delete(photoId: String): Boolean {
+        files.remove(photoId)
+        return true
+    }
 }
 
 /**

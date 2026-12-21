@@ -19,9 +19,11 @@ import kotlinx.serialization.json.JsonObject
 
 private val exportJson = Json { prettyPrint = true }
 
+/** Lowercase hex of [bytes]. */
+internal fun hexOf(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+
 /** Lowercase hex SHA-256. */
-fun sha256Hex(bytes: ByteArray): String =
-    MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it.toInt() and 0xff) }
+fun sha256Hex(bytes: ByteArray): String = hexOf(MessageDigest.getInstance("SHA-256").digest(bytes))
 
 /** The manifest's `account_hash` for [userId]. */
 fun exportAccountHash(userId: String): String = sha256Hex("$EXPORT_ACCOUNT_HASH_PREFIX$userId".encodeToByteArray())
@@ -105,5 +107,26 @@ class AndroidAccountExports(
             }
         }
         outcome
+    }
+
+    @Composable
+    override fun rememberOpener(onPicked: (String?) -> Unit): () -> Unit {
+        val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> onPicked(uri?.toString()) }
+        return { launcher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) }
+    }
+
+    /** Leaving the screen does not stop a restore that started. The picked file is only read, never written or deleted. */
+    override suspend fun restore(userId: String, sourceUri: String): RestoreOutcome = withContext(Dispatchers.IO + NonCancellable) {
+        restoreAccountExport(database, photos, userId) {
+            try {
+                resolver.openInputStream(Uri.parse(sourceUri))
+            } catch (e: SecurityException) {
+                null
+            } catch (e: IOException) {
+                null
+            } catch (e: IllegalArgumentException) {
+                null
+            }
+        }
     }
 }
