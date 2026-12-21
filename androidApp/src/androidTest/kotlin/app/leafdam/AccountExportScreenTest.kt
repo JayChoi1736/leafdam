@@ -1,12 +1,15 @@
 package app.leafdam
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Activity
 import android.app.Instrumentation
 import android.content.ContentValues
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsEnabled
@@ -72,9 +75,10 @@ private val SEOUL = TimeZone.of("Asia/Seoul")
 /**
  * "기록 내보내기" on the account screen (docs/export-format.md) through the real activity and Room
  * file: the system "save as" picker is stubbed and answers with a real MediaStore download, a
- * cancel, or a target no provider serves. Two accounts share the device; the file must hold only
- * the signed-in account's records and photo. The account server is a fake that signs in a@ as A
- * and b@ as B, and [UnsentChanges.None] keeps anything from being sent.
+ * cancel, or a target no provider serves; one test leaves the real picker open and presses its
+ * save button. Two accounts share the device; the file must hold only the signed-in account's
+ * records and photo. The account server is a fake that signs in a@ as A and b@ as B, and
+ * [UnsentChanges.None] keeps anything from being sent.
  */
 @SdkSuppress(minSdkVersion = Build.VERSION_CODES.Q) // MediaStore.Downloads
 class AccountExportScreenTest {
@@ -88,7 +92,7 @@ class AccountExportScreenTest {
     private val keptPhotos = File(context.filesDir, "growth-photos")
     private val targets = mutableListOf<Uri>()
 
-    /** Stands in for the system "save as" picker; nothing else is intercepted. */
+    /** Stands in for the system "save as" picker; nothing else is intercepted. With no [answer] the real picker opens. */
     private class SaverStub : Instrumentation.ActivityMonitor() {
         @Volatile
         var answer: Instrumentation.ActivityResult? = null
@@ -97,7 +101,7 @@ class AccountExportScreenTest {
         override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
             if (intent.action != Intent.ACTION_CREATE_DOCUMENT) return null
             launches += intent
-            return checkNotNull(answer) { "No picker answer set" }
+            return answer
         }
     }
 
@@ -342,5 +346,51 @@ class AccountExportScreenTest {
         assertEquals(1, saver.launches.size)
         tap("back")
         assertHomeShows(1)
+    }
+
+    private fun shell(command: String): ByteArray =
+        ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command)).use { it.readBytes() }
+
+    /** Presses the system picker's save button (DocumentsUI, `android:id/button1`), as the user does after choosing where. */
+    private fun saveInTheSystemPicker() {
+        val automation = instrumentation.uiAutomation
+        automation.serviceInfo = automation.serviceInfo.apply { flags = flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS }
+        val deadline = System.currentTimeMillis() + 20_000
+        while (System.currentTimeMillis() < deadline) {
+            val root = automation.rootInActiveWindow
+            val save = root?.takeIf { it.packageName != context.packageName }
+                ?.findAccessibilityNodeInfosByViewId("android:id/button1")?.firstOrNull { it.isEnabled }
+            if (save != null) {
+                assertTrue("pressing the picker's save button", save.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                return
+            }
+            Thread.sleep(200)
+        }
+        throw AssertionError("no save button in the system picker; active window: ${automation.rootInActiveWindow?.packageName}")
+    }
+
+    @Test
+    fun theRealSystemPickerSavesTheFileWhereTheUserSays() {
+        val saved = "/sdcard/Download/leafdam-export-2027-01-12.zip"
+        shell("rm -f $saved")
+        try {
+            launch()
+            signIn(EMAIL_A)
+            makeRecords("몬스테라", "a", photoBytes = null)
+            tap("open-account")
+            tap("export") // no answer set: the real picker opens, in Downloads, with the suggested name
+            saveInTheSystemPicker()
+            awaitText("account-message", "기록을 내보냈어요. 식물 1개, 사진 0장.")
+
+            val entries = ZipInputStream(shell("cat $saved").inputStream()).use { zip ->
+                generateSequence { zip.nextEntry }.map { it.name to zip.readBytes() }.toList()
+            }
+            assertEquals(listOf("data.json", "manifest.json"), entries.map { it.first })
+            assertTrue("몬스테라" in entries[0].second.decodeToString())
+            val listed = JSONObject(entries[1].second.decodeToString()).getJSONArray("files").getJSONObject(0)
+            assertEquals(sha256(entries[0].second), listed.getString("sha256"))
+        } finally {
+            shell("rm -f $saved")
+        }
     }
 }
