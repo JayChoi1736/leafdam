@@ -14,6 +14,7 @@ import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -356,6 +357,10 @@ const val SYNC_RETRY_FIRST_MILLIS = 10_000L
 /** Longest wait between tries. */
 const val SYNC_RETRY_MAX_MILLIS = 30 * 60_000L
 
+/** How long a sync waits, when the app comes back, for the client to read its stored session again. */
+internal const val SESSION_WAIT_MILLIS = 10_000L
+private const val SESSION_POLL_MILLIS = 100L
+
 /** How long to wait before try [attempt] + 1 after [attempt] tries failed: 10 s, doubling, at most 30 min. */
 fun syncRetryDelayMillis(attempt: Int): Long {
     require(attempt >= 1) { "attempt counts from 1" }
@@ -420,6 +425,9 @@ class ChangeQueue(
     private val sending = Mutex()
 
     override suspend fun count(userId: String): Int = dao.countRows(userId)
+
+    /** The account whose session the client holds now, if any. */
+    internal fun sessionUserId(): String? = server.sessionUserId()
 
     /** Sends [userId]'s changes now, failed ones too, without waiting for their retry time. */
     override suspend fun send(userId: String): Int = send(userId, early = true)
@@ -574,6 +582,13 @@ suspend fun syncWhileOnline(
         (state as? AccountState.SignedIn)?.takeIf { connected && !it.offline && it.userId.isNotBlank() }?.userId
     }.distinctUntilChanged().collectLatest { userId ->
         if (userId == null) return@collectLatest
+        // supabase-kt drops the client's session when the app leaves the screen and reads it back from
+        // storage when it returns, while Accounts keeps showing the account. Reading or sending before
+        // that would find no session and wait for the next entry, so wait for it here (bounded).
+        // ponytail: a session flow from Accounts would replace this poll.
+        withTimeoutOrNull(SESSION_WAIT_MILLIS) {
+            while (queue.sessionUserId() != userId) delay(SESSION_POLL_MILLIS)
+        }
         try {
             queue.keepSending(userId) {
                 try {
