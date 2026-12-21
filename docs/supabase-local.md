@@ -136,7 +136,7 @@ supabase stop       # 컨테이너를 내린다
 
 ## 테스트
 
-pgTAP 파일. AC 사례 번호는 [account-data-boundary.md](account-data-boundary.md) 5장, SYNC 사례는 [sync-acceptance-scenarios.md](sync-acceptance-scenarios.md)다. 사진 저장 규칙의 `photo_storage.test.sql`(29개)은 [photo-storage.md](photo-storage.md)에, 비료·분갈이 표의 `care_schedules.test.sql`(71개)은 [care-schedules.md](care-schedules.md)에 있다.
+pgTAP 파일. AC 사례 번호는 [account-data-boundary.md](account-data-boundary.md) 5장, SYNC 사례는 [sync-acceptance-scenarios.md](sync-acceptance-scenarios.md)다. 사진 저장 규칙의 `photo_storage.test.sql`(29개)은 [photo-storage.md](photo-storage.md)에, 비료·분갈이 표의 `care_schedules.test.sql`(73개)은 [care-schedules.md](care-schedules.md)에 있다.
 
 `supabase/tests/database/owner_access.test.sql`(73개):
 

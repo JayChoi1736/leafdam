@@ -556,4 +556,50 @@ class CareSyncTest {
         )
         assertEquals(0, one.queue.count(A) + two.queue.count(A) + three.queue.count(A))
     }
+
+    // The plant row itself, like the records under it: device two renames the plant offline, device one
+    // deletes it and device three brings it back unchanged. Two's rename was made on a version at which
+    // the plant had the values it has now, so it goes with no question when two sends it after the return.
+    @Test
+    fun aPlantRenamedOfflineGoesAfterAnotherDeviceBroughtThePlantBack() = runBlocking {
+        aRenameMeetsAPlantAnotherDeviceBroughtBack(refusedFirst = false)
+    }
+
+    // The same rename sent while the plant was deleted is refused and waits for the user. After the other
+    // device's return, 식물 되살리기 on two sends it with no further question.
+    @Test
+    fun aPlantRenameRefusedUnderTheDeletionGoesWhenPickedAfterAnotherDeviceBroughtThePlantBack() = runBlocking {
+        aRenameMeetsAPlantAnotherDeviceBroughtBack(refusedFirst = true)
+    }
+
+    private suspend fun aRenameMeetsAPlantAnotherDeviceBroughtBack(refusedFirst: Boolean) {
+        val (one, two) = twoDevices { care.saveSchedule(CareSchedule(it.id, CareType.FERTILIZING, 30, due)) }
+        val three = Device(3)
+        three.signIn(A)
+        three.pull()
+        two.plants.update(two.plant().copy(name = "큰 화분"))
+        assertIs<PlantDeleteResult.Deleted>(one.plants.delete(one.plant().id))
+        assertEquals(0, one.queue.send(A))
+        if (refusedFirst) assertEquals(1, two.queue.send(A), "the rename of the deleted plant waits for the user")
+
+        three.care.saveSchedule(CareSchedule(three.plant().id, CareType.FERTILIZING, 45, due))
+        three.queue.send(A)
+        assertEquals(emptyList(), three.deletes.resolve(three.deletes.forPlant(three.plant().id).single(), DeleteChoice.KEEP))
+        assertEquals(0, three.queue.send(A))
+
+        two.pull()
+        if (refusedFirst) {
+            assertEquals(emptyList(), two.deletes.resolve(two.deletes.forPlant(two.plant().id).single(), DeleteChoice.KEEP))
+        }
+        assertEquals(0, two.queue.send(A))
+        assertEquals(emptyList(), two.conflicts.forPlant(two.plant().id), "no edit conflict")
+        assertEquals(emptyList(), two.deletes.forPlant(two.plant().id))
+        assertEquals("큰 화분", liveRows("plants").single().text("name"))
+        two.pull()
+        one.pull()
+        three.pull()
+        assertEquals(two.picture(), one.picture())
+        assertEquals(two.picture(), three.picture())
+        assertEquals(0, one.queue.count(A) + two.queue.count(A) + three.queue.count(A))
+    }
 }

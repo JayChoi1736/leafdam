@@ -11,7 +11,7 @@
 -- switched off.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(71);
+select plan(73);
 
 create schema tests;
 grant usage on schema tests to anon, authenticated, service_role;
@@ -658,6 +658,22 @@ select results_eq(
                          'repotting_schedules', jsonb_build_object(tests.id('plant', 3), 4))) a $$,
   $$ values ('applied', 4) $$,
   'with the changed schedules at their versions it applies; the watering schedule and completions, only deleted and brought back since version 1, are named at 1');
+
+-- The plant row follows the same rule: brought back with the values it had, it keeps its
+-- content_version, and a rename made before that deletion applies.
+select results_eq(
+  $$ select a->>'status', (a->>'server_version')::int, (a->'row'->>'content_version')::int
+       from tests.send('revive P3 unchanged', 75, 'plants', 'upsert', 4,
+                       tests.row(tests.id('plant', 3), '{"name": "알로에 베라"}')) a $$,
+  $$ values ('applied', 5, 3) $$,
+  'P3 brought back with the name it had is version 5 and keeps content_version 3');
+
+select results_eq(
+  $$ select a->>'status', (a->>'server_version')::int, (a->'row'->>'content_version')::int, a->'row'->>'name'
+       from tests.send('rename P3 on 3', 76, 'plants', 'upsert', 3,
+                       tests.row(tests.id('plant', 3), '{"name": "알로에 큰 화분"}')) a $$,
+  $$ values ('applied', 6, 6, '알로에 큰 화분') $$,
+  'a rename of P3 made on version 3, before it was deleted and brought back unchanged, applies (CF-3)');
 
 -- ---------------------------------------------------------------------------------------------
 -- children takes the new tables and nothing else.
