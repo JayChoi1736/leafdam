@@ -13,7 +13,7 @@ export JAVA_HOME=$(/usr/libexec/java_home -v 17) ANDROID_HOME=<Android SDK>
 1. `supabase status`로 스택을 확인하고, 꺼져 있으면 `supabase start`로 띄운다(키가 나오는 표준 출력은 버린다). 스크립트가 띄운 스택은 끝날 때 `supabase stop`으로 내린다.
 2. `supabase db reset`으로 migrations만 남긴다. **스택의 데이터가 지워진다.** `E2E_RESET=0`이면 건너뛴다(`scripts/supabase_photo_upgrade_e2e.py --app`이 업그레이드한 스택을 그대로 쓸 때).
 3. 스택 주소와 공개 anon 키를 환경 변수로만 빌드에 넘기고(`127.0.0.1` → `10.0.2.2`), Gradle 관리 에뮬레이터 `api34`에서 계측 테스트를 돌린다. 저장소에는 아무것도 쓰지 않는다.
-4. JUnit XML을 테스트 하나씩 읽어 아래 표를 출력한다. 실패, 건너뜀, 돌지 않은 테스트가 하나라도 있으면 exit 1이다. 인자로 `Class#method`를 줘도 그 테스트 하나로 판정한다.
+4. JUnit XML을 테스트 하나씩 읽어 아래 표를 출력한다. 클래스는 소스의 `@Test` 목록 전체를, `Class#method`는 그 테스트 하나를 기대한다. 실패, 건너뜀, 돌지 않은 테스트, 소스에 없는 테스트가 하나라도 있으면 exit 1이다. `E2E_ARGS`의 `class=` 등으로 범위가 좁혀져도 같다(줄마다 `실행/기대` 수, 예: `AccountSwitchTest: missing (1/4)`).
 
 | 변수 | 뜻 |
 | --- | --- |
@@ -21,6 +21,10 @@ export JAVA_HOME=$(/usr/libexec/java_home -v 17) ANDROID_HOME=<Android SDK>
 | `SUPABASE_WORKDIR` | 다른 디렉터리의 스택. 같은 `project_id` 스택을 다른 worktree가 쓰고 있으면 `supabase/`를 복사해 `project_id`와 포트를 바꾼 곳을 가리킨다 |
 | `E2E_RESET` | `0`이면 초기화하지 않는다 |
 | `E2E_ARGS` | 계측 인자 `key=value`를 공백으로 구분해 더한다 |
+| `E2E_REPORT` | 스택과 Gradle 없이 이 JUnit XML만 판정한다 |
+| `E2E_SOURCES` | 테스트 소스 디렉터리(기본 `androidApp/src/androidTest/kotlin/app/leafdam`) |
+
+판정 회귀 검사: `./scripts/e2e_local_test.sh`(스택·에뮬레이터 없이 1초 안쪽, exit 0). 클래스 일부만 실행, 메서드 미실행, 건너뜀, 실패, 소스에 없는 테스트, 소스 없는 클래스, 요청 밖 실패, 보고서 없음을 가짜 보고서로 확인한다.
 
 ## 두 기기
 
@@ -30,7 +34,7 @@ export JAVA_HOME=$(/usr/libexec/java_home -v 17) ANDROID_HOME=<Android SDK>
 
 ## 시나리오와 결과
 
-2026-12-21, dev `ab9e0f0` 위의 `ft/mvp-e2e`, 스크립트가 띄우고 내린 로컬 스택(CLI 3.7.0), API 34 에뮬레이터. 두 번 실행해 두 번 모두 36개 실행, 36개 통과, 건너뜀 0, exit 0이었다(Gradle 7분 59초, 8분 4초).
+2026-12-21, dev `ab9e0f0` 위의 `ft/mvp-e2e`, 스크립트가 띄우고 내린 로컬 스택(CLI 3.7.0), API 34 에뮬레이터. 두 번 실행해 두 번 모두 36개 실행, 36개 통과, 건너뜀 0, exit 0이었다(Gradle 7분 59초, 8분 4초). 판정을 소스의 `@Test` 목록 기준으로 바꾸고 `closeDatabase()`를 고친 뒤 다시 실행해 36/36, exit 0(Gradle 8분 5초). 아래 괄호는 실행/기대 수다.
 
 | ID | 완료 기준 | 테스트 | 결과 |
 | --- | --- | --- | --- |
@@ -51,3 +55,4 @@ export JAVA_HOME=$(/usr/libexec/java_home -v 17) ANDROID_HOME=<Android SDK>
 - **알림 권한 거부 테스트는 맨 앞에서만 돈다.** 허용된 런타임 권한을 회수하면 앱 프로세스가 죽고 계측도 함께 끝난다(API 34에서 `pm revoke` 직후 앱 PID가 사라짐을 확인). 그래서 `NotificationPermissionDeniedTest`는 권한을 한 번도 받지 않은 새 설치 프로세스가 필요하고, 스크립트가 필터 맨 앞에 둔다. 다른 클래스가 먼저 권한을 준 실행(예: 전체 `api34DebugAndroidTest`)에서는 건너뛴다.
 - `*LocalSupabaseTest`와 `MvpLocalSupabaseTest`는 서버 설정이 없는 빌드(CI, 일반 Gradle 실행)에서 건너뛴다. 이 스크립트만 서버 설정을 넣고 건너뜀을 실패로 본다.
 - 실제 재부팅은 하지 않는다. `WateringRemindersTest`가 부팅·시간대 방송을 받은 것처럼 재계산한다. API 26–33과 실기기는 확인하지 않았다.
+- 테스트 전용 `LeafdamEnvironment.closeDatabase()`는 진행 중인 알림 동기화가 끝날 때까지 기다린다. 시간대·시간 변경 방송이 아무 때나 동기화를 시작하는데, 그 중에 닫으면 동기화가 끊기고, 쿼리가 닫히는 연결 풀을 만나면 `Connection pool is closed`로 앱 프로세스가 죽어 남은 테스트가 돌지 않았다(전체 실행 1회, `WateringRemindersTest`).

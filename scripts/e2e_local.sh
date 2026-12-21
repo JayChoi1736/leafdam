@@ -6,8 +6,9 @@
 # photo files and session.
 #
 # Without arguments: every scenario's tests plus every *LocalSupabaseTest class. With arguments: only
-# the named Class or Class#method entries. Exit 0 only when each of them ran and passed; a failure,
-# a skip or a test that did not run is exit 1.
+# the named Class or Class#method entries. A Class entry expects every @Test of its source file. Exit 0
+# only when each expected test ran and passed; a failure, a skip or a test that did not run (also when
+# E2E_ARGS narrows the run) is exit 1.
 #
 # Needs Docker, the Supabase CLI (SUPABASE_BIN; default `supabase`, else ~/.local/bin/supabase), JDK 17+
 # and an Android SDK (ANDROID_HOME). SUPABASE_WORKDIR: a stack configured in another directory.
@@ -15,11 +16,15 @@
 # instrumentation arguments as space-separated key=value pairs. The stack's URL and public anon key
 # reach the build through environment variables only; nothing is written to the repository. A stack
 # this script started is stopped again when it ends.
+#
+# E2E_REPORT=<JUnit XML> judges that report instead of starting the stack and Gradle, and
+# E2E_SOURCES=<dir> reads the test classes from another directory (scripts/e2e_local_test.sh).
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 supabase=${SUPABASE_BIN:-$(command -v supabase || echo "$HOME/.local/bin/supabase")}
 workdir=${SUPABASE_WORKDIR:-$root}
+sources=${E2E_SOURCES:-$root/androidApp/src/androidTest/kotlin/app/leafdam}
 
 # ID|scenario (roadmap phase 1 completion criteria)|tests: Class is every test of the class, Class#method one test.
 scenarios='E-01|등록·물주기·성장 사진 왕복 (기기 A↔B)|MvpLocalSupabaseTest#aPlantAWateringAndAGrowthPhotoGoFromEachDeviceToTheOther PullLocalSupabaseTest PhotoLocalSupabaseTest
@@ -42,7 +47,7 @@ else
   while IFS='|' read -r _ _ tests; do
     for test in $tests; do want "$test"; done
   done <<< "$scenarios"
-  for file in "$root"/androidApp/src/androidTest/kotlin/app/leafdam/*LocalSupabaseTest.kt; do
+  for file in "$sources"/*LocalSupabaseTest.kt; do
     [ -e "$file" ] || continue
     want "$(basename "$file" .kt)"
   done
@@ -56,49 +61,56 @@ done
 
 started=0
 finish() { if [ "$started" = 1 ]; then "$supabase" stop --workdir "$workdir" >/dev/null 2>&1 || true; fi; }
-trap finish EXIT
-if ! "$supabase" status --workdir "$workdir" >/dev/null 2>&1; then
-  echo "starting the local Supabase ($workdir)"
-  started=1
-  "$supabase" start --workdir "$workdir" >/dev/null # its output lists the stack's keys
-fi
-if [ "${E2E_RESET:-1}" != 0 ]; then
-  "$supabase" db reset --workdir "$workdir"
-fi
 
-status=$("$supabase" status -o env --workdir "$workdir")
-value() { printf '%s\n' "$status" | sed -n "s/^$1=\"\(.*\)\"\$/\1/p"; }
-api=$(value API_URL)
-anon_key=$(value ANON_KEY)
-mailpit=$(value MAILPIT_URL)
-if [ -z "$api" ] || [ -z "$anon_key" ] || [ -z "$mailpit" ]; then
-  echo "supabase status gave no API_URL, ANON_KEY or MAILPIT_URL; is the stack running?" >&2
-  exit 1
-fi
+# Starts and resets the stack, runs the filter on the managed emulator; sets report and gradle_status.
+run_tests() {
+  trap finish EXIT
+  if ! "$supabase" status --workdir "$workdir" >/dev/null 2>&1; then
+    echo "starting the local Supabase ($workdir)"
+    started=1
+    "$supabase" start --workdir "$workdir" >/dev/null # its output lists the stack's keys
+  fi
+  if [ "${E2E_RESET:-1}" != 0 ]; then
+    "$supabase" db reset --workdir "$workdir"
+  fi
 
-# The emulator reaches the host's loopback as 10.0.2.2.
-emulator_host() { printf '%s' "$1" | sed -e 's#//127\.0\.0\.1#//10.0.2.2#' -e 's#//localhost#//10.0.2.2#'; }
-export LEAFDAM_SUPABASE_URL
-LEAFDAM_SUPABASE_URL=$(emulator_host "$api")
-export LEAFDAM_SUPABASE_ANON_KEY=$anon_key
-export LEAFDAM_GOOGLE_WEB_CLIENT_ID=""
+  local status api anon_key mailpit
+  status=$("$supabase" status -o env --workdir "$workdir")
+  value() { printf '%s\n' "$status" | sed -n "s/^$1=\"\(.*\)\"\$/\1/p"; }
+  api=$(value API_URL)
+  anon_key=$(value ANON_KEY)
+  mailpit=$(value MAILPIT_URL)
+  if [ -z "$api" ] || [ -z "$anon_key" ] || [ -z "$mailpit" ]; then
+    echo "supabase status gave no API_URL, ANON_KEY or MAILPIT_URL; is the stack running?" >&2
+    exit 1
+  fi
 
-extra=()
-for arg in ${E2E_ARGS:-}; do
-  extra+=("-Pandroid.testInstrumentationRunnerArguments.$arg")
-done
-results="$root/androidApp/build/outputs/androidTest-results/managedDevice/debug/api34"
-rm -rf "$results"
-cd "$root"
+  # The emulator reaches the host's loopback as 10.0.2.2.
+  emulator_host() { printf '%s' "$1" | sed -e 's#//127\.0\.0\.1#//10.0.2.2#' -e 's#//localhost#//10.0.2.2#'; }
+  export LEAFDAM_SUPABASE_URL
+  LEAFDAM_SUPABASE_URL=$(emulator_host "$api")
+  export LEAFDAM_SUPABASE_ANON_KEY=$anon_key
+  export LEAFDAM_GOOGLE_WEB_CLIENT_ID=""
+
+  local extra=() arg results
+  for arg in ${E2E_ARGS:-}; do
+    extra+=("-Pandroid.testInstrumentationRunnerArguments.$arg")
+  done
+  results="$root/androidApp/build/outputs/androidTest-results/managedDevice/debug/api34"
+  rm -rf "$results"
+  cd "$root"
+  ./gradlew :androidApp:api34DebugAndroidTest --no-daemon \
+    "-Pandroid.testInstrumentationRunnerArguments.class=${filter#,}" \
+    "-Pandroid.testInstrumentationRunnerArguments.mailpitUrl=$(emulator_host "$mailpit")" \
+    ${extra[@]+"${extra[@]}"} || gradle_status=$?
+  report=$(find "$results" -name 'TEST-*.xml' 2>/dev/null | head -n 1)
+}
+
 gradle_status=0
-./gradlew :androidApp:api34DebugAndroidTest --no-daemon \
-  "-Pandroid.testInstrumentationRunnerArguments.class=${filter#,}" \
-  "-Pandroid.testInstrumentationRunnerArguments.mailpitUrl=$(emulator_host "$mailpit")" \
-  ${extra[@]+"${extra[@]}"} || gradle_status=$?
-
-report=$(find "$results" -name 'TEST-*.xml' 2>/dev/null | head -n 1)
-if [ -z "$report" ]; then
-  echo "no test report under $results (gradle exit $gradle_status)" >&2
+report=${E2E_REPORT:-}
+if [ -z "$report" ]; then run_tests; fi
+if [ ! -f "$report" ]; then
+  echo "no test report (${report:-none found}, gradle exit $gradle_status)" >&2
   exit 1
 fi
 # One line per test that ran: Class#method passed|failed|skipped.
@@ -117,20 +129,40 @@ outcomes=$(awk '
   /<\/testcase>/ { if (test != "") print test, state; test = "" }
 ' "$report")
 
-# passed|failed|skipped|missing and the count for one entry (a class: all its tests).
+# The @Test methods of a class, from <sources>/<Class>.kt.
+# ponytail: reads `@Test ... fun name(` per file; an inherited or parameterized test shows as unlisted,
+# list tests with a log=true instrumentation run if one is ever added.
+tests_of() {
+  [ -f "$sources/$1.kt" ] || return 0
+  awk '
+    /^[[:space:]]*@Test([[:space:](]|$)/ { test = 1 }
+    test && match($0, /fun [A-Za-z_][A-Za-z0-9_]*\(/) { print substr($0, RSTART + 4, RLENGTH - 5); test = 0 }
+  ' "$sources/$1.kt"
+}
+
+# One entry's verdict and ran/expected. A class expects every @Test in its source, Class#method that
+# one test: failed, missing (did not run), skipped, unlisted (ran, but not in the source), unknown
+# (no test in the source) or passed.
 judge() {
-  local lines
+  local class=${1%%#*} names whole=1
   case "$1" in
-    *"#"*) lines=$(printf '%s\n' "$outcomes" | awk -v t="$1" '$1 == t') ;;
-    *) lines=$(printf '%s\n' "$outcomes" | awk -v c="$1#" 'index($1, c) == 1') ;;
+    *"#"*) names=${1#*#}; whole=0 ;;
+    *) names=$(tests_of "$class" | tr '\n' ' ') ;;
   esac
-  local count
-  count=$(printf '%s' "$lines" | grep -c . || true)
-  if [ "$count" = 0 ]; then echo "missing 0"
-  elif printf '%s\n' "$lines" | grep -q ' failed$'; then echo "failed $count"
-  elif printf '%s\n' "$lines" | grep -q ' skipped$'; then echo "skipped $count"
-  else echo "passed $count"
-  fi
+  printf '%s\n' "$outcomes" | awk -v class="$class" -v names="$names" -v whole="$whole" '
+    BEGIN { n = split(names, list, " "); for (i = 1; i <= n; i++) if (!(list[i] in wanted)) { wanted[list[i]] = 1; expected++ } }
+    { split($1, part, "#") }
+    part[1] == class && (part[2] in wanted) { state[part[2]] = $2; ran++; next }
+    part[1] == class && whole == 1 { unlisted++ }
+    END {
+      for (test in wanted) {
+        if (state[test] == "failed") failed++
+        else if (state[test] == "skipped") skipped++
+        else if (state[test] == "") missing++
+      }
+      verdict = !expected ? "unknown" : failed ? "failed" : missing ? "missing" : skipped ? "skipped" : unlisted ? "unlisted" : "passed"
+      print verdict, (ran + 0) "/" (expected + 0)
+    }'
 }
 
 failed=0

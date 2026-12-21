@@ -82,8 +82,14 @@ object LeafdamEnvironment {
     fun database(context: Context): LeafdamDatabase =
         database ?: leafdamDatabaseBuilder(context).buildLeafdamDatabase().also { database = it }
 
+    /**
+     * Closes the database (tests). A system broadcast can start a reminder sync at any time; it is waited for, since
+     * closing under it aborts it, or crashes the process when a query meets the closing pool.
+     */
+    fun closeDatabase() = runBlocking { WateringReminders.withoutSync(::closeDatabaseNow) }
+
     @Synchronized
-    fun closeDatabase() {
+    private fun closeDatabaseNow() {
         changeQueue = null
         database?.close()
         database = null
