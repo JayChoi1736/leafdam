@@ -12,6 +12,7 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Instant
 import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -20,7 +21,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -35,12 +35,15 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
-/** The server table (rpc/sync_write `table_name`) a local row goes to. Photos are not sent yet. */
+/** The server table (rpc/sync_write `table_name`) a local row goes to. */
 internal enum class SyncTable(val stored: String) {
     PLANTS("plants"),
     SCHEDULES("watering_schedules"),
     CARE_EVENTS("care_events"),
     GROWTH_RECORDS("growth_records"),
+
+    /** Photo metadata; the photo's file goes to the private bucket first (docs/photo-storage.md). */
+    PHOTOS("growth_photos"),
 }
 
 /** Where a local change stands on its way to the server (docs/sync-push.md). A row with no state is on the server, or has no account. */
@@ -53,6 +56,9 @@ enum class SyncState(internal val stored: String) {
 
     /** The server kept another version of the row (CF-1, CF-2). Waits for the user; later changes of the row wait too. */
     CONFLICT("conflict"),
+
+    /** The server refused it for good (only photos: [PhotoRefusal]). Not tried again until the user asks or changes the row. */
+    REJECTED("rejected"),
 }
 
 /** What a queued change asks of the server (rpc/sync_write `op`): write the row as it is, or delete it (V11). */
@@ -64,7 +70,8 @@ internal enum class SyncOp(val stored: String) {
 /**
  * The server id of a local row and the `server_version` the server last confirmed for it (V10).
  * [localId] is the row's local key as text (a plant's number). A schedule shares its plant's server
- * id: there is one per plant, and the server keys each table on its own.
+ * id: there is one per plant, and the server keys each table on its own. [objectPath] (V12) is,
+ * for a photo the server listed, where its metadata says the object is; see [photoPath].
  */
 @Entity(
     tableName = "sync_rows",
@@ -76,7 +83,11 @@ internal data class SyncRowEntity(
     @ColumnInfo(name = "local_id") val localId: String,
     @ColumnInfo(name = "server_id") val serverId: String,
     @ColumnInfo(name = "server_version") val serverVersion: Long? = null,
-)
+    @ColumnInfo(name = "object_path") val objectPath: String? = null,
+) {
+    /** Where this photo's object is for owner [userId]: the path the server listed, else [photoObjectPath], where this device uploads. */
+    fun photoPath(userId: String) = objectPath ?: photoObjectPath(userId, serverId)
+}
 
 /**
  * A change of one local row the server has not confirmed (V10). [userId] owned the row when it
@@ -84,8 +95,10 @@ internal data class SyncRowEntity(
  * idempotency key. [request] stays null until the first send, then holds the request exactly as
  * sent, so every resend is the same request (SYNC-03, SYNC-04); a later change of the row becomes a
  * new item, sent after this one. [answer] is the server's conflict answer, kept for the conflict
- * screen. [op] (V11) is [SyncOp.UPSERT] for a write of the row as it is when sent, or
- * [SyncOp.DELETE] for a row this device deleted.
+ * screen, or for a [SyncState.REJECTED] photo the [PhotoRefusal] it got. [op] (V11) is
+ * [SyncOp.UPSERT] for a write of the row as it is when sent, or [SyncOp.DELETE] for a row this
+ * device deleted. A photo removed from this device is queued as an upsert and sent as a delete
+ * (see [ChangeQueue]).
  */
 @Entity(tableName = "sync_queue", indices = [Index("user_id"), Index(value = ["table_name", "local_id"])])
 internal data class SyncQueueEntity(
@@ -113,6 +126,19 @@ internal data class SyncStateRow(
     @ColumnInfo(name = "table_name") val table: String,
     @ColumnInfo(name = "local_id") val localId: String,
     @ColumnInfo(name = "state") val state: String,
+    /** The [PhotoRefusal] of a rejected photo; null otherwise. */
+    @ColumnInfo(name = "reason") val reason: String? = null,
+)
+
+/**
+ * A photo this device knows the server keeps, by local id and server id, with the size its file
+ * must have and the object path its server metadata names (null: [photoObjectPath]).
+ */
+internal data class ServerPhotoRef(
+    @ColumnInfo(name = "local_id") val localId: String,
+    @ColumnInfo(name = "server_id") val serverId: String,
+    @ColumnInfo(name = "byte_size") val byteSize: Long,
+    @ColumnInfo(name = "object_path") val objectPath: String?,
 )
 
 /** Reads rows by id whatever partition is shown: sending checks the owner itself. */
@@ -183,6 +209,23 @@ internal interface SyncDao {
     @Query("UPDATE sync_queue SET state = 'conflict', answer = :answer WHERE seq = :seq")
     suspend fun conflict(seq: Long, answer: String)
 
+    @Query("UPDATE sync_queue SET state = 'rejected', attempts = attempts + 1, answer = :reason WHERE seq = :seq")
+    suspend fun rejected(seq: Long, reason: String)
+
+    /** A new local change of a row whose unsent change the server refused for good gives it another try. */
+    @Query(
+        "UPDATE sync_queue SET state = 'waiting', answer = NULL " +
+            "WHERE table_name = :table AND local_id = :localId AND request IS NULL AND state = 'rejected'",
+    )
+    suspend fun reopenRejected(table: String, localId: String)
+
+    /** The user asks to try photo [photoId] again now: failed and refused changes of it go back to waiting. */
+    @Query(
+        "UPDATE sync_queue SET state = 'waiting', next_attempt_at_epoch_ms = 0, answer = NULL " +
+            "WHERE table_name = 'growth_photos' AND local_id = :photoId AND state IN ('failed', 'rejected')",
+    )
+    suspend fun retryPhoto(photoId: String): Int
+
     @Query("DELETE FROM sync_queue WHERE seq = :seq")
     suspend fun delete(seq: Long)
 
@@ -193,8 +236,14 @@ internal interface SyncDao {
     @Query("SELECT MIN(next_attempt_at_epoch_ms) FROM sync_queue WHERE user_id = :userId AND state = 'failed'")
     suspend fun nextRetryAt(userId: String): Long?
 
-    @Query("SELECT plant_id, table_name, local_id, state FROM sync_queue")
+    @Query(
+        "SELECT plant_id, table_name, local_id, state, CASE WHEN state = 'rejected' THEN answer END AS reason FROM sync_queue",
+    )
     fun observeStates(): Flow<List<SyncStateRow>>
+
+    /** Photos whose metadata the server confirmed: their files can be fetched from the server. */
+    @Query("SELECT local_id FROM sync_rows WHERE table_name = 'growth_photos' AND server_version IS NOT NULL")
+    fun observeServerPhotos(): Flow<List<String>>
 
     @Query("SELECT * FROM plants WHERE id = :id")
     suspend fun plant(id: Long): PlantEntity?
@@ -207,6 +256,38 @@ internal interface SyncDao {
 
     @Query("SELECT * FROM growth_records WHERE id = :id")
     suspend fun growthRecord(id: String): GrowthRecordEntity?
+
+    @Query("SELECT * FROM growth_photos WHERE id = :id")
+    suspend fun photo(id: String): GrowthPhotoEntity?
+
+    /**
+     * [userId]'s photos whose metadata the server confirmed and that wait for no change of this
+     * device: their files can come from the server when this device lacks them (a new device,
+     * another device's photo).
+     */
+    @Query(
+        "SELECT growth_photos.id AS local_id, sync_rows.server_id AS server_id, growth_photos.byte_size AS byte_size, " +
+            "sync_rows.object_path AS object_path " +
+            "FROM growth_photos JOIN sync_rows ON sync_rows.table_name = 'growth_photos' AND sync_rows.local_id = growth_photos.id " +
+            "JOIN growth_records ON growth_records.id = growth_photos.record_id " +
+            "WHERE sync_rows.server_version IS NOT NULL " +
+            "AND growth_records.plant_id IN (SELECT id FROM plants WHERE user_id = :userId) " +
+            "AND growth_photos.id NOT IN (SELECT local_id FROM sync_queue WHERE table_name = 'growth_photos') " +
+            "ORDER BY growth_photos.added_at_epoch_ms, growth_photos.id",
+    )
+    suspend fun serverPhotos(userId: String): List<ServerPhotoRef>
+
+    /** Photo [localId] as [serverPhotos] lists it, or null when it is no longer one of them. */
+    @Query(
+        "SELECT growth_photos.id AS local_id, sync_rows.server_id AS server_id, growth_photos.byte_size AS byte_size, " +
+            "sync_rows.object_path AS object_path " +
+            "FROM growth_photos JOIN sync_rows ON sync_rows.table_name = 'growth_photos' AND sync_rows.local_id = growth_photos.id " +
+            "JOIN growth_records ON growth_records.id = growth_photos.record_id " +
+            "WHERE growth_photos.id = :localId AND sync_rows.server_version IS NOT NULL " +
+            "AND growth_records.plant_id IN (SELECT id FROM plants WHERE user_id = :userId) " +
+            "AND growth_photos.id NOT IN (SELECT local_id FROM sync_queue WHERE table_name = 'growth_photos')",
+    )
+    suspend fun serverPhoto(userId: String, localId: String): ServerPhotoRef?
 
     @Query(
         "SELECT id FROM plants WHERE user_id = :userId " +
@@ -234,6 +315,15 @@ internal interface SyncDao {
             "ORDER BY created_at_epoch_ms, id",
     )
     suspend fun neverQueuedGrowthRecords(userId: String): List<LocalRef>
+
+    @Query(
+        "SELECT growth_photos.id AS id, growth_records.plant_id AS plant_id FROM growth_photos " +
+            "JOIN growth_records ON growth_records.id = growth_photos.record_id " +
+            "WHERE growth_records.plant_id IN (SELECT id FROM plants WHERE user_id = :userId) " +
+            "AND growth_photos.id NOT IN (SELECT local_id FROM sync_rows WHERE table_name = 'growth_photos') " +
+            "ORDER BY growth_photos.added_at_epoch_ms, growth_photos.id",
+    )
+    suspend fun neverQueuedPhotos(userId: String): List<LocalRef>
 }
 
 @OptIn(ExperimentalUuidApi::class)
@@ -244,7 +334,8 @@ internal fun newUuid(): String = Uuid.random().toString()
  * account. Call it inside the write transaction that made the change, so the change and its queue
  * item are saved together (local first). Records without an account are not queued; they go once
  * an account takes them over ([queueNeverSent]). A change of a row that already waits unsent joins
- * that item, which sends the row as it is at sending time.
+ * that item, which sends the row as it is at sending time; if the server had refused that item for
+ * good ([SyncState.REJECTED]), the new change gives it another try.
  */
 internal suspend fun LeafdamDatabase.queueChange(table: SyncTable, plantId: Long, localId: String) {
     val dao = syncDao()
@@ -259,6 +350,8 @@ internal suspend fun LeafdamDatabase.queueChange(table: SyncTable, plantId: Long
     }
     if (!dao.hasUnsent(table.stored, localId)) {
         dao.insert(SyncQueueEntity(userId = owner, table = table.stored, localId = localId, plantId = plantId, requestId = newUuid()))
+    } else {
+        dao.reopenRejected(table.stored, localId)
     }
 }
 
@@ -287,8 +380,9 @@ internal suspend fun LeafdamDatabase.queueDelete(table: SyncTable, plantId: Long
 
 /**
  * Queues every row of [userId] that never went into the queue: records made without an account
- * that [userId] just took over (AB-1), and records saved before the queue existed (V9). Plants go
- * first, so the server has each parent before its children. Repeating it queues nothing new.
+ * that [userId] just took over (AB-1), and records saved before the queue existed (V9) or photos
+ * before photos went to the server. Plants go first, so the server has each parent before its
+ * children. Repeating it queues nothing new.
  */
 internal suspend fun LeafdamDatabase.queueNeverSent(userId: String) {
     val dao = syncDao()
@@ -296,6 +390,7 @@ internal suspend fun LeafdamDatabase.queueNeverSent(userId: String) {
     dao.neverQueuedSchedules(userId).forEach { queueChange(SyncTable.SCHEDULES, it, it.toString()) }
     dao.neverQueuedEvents(userId).forEach { queueChange(SyncTable.CARE_EVENTS, it.plantId, it.id) }
     dao.neverQueuedGrowthRecords(userId).forEach { queueChange(SyncTable.GROWTH_RECORDS, it.plantId, it.id) }
+    dao.neverQueuedPhotos(userId).forEach { queueChange(SyncTable.PHOTOS, it.plantId, it.id) }
 }
 
 /** Days since 1970-01-01 as the server's `date`. */
@@ -349,6 +444,18 @@ internal object SyncRows {
         put("client_created_at", serverTime(record.createdAtEpochMillis))
         put("client_updated_at", record.updatedAtEpochMillis?.let(::serverTime))
     }
+
+    /** A photo whose object is already up at [objectPath]; the picker URI stays on this device. */
+    fun photo(id: String, userId: String, recordId: String, photo: GrowthPhotoEntity, objectPath: String) = buildJsonObject {
+        put("id", id)
+        put("user_id", userId)
+        put("record_id", recordId)
+        put("mime_type", photo.mimeType)
+        put("byte_size", photo.byteSize)
+        put("client_added_at", serverTime(photo.addedAtEpochMillis))
+        put("upload_state", "uploaded")
+        put("object_path", objectPath)
+    }
 }
 
 /** First wait after a failed send. */
@@ -393,6 +500,18 @@ interface SyncServer {
      * (rpc/read_own_rows); null when the server gave no answer that could be read.
      */
     suspend fun readOwnRows(): JsonObject?
+
+    /**
+     * Uploads [bytes] of type [mimeType] to [path] in the private photo bucket with the session,
+     * never overwriting: an object already at [path] is this photo from an earlier try.
+     */
+    suspend fun uploadPhoto(path: String, bytes: ByteArray, mimeType: String?): PhotoUpload
+
+    /** Deletes the object at [path] with the session. True when it is gone, also when it was not there; false without an answer. */
+    suspend fun deletePhoto(path: String): Boolean
+
+    /** The object at [path], fetched through a link valid [PHOTO_LINK_SECONDS] that the session asked for; null when not served. */
+    suspend fun downloadPhoto(path: String): ByteArray?
 }
 
 /** Reads a sync_write answer: `{"status", "server_version", "row"}`. */
@@ -415,14 +534,24 @@ fun writeOutcomeOf(answer: String): WriteOutcome {
  * it twice. A failed send waits [syncRetryDelayMillis], doubling each time. Answers that keep
  * another version on the server are kept as [SyncState.CONFLICT] for the user. [pull] brings the
  * server's changes the other way (docs/sync-pull.md).
+ *
+ * A photo's change carries its file from [photos] (docs/photo-storage.md): the file goes to its one
+ * object in the private bucket first and the metadata after it, so the server never lists a photo
+ * it cannot serve; a removed photo's object goes before its metadata is marked deleted. Photos go
+ * after every other change, so a large upload never holds back text (P-1). [fetchPhotos] brings
+ * the files of photos this device does not have.
  */
 class ChangeQueue(
     private val database: LeafdamDatabase,
     private val server: SyncServer,
+    private val photos: PhotoFiles,
     private val nowMillis: () -> Long,
 ) : UnsentChanges {
     private val dao = database.syncDao()
     private val sending = Mutex()
+
+    /** What a photo's change does before its request: go on, skip to the next change, or stop this round. */
+    private enum class Step { GO, NEXT, STOP }
 
     override suspend fun count(userId: String): Int = dao.countRows(userId)
 
@@ -432,33 +561,51 @@ class ChangeQueue(
     /** Sends [userId]'s changes now, failed ones too, without waiting for their retry time. */
     override suspend fun send(userId: String): Int = send(userId, early = true)
 
+    /** Photo [photoId]'s failed or refused upload goes back to waiting and is sent with the next round, at once when online. */
+    override suspend fun retryPhoto(photoId: String) {
+        dao.retryPhoto(photoId)
+    }
+
     /**
-     * Sends [userId]'s waiting changes in the order they were made, while [userId]'s session is
-     * the client's. [early] also retries failed ones before their wait is over (app entry, a new
-     * connection, the user asking). A record under a plant waits until the server has the plant.
-     * Stops at the first change that gets no answer: the rest would not get one either. Returns how
-     * many rows still wait.
+     * Sends [userId]'s waiting changes in the order they were made, photos last, while [userId]'s
+     * session is the client's. [early] also retries failed ones before their wait is over (app
+     * entry, a new connection, the user asking); refused photos wait for the user. A record under a
+     * plant waits until the server has the plant, a photo until it has the photo's record. Stops at
+     * the first change that gets no answer: the rest would not get one either. Returns how many rows
+     * still wait.
      */
     suspend fun send(userId: String, early: Boolean): Int = sending.withLock {
         val tried = mutableSetOf<Long>()
         while (true) {
             val now = nowMillis()
-            val item = dao.heads(userId).firstOrNull { item ->
-                item.seq !in tried && item.state != SyncState.CONFLICT.stored &&
-                    (early || item.nextAttemptAtEpochMillis <= now) &&
-                    (item.table == SyncTable.PLANTS.stored || dao.row(SyncTable.PLANTS.stored, item.plantId.toString())?.serverVersion != null)
+            val item = dao.heads(userId).sortedBy { it.table == SyncTable.PHOTOS.stored }.firstOrNull { item ->
+                item.seq !in tried && item.state != SyncState.CONFLICT.stored && item.state != SyncState.REJECTED.stored &&
+                    (early || item.nextAttemptAtEpochMillis <= now) && parentOnServer(item)
             } ?: break
             tried += item.seq
             if (server.sessionUserId() != userId) break
+            if (item.table == SyncTable.PHOTOS.stored) {
+                when (photoStep(item)) {
+                    Step.GO -> Unit
+                    Step.NEXT -> continue
+                    Step.STOP -> break
+                }
+            }
             val request = frozenRequest(item) ?: continue
+            val deletes = request["op"]?.jsonPrimitive?.content == SyncOp.DELETE.stored
             when (val outcome = server.write(item.requestId, request)) {
                 is WriteOutcome.Answered -> when {
-                    outcome.applied -> settled(item, checkNotNull(outcome.serverVersion))
+                    outcome.applied -> settled(item, deletes, checkNotNull(outcome.serverVersion))
                     // Nothing to choose: the server already has what this change asked for (SYNC-05).
-                    outcome.serverVersion != null && alreadyOnServer(request, outcome.answer) -> settled(item, outcome.serverVersion)
+                    outcome.serverVersion != null && alreadyOnServer(request, outcome.answer) -> settled(item, deletes, outcome.serverVersion)
                     else -> dao.conflict(item.seq, outcome.answer)
                 }
-                is WriteOutcome.Refused -> failed(item)
+                // The record already has another live photo on the server, put there by another device.
+                is WriteOutcome.Refused -> if (item.table == SyncTable.PHOTOS.stored && outcome.status == 409) {
+                    dao.conflict(item.seq, """{"status":"conflict","row":null}""")
+                } else {
+                    failed(item)
+                }
                 WriteOutcome.Unreachable -> {
                     failed(item)
                     break
@@ -468,10 +615,13 @@ class ChangeQueue(
         dao.countRows(userId)
     }
 
-    /** [item] is on the server at [version]: the row is confirmed there, or forgotten once deleted there. */
-    private suspend fun settled(item: SyncQueueEntity, version: Long) = database.write {
+    /**
+     * [item] is on the server at [version]: the row is confirmed there, or forgotten once its request
+     * [deletes] it there (a deletion, or a photo removed from this device).
+     */
+    private suspend fun settled(item: SyncQueueEntity, deletes: Boolean, version: Long) = database.write {
         dao.delete(item.seq)
-        if (item.op == SyncOp.DELETE.stored) dao.forgetRow(item.table, item.localId) else dao.confirm(item.table, item.localId, version)
+        if (deletes) dao.forgetRow(item.table, item.localId) else dao.confirm(item.table, item.localId, version)
     }
 
     /** When the first failed change of [userId] may be tried again, or null if none failed. */
@@ -489,6 +639,29 @@ class ChangeQueue(
         if (server.sessionUserId() != userId) return@withLock null
         val answer = server.readOwnRows() ?: return@withLock null
         database.applyServerRows(userId, serverSnapshotOf(answer))
+    }
+
+    /**
+     * Fetches the files of [userId]'s photos that the server keeps and this device lacks (a new
+     * device, another device's photo), each through a link valid [PHOTO_LINK_SECONDS] that only
+     * [userId]'s session can get (docs/photo-storage.md). A file is kept only whole, with the size
+     * its metadata gives, and only if a pull did not take the photo off meanwhile; sending waits
+     * just for that check, not for the download. Returns how many came in; the rest are tried on
+     * the next pull. Nothing is fetched for another account's session.
+     */
+    suspend fun fetchPhotos(userId: String): Int {
+        var fetched = 0
+        for (wanted in dao.serverPhotos(userId)) {
+            if (photos.has(wanted.localId)) continue
+            if (server.sessionUserId() != userId) break
+            val bytes = server.downloadPhoto(wanted.objectPath ?: photoObjectPath(userId, wanted.serverId)) ?: continue
+            if (bytes.size.toLong() != wanted.byteSize) continue
+            val stored = sending.withLock {
+                server.sessionUserId() == userId && dao.serverPhoto(userId, wanted.localId) == wanted && photos.store(wanted.localId, bytes)
+            }
+            if (stored) fetched++
+        }
+        return fetched
     }
 
     /**
@@ -516,31 +689,86 @@ class ChangeQueue(
         dao.failed(item.seq, attempts, nowMillis() + syncRetryDelayMillis(attempts))
     }
 
+    /** Whether the server has what [item] hangs under: the plant, and for a photo still on this device its record. */
+    private suspend fun parentOnServer(item: SyncQueueEntity): Boolean {
+        if (item.table == SyncTable.PLANTS.stored) return true
+        if (dao.row(SyncTable.PLANTS.stored, item.plantId.toString())?.serverVersion == null) return false
+        if (item.table != SyncTable.PHOTOS.stored) return true
+        val recordId = dao.photo(item.localId)?.recordId ?: return true
+        return dao.row(SyncTable.GROWTH_RECORDS.stored, recordId)?.serverVersion != null
+    }
+
+    /**
+     * Puts photo [item]'s object where its request needs it. A photo still on this device is
+     * uploaded before its metadata is first sent (a frozen request was uploaded before it froze);
+     * an upload refused for good ([PhotoRefusal]) or a missing file stops the photo until the user
+     * asks again. A removed photo's object is deleted before its metadata is marked deleted, and a
+     * photo the server never listed needs nothing more.
+     */
+    private suspend fun photoStep(item: SyncQueueEntity): Step {
+        val current = dao.item(item.seq) ?: return Step.NEXT
+        val frozenOp = current.request?.let { Json.parseToJsonElement(it).jsonObject["op"]?.jsonPrimitive?.content }
+        val known = checkNotNull(dao.row(current.table, current.localId))
+        val path = known.photoPath(current.userId)
+        val photo = dao.photo(current.localId)
+        if (frozenOp == "upsert" || (frozenOp == null && photo != null)) {
+            if (frozenOp != null || photo == null || dao.plantOwner(current.plantId) != current.userId) return Step.GO
+            val bytes = photos.read(photo.id) ?: return rejected(current, PhotoRefusal.FILE_MISSING)
+            return when (val upload = server.uploadPhoto(path, bytes, photo.mimeType)) {
+                PhotoUpload.Stored -> Step.GO
+                is PhotoUpload.Refused -> rejected(current, upload.reason)
+                PhotoUpload.Failed -> {
+                    failed(current)
+                    Step.STOP
+                }
+            }
+        }
+        if (!server.deletePhoto(path)) {
+            failed(current)
+            return Step.STOP
+        }
+        if (frozenOp == null && known.serverVersion == null) {
+            database.write {
+                dao.delete(current.seq)
+                dao.forgetRow(current.table, current.localId)
+            }
+            return Step.NEXT
+        }
+        return Step.GO
+    }
+
+    private suspend fun rejected(item: SyncQueueEntity, reason: PhotoRefusal): Step {
+        dao.rejected(item.seq, reason.stored)
+        return Step.NEXT
+    }
+
     /**
      * The request [item] sends: the one sent before, or, on its first send, the row as it is now
-     * (or its deletion) with the server version this device last saw, saved before it leaves. Null
-     * (and the item is dropped) when the row is gone or no longer [item]'s account's, or when a
-     * deleted row never reached the server.
+     * (or its deletion) with the server version this device last saw, saved before it leaves. A
+     * photo removed from this device is a deletion too. Null (and the item is dropped) when the row
+     * is gone or no longer [item]'s account's, or when a deleted row never reached the server.
      */
     private suspend fun frozenRequest(item: SyncQueueEntity): JsonObject? = database.write {
         val current = dao.item(item.seq) ?: return@write null
         current.request?.let { return@write Json.parseToJsonElement(it).jsonObject }
         val known = checkNotNull(dao.row(current.table, current.localId))
-        val rowData = if (current.op == SyncOp.DELETE.stored) {
+        val deletes = current.op == SyncOp.DELETE.stored ||
+            (current.table == SyncTable.PHOTOS.stored && dao.photo(current.localId) == null)
+        val rowData = if (deletes) {
             known.serverVersion?.let { buildJsonObject { put("id", known.serverId); put("user_id", current.userId) } }
         } else {
             rowData(current, known)
         }
         if (rowData == null) {
             dao.delete(current.seq)
-            if (current.op == SyncOp.DELETE.stored && dao.itemsOf(current.table, current.localId).isEmpty()) {
+            if (deletes && dao.itemsOf(current.table, current.localId).isEmpty()) {
                 dao.forgetRow(current.table, current.localId)
             }
             return@write null
         }
         val request = buildJsonObject {
             put("table_name", current.table)
-            put("op", current.op)
+            put("op", if (deletes) SyncOp.DELETE.stored else SyncOp.UPSERT.stored)
             put("base_version", known.serverVersion)
             put("row_data", rowData)
         }
@@ -560,6 +788,10 @@ class ChangeQueue(
             SyncTable.GROWTH_RECORDS.stored -> dao.growthRecord(item.localId)?.takeIf { it.plantId == item.plantId }?.let {
                 SyncRows.growthRecord(known.serverId, item.userId, plantId, it)
             }
+            SyncTable.PHOTOS.stored -> dao.photo(item.localId)?.takeIf { dao.growthRecord(it.recordId)?.plantId == item.plantId }?.let {
+                val record = dao.row(SyncTable.GROWTH_RECORDS.stored, it.recordId) ?: return null
+                SyncRows.photo(known.serverId, item.userId, record.serverId, it, known.photoPath(item.userId))
+            }
             else -> null
         }
     }
@@ -569,14 +801,17 @@ class ChangeQueue(
  * Keeps the signed-in account in step with the server for as long as it is collected and the
  * device has a connection ([online]), with no live subscription (SV-3). Each time that starts (the
  * app came to the screen, a new connection, a sign-in), everything waiting goes out first, then the
- * server's changes come in once ([ChangeQueue.pull], handed to [onPulled]); after that each change
- * goes out as it is saved. Nothing runs while signed out, waiting to sign in again, or offline.
+ * server's changes come in once ([ChangeQueue.pull], handed to [onPulled]), then the files of
+ * photos this device lacks ([ChangeQueue.fetchPhotos], [onPhotosFetched] when any came); after
+ * that each change goes out as it is saved. Nothing runs while signed out, waiting to sign in
+ * again, or offline.
  */
 suspend fun syncWhileOnline(
     queue: ChangeQueue,
     accounts: StateFlow<AccountState>,
     online: Flow<Boolean>,
     onPulled: suspend (PullResult) -> Unit = {},
+    onPhotosFetched: suspend () -> Unit = {},
 ) {
     combine(accounts, online) { state, connected ->
         (state as? AccountState.SignedIn)?.takeIf { connected && !it.offline && it.userId.isNotBlank() }?.userId
@@ -590,13 +825,29 @@ suspend fun syncWhileOnline(
             while (queue.sessionUserId() != userId) delay(SESSION_POLL_MILLIS)
         }
         try {
-            queue.keepSending(userId) {
-                try {
-                    queue.pull(userId)?.let { onPulled(it) }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    // Sending goes on; the next entry, connection or sign-in reads the server again.
+            coroutineScope {
+                // Photo files come down beside sending, once the server was read: a new change goes out
+                // between two photos rather than after all of them.
+                val pulled = CompletableDeferred<Unit>()
+                launch {
+                    pulled.await()
+                    try {
+                        if (queue.fetchPhotos(userId) > 0) onPhotosFetched()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // The next entry, connection or sign-in fetches again.
+                    }
+                }
+                queue.keepSending(userId) {
+                    try {
+                        queue.pull(userId)?.let { onPulled(it) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // Sending goes on; the next entry, connection or sign-in reads the server again.
+                    }
+                    pulled.complete(Unit)
                 }
             }
         } catch (e: CancellationException) {
@@ -607,10 +858,18 @@ suspend fun syncWhileOnline(
     }
 }
 
-/** What waits to be sent, per local row of any partition; screens look up only their own rows. */
-class SyncStatuses internal constructor(rows: List<SyncStateRow>) {
-    private val byRow = rows.groupBy({ it.table to it.localId }, { stateOf(it.state) }).mapValues { (_, states) -> states.worst() }
-    private val byPlant = rows.groupBy({ it.plantId }, { stateOf(it.state) }).mapValues { (_, states) -> states.worst() }
+/**
+ * What waits to be sent, per local row of any partition; screens look up only their own rows. A
+ * photo's upload is shown apart ([photo]) and never counts toward its record or plant (P-1, P-4).
+ */
+class SyncStatuses internal constructor(rows: List<SyncStateRow>, private val photosOnServer: Set<String> = emptySet()) {
+    private val records = rows.filter { it.table != SyncTable.PHOTOS.stored }
+    private val byRow = records.groupBy({ it.table to it.localId }, { stateOf(it.state) }).mapValues { (_, states) -> states.worst() }
+    private val byPlant = records.groupBy({ it.plantId }, { stateOf(it.state) }).mapValues { (_, states) -> states.worst() }
+    private val byPhoto = rows.filter { it.table == SyncTable.PHOTOS.stored }.groupBy { it.localId }.mapValues { (_, items) ->
+        val worst = items.maxBy { stateOf(it.state).ordinal }
+        PhotoSyncStatus(stateOf(worst.state), PhotoRefusal.of(worst.reason))
+    }
 
     fun plant(id: Long): SyncState? = byRow[SyncTable.PLANTS.stored to id.toString()]
 
@@ -620,8 +879,14 @@ class SyncStatuses internal constructor(rows: List<SyncStateRow>) {
 
     fun growthRecord(id: String): SyncState? = byRow[SyncTable.GROWTH_RECORDS.stored to id]
 
-    /** The furthest-from-sent state of plant [plantId] and every record under it. */
+    /** The furthest-from-sent state of plant [plantId] and every record under it, photos aside. */
     fun anyOfPlant(plantId: Long): SyncState? = byPlant[plantId]
+
+    /** Where photo [id]'s upload or removal stands; null when nothing of it waits. */
+    fun photo(id: String): PhotoSyncStatus? = byPhoto[id]
+
+    /** Whether the server keeps photo [id] with nothing of it waiting: its file can come from the server. */
+    fun photoOnServer(id: String): Boolean = id in photosOnServer && id !in byPhoto
 
     companion object {
         val None = SyncStatuses(emptyList())
@@ -633,4 +898,5 @@ class SyncStatuses internal constructor(rows: List<SyncStateRow>) {
 }
 
 /** [SyncStatuses] now and after every queue change. */
-fun LeafdamDatabase.syncStatuses(): Flow<SyncStatuses> = syncDao().observeStates().map { SyncStatuses(it) }
+fun LeafdamDatabase.syncStatuses(): Flow<SyncStatuses> =
+    combine(syncDao().observeStates(), syncDao().observeServerPhotos()) { rows, photos -> SyncStatuses(rows, photos.toSet()) }

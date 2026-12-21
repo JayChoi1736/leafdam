@@ -111,7 +111,7 @@ object LeafdamEnvironment {
     @Synchronized
     fun changeQueue(context: Context): ChangeQueue? {
         val client = accounts(context) ?: return null
-        return changeQueue ?: ChangeQueue(database(context), SupabaseSyncServer(client.supabase)) { clock.nowMillis() }
+        return changeQueue ?: ChangeQueue(database(context), SupabaseSyncServer(client.supabase), AndroidGrowthPhotos(context)) { clock.nowMillis() }
             .also { changeQueue = it }
     }
 }
@@ -146,14 +146,21 @@ class MainActivity : ComponentActivity() {
         if (accounts != null) lifecycleScope.launch { followAccounts(accounts.state, AccountPartitions(database), sendOnSignIn) }
         // Sync without a live subscription (SV-3): each time the app comes to the screen, the device gets a
         // connection or an account signs in, everything waiting goes out and then the server's changes come in
-        // (docs/sync-pull.md); while on screen, each new change and each due retry goes out too.
+        // (docs/sync-pull.md), then the files of photos this device lacks (docs/photo-storage.md); while on
+        // screen, each new change and each due retry goes out too.
         if (accounts != null && queue != null) {
             lifecycleScope.launch {
                 repeatOnLifecycle(Lifecycle.State.STARTED) {
-                    syncWhileOnline(queue, accounts.state, LeafdamEnvironment.online(this@MainActivity)) { pulled ->
-                        pulled.droppedPhotoIds.forEach { photos.delete(it) }
-                        if (pulled.changed) refreshCount++ // the screens show what came in
-                    }
+                    syncWhileOnline(
+                        queue,
+                        accounts.state,
+                        LeafdamEnvironment.online(this@MainActivity),
+                        onPulled = { pulled ->
+                            pulled.droppedPhotoIds.forEach { photos.delete(it) }
+                            if (pulled.changed) refreshCount++ // the screens show what came in
+                        },
+                        onPhotosFetched = { refreshCount++ },
+                    )
                 }
             }
         }

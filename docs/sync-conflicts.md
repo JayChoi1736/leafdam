@@ -33,7 +33,7 @@
 | --- | --- | --- |
 | `ConflictRulesTest`, `SyncTextTest` (shared, 호스트) | `./gradlew :shared:testAndroidHostTest` | 같은 날 완료 묶기(취소·미루기·건너뛰기·이전 버전 날짜 제외, 지울 기록 순서, 같은 밀리초는 기기마다 다른 로컬 ID가 아닌 서버 ID 순), 고를 것이 없는 충돌 판정(시각 표기, 다른 값·다른 필드·삭제 표식·읽을 수 없는 응답은 사용자에게), 화면 문구 |
 | `SyncConflictsTest` (shared, 기기) | `./gradlew :shared:api34AndroidDeviceTest` | 기기 2대와 sync_write 규칙의 가짜 서버: 늦은 기기에만 충돌, 고르기 전 자기 값 유지, 5a·5b, 다른 필드 비병합, 물주기 기록과 일정, 더 새 값과의 재충돌, 같은 날 완료 2건 보존과 지우기 전파, 같은 밀리초 2건을 두 기기가 오프라인에서 각각 지워도 양쪽·서버에 같은 1건, 보내지 않은/응답 유실 기록 지우기, 충돌 중 지우기 거부, 다른 구획 |
-| `LeafdamMigrationTest` V10→V11 3개 | 같음 | V10 큐·행 값 보존(`op`만 추가), 남은 변경은 `upsert`로 전송, V10의 충돌 항목을 화면에서 고를 수 있음, 마이그레이션 누락 시 V10 파일 그대로 |
+| `LeafdamMigrationTest` V10→V11 3개 | 같음 | V10 큐·행 값 보존(`op`만 추가, 이어서 V12에서 `sync_rows`에 빈 `object_path` 추가), 남은 변경은 `upsert`로 전송, V10의 충돌 항목을 화면에서 고를 수 있음, 마이그레이션 누락 시 V10 파일 그대로 |
 | `SyncConflictTest` (app, 기기) | `./gradlew :androidApp:api34DebugAndroidTest` | 실제 앱과 가짜 서버: `동기화 충돌` 줄과 버튼, 두 값 비교, 다른 기기 값은 전송 없음, 이 기기 값은 기준 버전 2의 새 요청, 같은 날 안내·질문·그만두기·지우기 |
 | `ConflictLocalSupabaseTest` | `scripts/e2e_local.sh` | 로컬 Supabase와 실제 비행기 모드: 기기 Y가 먼저 보내고 앱(기기 X)이 늦게 보내 X에만 충돌, 5a(다른 기기 값)·5b(이 기기 값) 결과가 X·Y·서버에서 같음. 같은 날 완료 2건이 둘 다 남고 X의 하나 지우기 뒤 X·Y·서버 모두 1건. 같은 밀리초 완료 2건을 X(비행기 모드)와 Y가 서로 모른 채 각각 지우면 같은 기록(서버 ID가 큰 쪽)만 삭제 표식이 되고 X·Y·서버에 같은 1건 |
 | `same_day_completions.test.sql` (pgTAP) | `supabase test db` | 같은 날 완료 2건 보존, 같은 값의 일정 충돌 응답, 버전 지정 삭제와 삭제 표식 조회, 같은 기록 두 번째 삭제는 삭제 표식 충돌, 버전 없는 삭제 거부 |

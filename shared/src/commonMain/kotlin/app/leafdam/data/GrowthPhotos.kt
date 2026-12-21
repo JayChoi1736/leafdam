@@ -18,14 +18,27 @@ sealed interface PhotoPick {
     data object TooLarge : PhotoPick
 }
 
+/** Photo files of growth records as the change queue reads and writes them (docs/photo-storage.md). */
+interface PhotoFiles {
+    /** The kept file of [photoId], or null when it is missing. */
+    suspend fun read(photoId: String): ByteArray?
+
+    /** Whether the kept file of [photoId] exists. */
+    suspend fun has(photoId: String): Boolean
+
+    /** Keeps [bytes] as the file of [photoId], written whole or not at all. True when the file exists afterwards. */
+    suspend fun store(photoId: String, bytes: ByteArray): Boolean
+}
+
 /**
- * Photo files of growth records, kept on this device only (docs/growth-records.md). The picked
+ * Photo files of growth records, kept on this device (docs/growth-records.md). The picked
  * item is read once, when picked, and copied byte for byte into staging; saving the record
  * moves the copy into the app's private files. The database holds only metadata and the photo
  * id that names the file. No URI permission is kept, so revoking access or deleting the
- * original later does not touch saved photos.
+ * original later does not touch saved photos. An account's photos also go to the server and
+ * come back from it on another device ([PhotoFiles], docs/photo-storage.md).
  */
-interface GrowthPhotos {
+interface GrowthPhotos : PhotoFiles {
     /** Returns a launcher for the system photo picker. [onPicked] gets the picked URI, or null when canceled. */
     @Composable
     fun rememberPicker(onPicked: (String?) -> Unit): () -> Unit

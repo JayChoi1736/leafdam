@@ -20,6 +20,7 @@ import app.leafdam.auth.SECRET_STORE_DIR
 import app.leafdam.auth.SecretStore
 import app.leafdam.auth.ServerConfig
 import app.leafdam.data.AccountPartitions
+import app.leafdam.data.AndroidGrowthPhotos
 import app.leafdam.data.ChangeQueue
 import app.leafdam.data.GrowthRepository
 import app.leafdam.data.GrowthSaveResult
@@ -84,11 +85,13 @@ class PullLocalSupabaseTest {
         }
     }
 
-    /** Another device of the account: its own Room file, its own session, its own change queue. */
+    /** Another device of the account: its own Room file, photo files, session and change queue. */
     private inner class Device(file: File) {
         val accounts = Accounts(ServerConfig(LocalSupabase.api, LocalSupabase.anonKey), MemorySecrets(), lifecycleCallbacks = false)
         val db: LeafdamDatabase = Room.databaseBuilder<LeafdamDatabase>(context, file.absolutePath).buildLeafdamDatabase()
-        val queue = ChangeQueue(db, SupabaseSyncServer(accounts.supabase)) { System.currentTimeMillis() }
+        val home = File(context.cacheDir, "e2e-${file.nameWithoutExtension}").also { it.deleteRecursively() }
+        val photos = AndroidGrowthPhotos(context, filesDir = File(home, "files"), cacheDir = File(home, "cache"))
+        val queue = ChangeQueue(db, SupabaseSyncServer(accounts.supabase), photos) { System.currentTimeMillis() }
 
         init {
             devices += this
@@ -108,6 +111,7 @@ class PullLocalSupabaseTest {
         fun close() {
             db.close()
             runBlocking { accounts.close() }
+            home.deleteRecursively()
         }
     }
 
