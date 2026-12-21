@@ -7,15 +7,16 @@
 #
 # Without arguments: every scenario's tests plus every *LocalSupabaseTest class. With arguments: only
 # the named Class or Class#method entries. A Class entry expects every @Test of its source file. Exit 0
-# only when each expected test ran and passed; a failure, a skip or a test that did not run (also when
-# E2E_ARGS narrows the run) is exit 1.
+# only when each expected test ran and passed; a failure, a skip, a test that did not run or a report
+# the verdict cannot read is exit 1.
 #
-# Needs Docker, the Supabase CLI (SUPABASE_BIN; default `supabase`, else ~/.local/bin/supabase), JDK 17+
-# and an Android SDK (ANDROID_HOME). SUPABASE_WORKDIR: a stack configured in another directory.
-# E2E_RESET=0 keeps the stack's data (scripts/supabase_photo_upgrade_e2e.py --app). E2E_ARGS adds
-# instrumentation arguments as space-separated key=value pairs. The stack's URL and public anon key
-# reach the build through environment variables only; nothing is written to the repository. A stack
-# this script started is stopped again when it ends.
+# Needs Docker, the Supabase CLI (SUPABASE_BIN; default `supabase`, else ~/.local/bin/supabase), JDK 17+,
+# an Android SDK (ANDROID_HOME) and python3 (reads the JUnit XML). SUPABASE_WORKDIR: a stack configured
+# in another directory. E2E_RESET=0 keeps the stack's data (scripts/supabase_photo_upgrade_e2e.py --app).
+# E2E_ARGS adds instrumentation arguments the tests read, as space-separated key=value pairs; the
+# runner's own arguments are refused. The stack's URL and public anon key reach the build through
+# environment variables only; nothing is written to the repository. A stack this script started is
+# stopped again when it ends.
 #
 # E2E_REPORT=<JUnit XML> judges that report instead of starting the stack and Gradle, and
 # E2E_SOURCES=<dir> reads the test classes from another directory (scripts/e2e_local_test.sh).
@@ -24,6 +25,10 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 supabase=${SUPABASE_BIN:-$(command -v supabase || echo "$HOME/.local/bin/supabase")}
 workdir=${SUPABASE_WORKDIR:-$root}
+if [ -n "${E2E_SOURCES:-}" ] && [ -z "${E2E_REPORT:-}" ]; then
+  echo "E2E_SOURCES only applies with E2E_REPORT" >&2
+  exit 1
+fi
 sources=${E2E_SOURCES:-$root/androidApp/src/androidTest/kotlin/app/leafdam}
 
 # ID|scenario (roadmap phase 1 completion criteria)|tests: Class is every test of the class, Class#method one test.
@@ -40,7 +45,14 @@ E-09|로그인 실패·네트워크 장애 안내 (기록 유지)|MvpLocalSupaba
 wanted=""
 want() { case " $wanted " in *" $1 "*) ;; *) wanted="$wanted $1" ;; esac; }
 if [ "$#" -gt 0 ]; then
-  for test in "$@"; do want "$test"; done
+  name='^[A-Za-z_][A-Za-z0-9_]*(#[A-Za-z_][A-Za-z0-9_]*)?$'
+  for test in "$@"; do
+    if ! [[ "$test" =~ $name ]]; then
+      echo "not a test: '$test' (Class or Class#method)" >&2
+      exit 1
+    fi
+    want "$test"
+  done
 else
   # First on the fresh install: it needs a process where the notification permission was never granted.
   want NotificationPermissionDeniedTest
@@ -58,6 +70,21 @@ for test in $wanted; do
   case "$test" in *"#"*) case " $wanted " in *" ${test%%#*} "*) continue ;; esac ;; esac
   filter="$filter,app.leafdam.$test"
 done
+
+# The instrumentation arguments the tests read (PhotoUpgradeE2eTest). The runner's own are refused:
+# log=true reports every test as passed without running it, class, size and the like change which run.
+test_args="legacyEmail legacyPassword legacyPath"
+extra=()
+set -f # split on spaces without expanding * or ?
+for arg in ${E2E_ARGS:-}; do
+  key=${arg%%=*}
+  if [ "$key" = "$arg" ] || [[ " $test_args " != *" $key "* ]]; then
+    echo "E2E_ARGS: $arg is not a test argument (only ${test_args// /, })" >&2
+    exit 1
+  fi
+  extra+=("-Pandroid.testInstrumentationRunnerArguments.$arg")
+done
+set +f
 
 started=0
 finish() { if [ "$started" = 1 ]; then "$supabase" stop --workdir "$workdir" >/dev/null 2>&1 || true; fi; }
@@ -92,17 +119,17 @@ run_tests() {
   export LEAFDAM_SUPABASE_ANON_KEY=$anon_key
   export LEAFDAM_GOOGLE_WEB_CLIENT_ID=""
 
-  local extra=() arg results
-  for arg in ${E2E_ARGS:-}; do
-    extra+=("-Pandroid.testInstrumentationRunnerArguments.$arg")
-  done
+  local results
   results="$root/androidApp/build/outputs/androidTest-results/managedDevice/debug/api34"
   rm -rf "$results"
   cd "$root"
+  # log=false last on the command line: a gradle.properties or ORG_GRADLE_PROJECT_ value of the
+  # runner's log-only mode cannot turn it on.
   ./gradlew :androidApp:api34DebugAndroidTest --no-daemon \
     "-Pandroid.testInstrumentationRunnerArguments.class=${filter#,}" \
     "-Pandroid.testInstrumentationRunnerArguments.mailpitUrl=$(emulator_host "$mailpit")" \
-    ${extra[@]+"${extra[@]}"} || gradle_status=$?
+    ${extra[@]+"${extra[@]}"} \
+    "-Pandroid.testInstrumentationRunnerArguments.log=false" || gradle_status=$?
   report=$(find "$results" -name 'TEST-*.xml' 2>/dev/null | head -n 1)
 }
 
@@ -113,21 +140,61 @@ if [ ! -f "$report" ]; then
   echo "no test report (${report:-none found}, gradle exit $gradle_status)" >&2
   exit 1
 fi
-# One line per test that ran: Class#method passed|failed|skipped.
-outcomes=$(awk '
-  function attr(name) {
-    if (!match($0, " " name "=\"[^\"]*\"")) return ""
-    return substr($0, RSTART + length(name) + 3, RLENGTH - length(name) - 4)
-  }
-  /<testcase / {
-    test = attr("classname") "#" attr("name"); sub(/^app\.leafdam\./, "", test); state = "passed"
-    if ($0 ~ /\/>[[:space:]]*$/) { print test, state; test = "" }
-    next
-  }
-  /<skipped/ { state = "skipped" }
-  /<failure|<error/ { state = "failed" }
-  /<\/testcase>/ { if (test != "") print test, state; test = "" }
-' "$report")
+
+# One line per test that ran: Class#method passed|failed|skipped. The report is parsed as XML, so line
+# layout, CDATA and entities do not matter. A report that is not XML, a result element outside a test
+# case or one the verdict does not know, or suite counts that disagree with the test cases: rejected.
+read_report() {
+  python3 - "$1" <<'PY'
+import sys
+import xml.etree.ElementTree as ET
+
+
+def reject(reason):
+    sys.exit(f"report rejected: {reason}")
+
+
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except (ET.ParseError, OSError) as error:
+    print(error, file=sys.stderr)
+    reject("not readable as XML")
+
+results = ("failure", "error", "skipped")
+judged = set()
+for case in root.iter("testcase"):
+    cls, name = case.get("classname", ""), case.get("name", "")
+    if not cls or not name or any(c.isspace() for c in cls + name):
+        reject(f"a test case named {cls!r} {name!r}")
+    test = cls.removeprefix("app.leafdam.") + "#" + name
+    tags = set()
+    for child in case:
+        if child.tag in results:
+            tags.add(child.tag)
+            judged.add(child)
+        elif child.tag not in ("system-out", "system-err", "properties"):
+            reject(f"{test} has a <{child.tag}>")
+    state = "failed" if tags & {"failure", "error"} else "skipped" if "skipped" in tags else "passed"
+    print(test, state)
+
+for element in root.iter():
+    if element.tag in results and element not in judged:
+        reject(f"an <{element.tag}> outside a test case")
+
+for suite in root.iter():
+    if suite.tag not in ("testsuites", "testsuite"):
+        continue
+    cases = list(suite.iter("testcase"))
+    counts = {"tests": len(cases)}
+    for attribute, tag in (("failures", "failure"), ("errors", "error"), ("skipped", "skipped")):
+        counts[attribute] = sum(1 for case in cases if case.find(tag) is not None)
+    for attribute, count in counts.items():
+        said = suite.get(attribute)
+        if said is not None and said != str(count):
+            reject(f'{suite.get("name", suite.tag)} says {attribute}="{said}", its test cases {count}')
+PY
+}
+outcomes=$(read_report "$report") || exit 1
 
 # The @Test methods of a class, from <sources>/<Class>.kt.
 # ponytail: reads `@Test ... fun name(` per file; an inherited or parameterized test shows as unlisted,

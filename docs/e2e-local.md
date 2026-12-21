@@ -13,18 +13,19 @@ export JAVA_HOME=$(/usr/libexec/java_home -v 17) ANDROID_HOME=<Android SDK>
 1. `supabase status`로 스택을 확인하고, 꺼져 있으면 `supabase start`로 띄운다(키가 나오는 표준 출력은 버린다). 스크립트가 띄운 스택은 끝날 때 `supabase stop`으로 내린다.
 2. `supabase db reset`으로 migrations만 남긴다. **스택의 데이터가 지워진다.** `E2E_RESET=0`이면 건너뛴다(`scripts/supabase_photo_upgrade_e2e.py --app`이 업그레이드한 스택을 그대로 쓸 때).
 3. 스택 주소와 공개 anon 키를 환경 변수로만 빌드에 넘기고(`127.0.0.1` → `10.0.2.2`), Gradle 관리 에뮬레이터 `api34`에서 계측 테스트를 돌린다. 저장소에는 아무것도 쓰지 않는다.
-4. JUnit XML을 테스트 하나씩 읽어 아래 표를 출력한다. 클래스는 소스의 `@Test` 목록 전체를, `Class#method`는 그 테스트 하나를 기대한다. 실패, 건너뜀, 돌지 않은 테스트, 소스에 없는 테스트가 하나라도 있으면 exit 1이다. `E2E_ARGS`의 `class=` 등으로 범위가 좁혀져도 같다(줄마다 `실행/기대` 수, 예: `AccountSwitchTest: missing (1/4)`).
+4. JUnit XML을 python3로 XML 파싱해(줄 배치·CDATA와 무관) 테스트 하나씩 아래 표를 출력한다. 클래스는 소스의 `@Test` 목록 전체를, `Class#method`는 그 테스트 하나를 기대한다. 실패, 건너뜀, 돌지 않은 테스트, 소스에 없는 테스트가 하나라도 있으면 exit 1이다(줄마다 `실행/기대` 수, 예: `AccountSwitchTest: missing (1/4)`). XML이 아니거나, 테스트 케이스 밖의 결과 요소·모르는 결과 요소가 있거나, 스위트의 개수 속성이 테스트 케이스와 다르면 `report rejected: …`로 exit 1이다.
+5. 러너 인자는 스크립트만 정한다. `E2E_ARGS`는 테스트가 읽는 인자만 받고 `log`, `class`, `size` 같은 러너 인자는 실행 전에 거부한다(exit 1). 러너의 `log=true`는 본문을 돌리지 않고 모든 테스트를 통과로 보고하므로, 명령줄 끝에 `log=false`를 둬 `gradle.properties`나 `ORG_GRADLE_PROJECT_` 값으로도 켜지지 않게 한다. 테스트 이름 인자는 `Class` 또는 `Class#method` 형식만 받는다.
 
 | 변수 | 뜻 |
 | --- | --- |
 | `SUPABASE_BIN` | CLI 경로. 없으면 `supabase`, 그다음 `~/.local/bin/supabase` |
 | `SUPABASE_WORKDIR` | 다른 디렉터리의 스택. 같은 `project_id` 스택을 다른 worktree가 쓰고 있으면 `supabase/`를 복사해 `project_id`와 포트를 바꾼 곳을 가리킨다 |
 | `E2E_RESET` | `0`이면 초기화하지 않는다 |
-| `E2E_ARGS` | 계측 인자 `key=value`를 공백으로 구분해 더한다 |
+| `E2E_ARGS` | 테스트가 읽는 계측 인자 `key=value`를 공백으로 구분해 더한다. 지금은 `legacyEmail`, `legacyPassword`, `legacyPath`(`PhotoUpgradeE2eTest`)만 받는다 |
 | `E2E_REPORT` | 스택과 Gradle 없이 이 JUnit XML만 판정한다 |
-| `E2E_SOURCES` | 테스트 소스 디렉터리(기본 `androidApp/src/androidTest/kotlin/app/leafdam`) |
+| `E2E_SOURCES` | 테스트 소스 디렉터리(기본 `androidApp/src/androidTest/kotlin/app/leafdam`). `E2E_REPORT`와 함께일 때만 받는다 |
 
-판정 회귀 검사: `./scripts/e2e_local_test.sh`(스택·에뮬레이터 없이 1초 안쪽, exit 0). 클래스 일부만 실행, 메서드 미실행, 건너뜀, 실패, 소스에 없는 테스트, 소스 없는 클래스, 요청 밖 실패, 보고서 없음을 가짜 보고서로 확인한다.
+판정 회귀 검사: `./scripts/e2e_local_test.sh`(스택·에뮬레이터 없이 1초 안쪽, exit 0, 25건). 클래스 일부만 실행, 메서드 미실행, 건너뜀, 실패, 소스에 없는 테스트, 소스 없는 클래스, 요청 밖 실패, 보고서 없음, `<testcase>`와 같은 줄의 `<failure>`, 한 줄짜리 보고서, CDATA 안의 태그, XML 아님, 개수 불일치, 케이스 밖 `<error>`, 모르는 결과 요소, `E2E_ARGS`의 `log=true`·`class=`, 잘못된 테스트 이름, 실제 실행에서의 `E2E_SOURCES`를 가짜 보고서로 확인한다.
 
 ## 두 기기
 
@@ -34,7 +35,7 @@ export JAVA_HOME=$(/usr/libexec/java_home -v 17) ANDROID_HOME=<Android SDK>
 
 ## 시나리오와 결과
 
-2026-12-21, dev `ab9e0f0` 위의 `ft/mvp-e2e`, 스크립트가 띄우고 내린 로컬 스택(CLI 3.7.0), API 34 에뮬레이터. 두 번 실행해 두 번 모두 36개 실행, 36개 통과, 건너뜀 0, exit 0이었다(Gradle 7분 59초, 8분 4초). 판정을 소스의 `@Test` 목록 기준으로 바꾸고 `closeDatabase()`를 고친 뒤 다시 실행해 36/36, exit 0(Gradle 8분 5초). 아래 괄호는 실행/기대 수다.
+2026-12-21, dev `ab9e0f0` 위의 `ft/mvp-e2e`, 스크립트가 띄우고 내린 로컬 스택(CLI 3.7.0), API 34 에뮬레이터. 두 번 실행해 두 번 모두 36개 실행, 36개 통과, 건너뜀 0, exit 0이었다(Gradle 7분 59초, 8분 4초). 판정을 소스의 `@Test` 목록 기준으로 바꾸고 `closeDatabase()`를 고친 뒤 다시 실행해 36/36, exit 0(Gradle 8분 5초). 판정을 XML 파싱으로 바꾸고 러너 인자를 막은 뒤 다시 실행해 36/36, exit 0(Gradle 7분 57초). 아래 괄호는 실행/기대 수다.
 
 | ID | 완료 기준 | 테스트 | 결과 |
 | --- | --- | --- | --- |
