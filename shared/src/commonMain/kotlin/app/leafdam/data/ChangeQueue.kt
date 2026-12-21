@@ -126,6 +126,12 @@ internal data class SyncQueueEntity(
     @ColumnInfo(name = "next_attempt_at_epoch_ms") val nextAttemptAtEpochMillis: Long = 0,
     val answer: String? = null,
     @ColumnInfo(name = "op", defaultValue = "'upsert'") val op: String = SyncOp.UPSERT.stored,
+    /**
+     * V13. For a request sent before its plant came back (식물 되살리기) that may have been written
+     * with its answer lost, the version the plant's return gave the row. Its answer decides which
+     * version this device knows ([reconcileRevived]).
+     */
+    @ColumnInfo(name = "revived_version") val revivedVersion: Long? = null,
 )
 
 internal data class LocalRef(
@@ -347,9 +353,13 @@ internal interface SyncDao {
     /** Item [seq] goes again as a new change: [requestId], and a request made again on its next send. */
     @Query(
         "UPDATE sync_queue SET request_id = :requestId, request = NULL, state = 'waiting', attempts = 0, " +
-            "next_attempt_at_epoch_ms = 0, answer = NULL WHERE seq = :seq",
+            "next_attempt_at_epoch_ms = 0, answer = NULL, revived_version = NULL WHERE seq = :seq",
     )
     suspend fun remake(seq: Long, requestId: String)
+
+    /** Item [seq], sent before its plant came back, waits for its answer with the version the plant's return gave its row. */
+    @Query("UPDATE sync_queue SET revived_version = :version WHERE seq = :seq")
+    suspend fun revivedAt(seq: Long, version: Long)
 
     /** Plant deletions of the active partition's account that the server answered with a conflict (the plants are gone here). */
     @Query(
@@ -827,14 +837,17 @@ class ChangeQueue(
     /**
      * [item] is on the server at [version]: the row is confirmed there, or forgotten once its request
      * [deletes] it there (a deletion, or a photo removed from this device; a plant with everything under it).
-     * A plant brought back takes the rows its [answer] lists as brought back with it (CF-3, [confirmRevived]).
+     * A request sent before its plant came back that turns out written also takes the version the
+     * return gave its row, when the deletion and the return are all that came after it (two writes).
+     * A plant brought back reconciles the rows its [answer] lists as brought back with it (CF-3, [reconcileRevived]).
      */
     private suspend fun settled(item: SyncQueueEntity, deletes: Boolean, version: Long, answer: String) = database.write {
         dao.delete(item.seq)
         when {
             !deletes -> {
                 dao.confirm(item.table, item.localId, version)
-                if (item.table == SyncTable.PLANTS.stored) database.confirmRevived(answer)
+                item.revivedVersion?.takeIf { it == version + 2 }?.let { dao.confirm(item.table, item.localId, it) }
+                if (item.table == SyncTable.PLANTS.stored) database.reconcileRevived(answer)
             }
             item.table == SyncTable.PLANTS.stored -> database.forgetDeletedPlant(item.plantId)
             else -> dao.forgetRow(item.table, item.localId)
@@ -846,8 +859,9 @@ class ChangeQueue(
      * version older than the one this device knows now. The plant came back after that answer, which
      * a resend gets again because the server keeps one answer per request_id (the first answer was
      * lost). Nothing was written for it, so it is remade as a new change: a new request_id, its request
-     * made from the row as it is now. A refusal at the plant version this device knows, or a newer
-     * one, is a deletion the user has to see.
+     * made from the row as it is now on the version this device knows for the row ([reconcileRevived]
+     * left the version it was made on when another device wrote the row in between). A refusal at the
+     * plant version this device knows, or a newer one, is a deletion the user has to see.
      */
     private suspend fun refusedBeforeThePlantCameBack(item: SyncQueueEntity, answer: String): Boolean {
         val refusedAt = deletedPlantVersionOf(answer) ?: return false

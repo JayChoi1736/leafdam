@@ -9,6 +9,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
+import kotlinx.serialization.json.longOrNull
 
 /** What a conflict with a deletion is about (CF-2, CF-3; docs/sync-conflicts.md). */
 enum class DeleteConflictKind {
@@ -63,8 +64,6 @@ private fun answerOf(text: String) = Answer(Json.parseToJsonElement(text).jsonOb
 
 private fun JsonObject.version(): Long = getValue("server_version").jsonPrimitive.long
 
-private fun JsonObject.deletedAt(): String? = (get("deleted_at") as? JsonPrimitive)?.takeIf { it.isString }?.content
-
 /**
  * Which deletion conflict the server's conflict [answer] to a change of [table] ([op]) is, or null
  * when it is none (an edit conflict, CF-1) or cannot be read. A change under a plant the server
@@ -97,20 +96,56 @@ internal fun deletedPlantVersionOf(answer: String): Long? = try {
 }
 
 /**
- * CF-3. A plant brought back on the server brings back, one version up, what was deleted together
- * with it, and the answer lists those rows (`revived`). A row with a change waiting here takes that
- * version, so the change goes on it as this device's record (식물 되살리기 sends this device's records
- * after the plant) and does not meet the plant's return as another device's change. Rows with
- * nothing waiting are left to the pull.
+ * CF-3, the one place that settles what this device knows of the rows 식물 되살리기 brought back.
+ * The plant's return brings back what was deleted together with it, and its answer lists those rows
+ * with their versions (`revived`). Every write raises a row's version by one, so the deletion and
+ * the return together raise it by two: a row that comes back at exactly two above the version
+ * this device's own state of it stands on was written by nobody else meanwhile. That version is
+ *
+ * - for a request already sent whose answer this device has not read (it is kept and sent again
+ *   as it was, SYNC-03), the version the request was made on;
+ * - for a change waiting for the user's pick of an edit conflict, the version the server answered with;
+ * - otherwise the version this device knows (a change not sent yet goes on it, or nothing waits).
+ *
+ * Such a row takes the new version, so this device's waiting change goes on it as this device's
+ * record and is no edit conflict, and so does a change made after the return. A kept request on
+ * it was never written (it would have added a write), so it is made again as a new change on the
+ * new version, from the row as it is now. Any other row was written by someone else in between,
+ * or by the kept request itself, whose answer was lost: a kept request is sent again as it was and
+ * its answer decides ([ChangeQueue] settles a written one on the return's version when that
+ * accounts for it), and a row with no kept request keeps the version this device knows, so a change
+ * of it meets the other device's as an edit conflict (CF-1) and the pull brings the other device's
+ * change to a row with nothing waiting. Rows this device does not know are left to the pull.
  */
-internal suspend fun LeafdamDatabase.confirmRevived(answer: String) {
+internal suspend fun LeafdamDatabase.reconcileRevived(answer: String) {
     val revived = Json.parseToJsonElement(answer).jsonObject["revived"] as? JsonObject ?: return
+    val sync = syncDao()
     for ((table, rows) in revived) {
         for (row in rows.jsonArray.map { it.jsonObject }) {
             val local = pullDao().localIdOf(table, row.getValue("id").jsonPrimitive.content) ?: continue
-            if (pullDao().queued(table, local)) syncDao().confirm(table, local, row.version())
+            val back = row.version()
+            val head = sync.itemsOf(table, local).firstOrNull()
+            val kept = head?.takeIf { it.request != null && it.state in setOf(SyncState.WAITING.stored, SyncState.FAILED.stored) }
+            val standsOn = when {
+                kept != null -> versionIn(checkNotNull(kept.request), "base_version")
+                head?.state == SyncState.CONFLICT.stored -> head.answer?.let { versionIn(it, "server_version") }
+                else -> sync.row(table, local)?.serverVersion
+            }
+            when {
+                standsOn != null && back == standsOn + 2 -> {
+                    sync.confirm(table, local, back)
+                    if (kept != null) sync.remake(kept.seq, newUuid())
+                }
+                kept != null -> sync.revivedAt(kept.seq, back)
+            }
         }
     }
+}
+
+private fun versionIn(json: String, key: String): Long? = try {
+    (Json.parseToJsonElement(json).jsonObject[key] as? JsonPrimitive)?.longOrNull
+} catch (e: Exception) {
+    null
 }
 
 /**
@@ -257,7 +292,8 @@ class DeleteConflicts(private val database: LeafdamDatabase) {
      * SYNC-09, CF-3. [DeleteChoice.DELETE] (식물 삭제 유지) takes the plant off this device with
      * everything under it, this device's waiting records too, and sends nothing: the server already
      * deleted it. [DeleteChoice.KEEP] (식물 되살리기) sends the plant on its tombstone's version, which
-     * brings it back with the records deleted together with it, and then this device's records.
+     * brings it back with the records deleted together with it, and then this device's records, each
+     * a new change on the version [reconcileRevived] settles when the plant's return is answered.
      */
     private suspend fun changedDeletedPlant(plantId: Long, items: List<SyncQueueEntity>, choice: DeleteChoice): List<String> {
         val key = plantId.toString()
@@ -286,14 +322,8 @@ class DeleteConflicts(private val database: LeafdamDatabase) {
             dao.delete(it.seq)
             dao.insert(it.copy(seq = 0))
         }
+        // A record deleted on its own stays deleted, and this change then meets its tombstone (SYNC-07).
         for (item in items.filter { it.table != SyncTable.PLANTS.stored }.distinctBy { it.table to it.localId }) {
-            val answer = answers.getValue(item.seq)
-            val row = answer.row
-            // Deleted together with the plant: bringing the plant back raises its version by one.
-            // A record deleted on its own stays deleted, and this change then meets its tombstone (SYNC-07).
-            if (row != null && row.isTombstone() && row.deletedAt() == answer.plant?.deletedAt()) {
-                dao.confirm(item.table, item.localId, row.version() + 1)
-            }
             dao.deleteItemsOf(item.table, item.localId)
             val table = SyncTable.entries.first { it.stored == item.table }
             if (item.op == SyncOp.DELETE.stored) database.queueDelete(table, plantId, item.localId) else database.queueChange(table, plantId, item.localId)

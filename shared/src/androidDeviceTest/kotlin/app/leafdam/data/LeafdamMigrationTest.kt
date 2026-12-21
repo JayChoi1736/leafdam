@@ -1132,7 +1132,7 @@ class LeafdamMigrationTest {
         assertEquals(LATEST_VERSION, userVersion())
         v10Tables.forEach { table ->
             val expected = when (table) {
-                "sync_queue" -> v10.getValue(table).map { it + "upsert" } // V11
+                "sync_queue" -> v10.getValue(table).map { it + "upsert" + null } // V11 op, V13 revived_version
                 "sync_rows" -> v10.getValue(table).map { it + null } // V12
                 else -> v10.getValue(table)
             }
@@ -1226,10 +1226,11 @@ class LeafdamMigrationTest {
         )
         v12.close()
 
-        // On disk every V11 value is unchanged, the queue's op included; sync_rows only gained object_path.
+        // On disk every V11 value is unchanged, the queue's op included; sync_rows only gained object_path,
+        // and the queue only an empty revived_version (V13).
         assertEquals(LATEST_VERSION, userVersion())
         v10Tables.forEach { table ->
-            val expected = if (table == "sync_rows") v11.getValue(table).map { it + null } else v11.getValue(table)
+            val expected = if (table == "sync_rows" || table == "sync_queue") v11.getValue(table).map { it + null } else v11.getValue(table)
             assertEquals(expected, rowsRaw(table), table)
         }
     }
@@ -1325,9 +1326,12 @@ class LeafdamMigrationTest {
         assertEquals("user-b/$photoServerId.jpg", v13.syncDao().row("growth_photos", "p-1")?.photoPath("user-b"))
         v13.close()
 
-        // On disk every V12 value is unchanged and the two new tables are empty.
+        // On disk every V12 value is unchanged, the queue gains only an empty revived_version, and the two new tables are empty.
         assertEquals(LATEST_VERSION, userVersion())
-        v10Tables.forEach { assertEquals(v12.getValue(it), rowsRaw(it), it) }
+        v10Tables.forEach { table ->
+            val expected = if (table == "sync_queue") v12.getValue(table).map { it + null } else v12.getValue(table)
+            assertEquals(expected, rowsRaw(table), table)
+        }
         careTables.forEach { assertEquals(0L, countRows(it), it) }
     }
 
