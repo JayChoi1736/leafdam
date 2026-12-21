@@ -47,7 +47,7 @@ enum class ConflictChoice {
 /**
  * Edit conflicts of the active partition and the user's pick (docs/sync-conflicts.md). Nothing is
  * merged: a pick takes one whole record, also when the two devices changed different fields of it.
- * Conflicts with a deleted record (CF-2) are not listed here.
+ * Conflicts with a deletion (CF-2, CF-3) are [DeleteConflicts].
  */
 class SyncConflicts(private val database: LeafdamDatabase) {
     private val dao = database.syncDao()
@@ -90,7 +90,7 @@ class SyncConflicts(private val database: LeafdamDatabase) {
         val answer = item.answer ?: return null
         val json = Json.parseToJsonElement(answer).jsonObject
         val row = json["row"] as? JsonObject ?: return null
-        if (row.isTombstone()) return null
+        if (row.isTombstone() || (json["plant"] as? JsonObject)?.isTombstone() == true) return null
         val theirs = try {
             rowValues(table, row)
         } catch (e: Exception) {
@@ -108,19 +108,20 @@ class SyncConflicts(private val database: LeafdamDatabase) {
             table = table,
             localId = item.localId,
             plantId = item.plantId,
-            mine = shown(mine, item),
-            theirs = shown(theirs, item),
+            mine = recordValuesOf(mine, item),
+            theirs = recordValuesOf(theirs, item),
             serverVersion = json.getValue("server_version").jsonPrimitive.long,
             answer = answer,
             serverValues = theirs,
         )
     }
+}
 
-    private fun shown(values: Any, item: SyncQueueEntity): RecordValues = when (values) {
-        is PlantEntity -> RecordValues.PlantValues(values.name, values.location)
-        is WateringScheduleEntity -> RecordValues.ScheduleValues(values.intervalDays, values.nextDueEpochDay)
-        is WateringEventEntity -> RecordValues.EventValues(values.copy(id = item.localId, plantId = item.plantId).toEvent())
-        is GrowthRecordEntity -> RecordValues.GrowthValues(values.epochDay, values.memo)
-        else -> error("unexpected values of ${item.table}")
-    }
+/** [values], a local or server row of [item]'s record, as the conflict screens show it. */
+internal fun recordValuesOf(values: Any, item: SyncQueueEntity): RecordValues = when (values) {
+    is PlantEntity -> RecordValues.PlantValues(values.name, values.location)
+    is WateringScheduleEntity -> RecordValues.ScheduleValues(values.intervalDays, values.nextDueEpochDay)
+    is WateringEventEntity -> RecordValues.EventValues(values.copy(id = item.localId, plantId = item.plantId).toEvent())
+    is GrowthRecordEntity -> RecordValues.GrowthValues(values.epochDay, values.memo)
+    else -> error("unexpected values of ${item.table}")
 }

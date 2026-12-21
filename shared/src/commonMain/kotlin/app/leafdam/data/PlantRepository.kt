@@ -40,4 +40,36 @@ class PlantRepository(private val database: LeafdamDatabase) {
 
     /** All plants of the active partition, oldest first. */
     suspend fun getAll(): List<Plant> = dao.getAll().map { Plant(it.id, it.name, it.location) }
+
+    /**
+     * Deletes plant [id] of the active partition with its schedule, watering history, growth records
+     * and photo metadata, in one transaction. For an account the deletion goes into its change queue
+     * there and reaches its other devices; the server keeps a tombstone (docs/sync-conflicts.md, CF-3).
+     * A plant with a record waiting on a conflict stays until that is resolved.
+     */
+    suspend fun delete(id: Long): PlantDeleteResult = database.write {
+        dao.getById(id) ?: return@write PlantDeleteResult.NotFound
+        if (database.syncDao().conflictUnder(id)) return@write PlantDeleteResult.WaitsForConflict
+        val pull = database.pullDao()
+        val photoIds = pull.photosOfPlant(id)
+        database.queuePlantDelete(id) // reads the records, so before they go
+        pull.deletePhotosOfPlant(id)
+        pull.deleteGrowthRecordsOfPlant(id)
+        pull.deleteEventsOfPlant(id)
+        pull.deleteSchedule(id)
+        pull.deletePlant(id)
+        PlantDeleteResult.Deleted(photoIds)
+    }
+}
+
+/** What [PlantRepository.delete] did. */
+sealed interface PlantDeleteResult {
+    /** Deleted with everything under it. The files of photos [photoIds] are the caller's to delete. */
+    data class Deleted(val photoIds: List<String>) : PlantDeleteResult
+
+    /** A change of the plant or of a record under it waits for the user's pick of a sync conflict; nothing changed. */
+    data object WaitsForConflict : PlantDeleteResult
+
+    /** No plant of the active partition has the id; nothing changed. */
+    data object NotFound : PlantDeleteResult
 }

@@ -367,7 +367,8 @@ class ChangeQueueTest {
             val failedAt = System.currentTimeMillis()
             withTimeout(20_000) { while (server.rowsOf("plants").size < 2) delay(100) }
             assertTrue(System.currentTimeMillis() - failedAt >= 9_000, "retried after the 10 s wait, not before")
-            assertEquals(emptyList(), db.items())
+            // The server keeps the row before its answer reaches the queue: wait for the queue to settle it.
+            withTimeout(5_000) { while (db.items().isNotEmpty()) delay(50) }
         } finally {
             scope.cancel()
         }

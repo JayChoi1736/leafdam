@@ -39,6 +39,7 @@ import app.leafdam.ui.ERROR_NEXT_IN
 import app.leafdam.ui.MESSAGE_PHOTO_DENIED
 import app.leafdam.ui.MESSAGE_PHOTO_MISSING
 import app.leafdam.ui.MESSAGE_PHOTO_UNREADABLE
+import app.leafdam.ui.plantDeleteQuestion
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -674,6 +675,46 @@ class MainActivityTest {
         text("growth-0").assertTextEquals("2027-01-10 · 수정됨", "물 300ml, 새 잎")
         tap("back")
         tap("plant-item-2")
+        text("growth-empty").assertIsDisplayed()
+    }
+
+    @Test
+    fun deletingAPlantAsksFirstAndTakesItsScheduleHistoryRecordsAndPhotosAway() {
+        launch()
+        addPlant("몬스테라", "거실")
+        addPlant("스투키", "")
+        setSchedule(1, "7", "0")
+        tap("done-1")
+        waitForTag("today-empty")
+        tap("plant-item-1")
+        tap("add-growth")
+        type("growth-memo", "새 잎")
+        answerPicked(insertImage())
+        tap("pick-photo")
+        waitForTag("growth-form-photo")
+        tap("save")
+        waitForTag("growth-photo-0")
+        assertEquals(1, keptPhotoFiles().size)
+
+        // The question names the plant and what goes with it; 그만두기 keeps everything.
+        tap("delete-plant")
+        text("delete-plant-question").assertTextEquals(plantDeleteQuestion("몬스테라"))
+        tap("dismiss-delete-plant")
+        waitForTag("history-0")
+        waitForTag("growth-0")
+
+        tap("delete-plant")
+        tap("confirm-delete-plant")
+        waitForTag("plant-item-2")
+        assertEquals(0, compose.onAllNodesWithTag("plant-item-1", useUnmergedTree = true).fetchSemanticsNodes().size)
+        assertEquals(emptyList<File>(), keptPhotoFiles())
+
+        // Gone after a restart too, and the other plant keeps nothing of it.
+        restart()
+        waitForTag("plant-item-2")
+        assertEquals(0, compose.onAllNodesWithTag("plant-item-1", useUnmergedTree = true).fetchSemanticsNodes().size)
+        tap("plant-item-2")
+        text("history-empty").assertIsDisplayed()
         text("growth-empty").assertIsDisplayed()
     }
 }

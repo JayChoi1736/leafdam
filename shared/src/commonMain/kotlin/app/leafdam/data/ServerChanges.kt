@@ -307,17 +307,23 @@ private fun <T> List<ServerRow<T>>.of(userId: String) = filter { it.userId == us
  * one this device last saw, and only when this device has no unsent change of it: such a row keeps
  * this device's value and known version, so its change still meets the server's version check
  * (CF-1, CF-2). A tombstone takes the row off this device and is never written back as a live row;
- * a deleted plant goes with everything under it, unless something under it waits to be sent. Rows
- * of another account, rows under a plant this device does not have for [userId], and rows already
- * known for another account are skipped. Nothing is queued: what came from the server is not sent back.
+ * a deleted plant goes with everything under it, unless something under it waits to be sent: then
+ * the plant and every record under it stay as they are until the user picks (CF-3). Rows of another
+ * account, rows under a plant this device does not have for [userId], and rows already known for
+ * another account are skipped. Nothing is queued: what came from the server is not sent back.
  */
-internal suspend fun LeafdamDatabase.applyServerRows(userId: String, rows: ServerSnapshot): PullResult = write {
+internal suspend fun LeafdamDatabase.applyServerRows(userId: String, rows: ServerSnapshot): PullResult = write { writeServerRows(userId, rows) }
+
+/** [applyServerRows] inside the caller's write transaction. */
+internal suspend fun LeafdamDatabase.writeServerRows(userId: String, rows: ServerSnapshot): PullResult {
     val sync = syncDao()
     val pull = pullDao()
     var written = 0
     var removed = 0
     var heldBack = 0
     val dropped = mutableListOf<String>()
+    // Plants the server deleted while this device still has something of them to send (CF-3).
+    val held = mutableSetOf<Long>()
 
     /** The local plant of [userId] that server plant [serverPlantId] is, or null. */
     suspend fun ownPlant(serverPlantId: String?): Long? = serverPlantId
@@ -336,6 +342,7 @@ internal suspend fun LeafdamDatabase.applyServerRows(userId: String, rows: Serve
             sync.plantOwner(local) != userId -> Unit
             row.deleted -> if (pull.anythingQueuedUnder(local)) {
                 heldBack++
+                held += local
             } else {
                 dropped += pull.photosOfPlant(local)
                 pull.forgetPlant(local)
@@ -358,7 +365,7 @@ internal suspend fun LeafdamDatabase.applyServerRows(userId: String, rows: Serve
 
     // One schedule per plant, keyed locally by the plant.
     for (row in rows.schedules.of(userId)) {
-        val plant = ownPlant(row.plantId) ?: continue
+        val plant = ownPlant(row.plantId)?.takeIf { it !in held } ?: continue
         val key = plant.toString()
         val known = sync.row(SyncTable.SCHEDULES.stored, key)
         when {
@@ -390,14 +397,14 @@ internal suspend fun LeafdamDatabase.applyServerRows(userId: String, rows: Serve
         val local = pull.localIdOf(table, row.id)
         if (local == null) {
             val plant = ownPlant(row.plantId)
-            if (row.deleted || plant == null) continue
+            if (row.deleted || plant == null || plant in held) continue
             val id = if (pull.eventPlant(row.id) == null) row.id else newUuid()
             pull.upsertEvent(row.entity.copy(id = id, plantId = plant))
             sync.insertRow(SyncRowEntity(table, id, row.id, row.version))
             written++
             continue
         }
-        val plant = pull.eventPlant(local) ?: continue
+        val plant = pull.eventPlant(local)?.takeIf { it !in held } ?: continue
         when {
             sync.plantOwner(plant) != userId -> Unit
             row.deleted -> if (pull.queued(table, local)) {
@@ -422,14 +429,14 @@ internal suspend fun LeafdamDatabase.applyServerRows(userId: String, rows: Serve
         val local = pull.localIdOf(table, row.id)
         if (local == null) {
             val plant = ownPlant(row.plantId)
-            if (row.deleted || plant == null) continue
+            if (row.deleted || plant == null || plant in held) continue
             val id = if (pull.growthRecordPlant(row.id) == null) row.id else newUuid()
             pull.upsertGrowthRecord(row.entity.copy(id = id, plantId = plant))
             sync.insertRow(SyncRowEntity(table, id, row.id, row.version))
             written++
             continue
         }
-        val plant = pull.growthRecordPlant(local) ?: continue
+        val plant = pull.growthRecordPlant(local)?.takeIf { it !in held } ?: continue
         when {
             sync.plantOwner(plant) != userId -> Unit
             row.deleted -> if (pull.queued(table, local) || pull.photoQueuedOf(local)) {
@@ -456,14 +463,14 @@ internal suspend fun LeafdamDatabase.applyServerRows(userId: String, rows: Serve
     // and the file is fetched afterwards (ChangeQueue.fetchPhotos) from the path its metadata names, which
     // for a photo recorded before the photo storage migration may be other than <user_id>/<photo id>.
     // One photo per record, as on the server: tombstones go first, so a photo replaced elsewhere makes
-    // room for its successor.
+    // room for its successor. Photos of a plant held for the user's pick stay as they are (CF-3).
     for (row in rows.photos.of(userId).sortedByDescending { it.deleted }) {
         val table = SyncTable.PHOTOS.stored
         val local = pull.localIdOf(table, row.id)
         if (local == null) {
             if (row.deleted || !row.entity.uploaded) continue
             val record = pull.localIdOf(SyncTable.GROWTH_RECORDS.stored, row.entity.recordId)
-                ?.takeIf { id -> pull.growthRecordPlant(id)?.let { sync.plantOwner(it) } == userId } ?: continue
+                ?.takeIf { id -> pull.growthRecordPlant(id)?.let { sync.plantOwner(it) == userId && it !in held } == true } ?: continue
             if (pull.photosOfRecord(record).isNotEmpty()) {
                 heldBack++ // this device put another photo on the record and has not sent it yet
                 continue
@@ -475,7 +482,7 @@ internal suspend fun LeafdamDatabase.applyServerRows(userId: String, rows: Serve
             continue
         }
         val photo = pull.photo(local) ?: continue // removed here; its removal waits to be sent
-        val plant = pull.growthRecordPlant(photo.recordId) ?: continue
+        val plant = pull.growthRecordPlant(photo.recordId)?.takeIf { it !in held } ?: continue
         when {
             sync.plantOwner(plant) != userId -> Unit
             row.deleted -> if (pull.queued(table, local)) {
@@ -495,5 +502,5 @@ internal suspend fun LeafdamDatabase.applyServerRows(userId: String, rows: Serve
             }
         }
     }
-    PullResult(written, removed, heldBack, dropped)
+    return PullResult(written, removed, heldBack, dropped)
 }

@@ -59,17 +59,17 @@ insert into auth.users (id, email, aud, role) values
 -- The function and its record table.
 -- ---------------------------------------------------------------------------------------------
 
-select has_function('public', 'sync_write', array['uuid', 'text', 'text', 'bigint', 'jsonb'],
+select has_function('public', 'sync_write', array['uuid', 'text', 'text', 'bigint', 'jsonb', 'jsonb'],
   'rpc/sync_write exists');
 
 select is(
   (select prosecdef and proconfig = array['search_path=""'] from pg_proc
-    where oid = 'public.sync_write(uuid,text,text,bigint,jsonb)'::regprocedure),
+    where oid = 'public.sync_write(uuid,text,text,bigint,jsonb,jsonb)'::regprocedure),
   true, 'sync_write runs as its owner with an empty search_path');
 
 select is(
-  array[has_function_privilege('authenticated', 'public.sync_write(uuid,text,text,bigint,jsonb)', 'execute'),
-        has_function_privilege('anon', 'public.sync_write(uuid,text,text,bigint,jsonb)', 'execute')],
+  array[has_function_privilege('authenticated', 'public.sync_write(uuid,text,text,bigint,jsonb,jsonb)', 'execute'),
+        has_function_privilege('anon', 'public.sync_write(uuid,text,text,bigint,jsonb,jsonb)', 'execute')],
   array[true, false], 'signed-in users may call sync_write, signed-out requests may not');
 
 select is(
