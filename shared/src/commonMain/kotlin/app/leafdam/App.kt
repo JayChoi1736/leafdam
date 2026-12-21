@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.leafdam.auth.Accounts
 import app.leafdam.auth.GoogleIdTokens
+import app.leafdam.data.AccountExports
 import app.leafdam.data.AccountPartitions
 import app.leafdam.data.CareCompletion
 import app.leafdam.data.CareRepository
@@ -96,6 +97,7 @@ import app.leafdam.data.WateringRepository
 import app.leafdam.data.WateringSchedule
 import app.leafdam.data.WateringScheduleRepository
 import app.leafdam.data.dueAfterIfKind
+import app.leafdam.data.exportFileName
 import app.leafdam.data.syncStatuses
 import app.leafdam.schedule.CareTask
 import app.leafdam.schedule.DueStatus
@@ -156,6 +158,7 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlin.random.Random
 import kotlin.time.Clock
 import kotlinx.coroutines.launch
+import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
 
 const val APP_NAME = "잎담"
@@ -319,6 +322,9 @@ internal val ErrorStyle = TextStyle(fontSize = 15.sp, color = ErrorColor)
  * [unsent] counts and sends an account's waiting changes before it signs out (CF-5). Records the
  * server has not confirmed yet say so under them, and the line goes away once they are sent
  * (docs/sync-push.md).
+ *
+ * [exports] saves the signed-in account's records as one ZIP where the user picks
+ * (docs/export-format.md); the account screen suggests a file name with [today]'s date. Null hides it.
  */
 @Composable
 fun App(
@@ -332,6 +338,7 @@ fun App(
     accounts: Accounts? = null,
     google: GoogleIdTokens? = null,
     unsent: UnsentChanges = UnsentChanges.None,
+    exports: AccountExports? = null,
 ) {
     val plants = remember(database) { PlantRepository(database) }
     val schedules = remember(database) { WateringScheduleRepository(database) }
@@ -369,7 +376,10 @@ fun App(
     ) {
         val screen = navigator.current
         if (screen == Screen.Account) {
-            AccountScreen(accounts, google, navigator, partitions, unsent, forgetDeleted)
+            AccountScreen(
+                accounts, google, navigator, partitions, unsent, forgetDeleted,
+                exports, exportFileName(LocalDate.fromEpochDays(today.epochDay)),
+            )
             return@Box
         }
         // A switch reached the screen: nothing of the last partition's screens is drawn again.

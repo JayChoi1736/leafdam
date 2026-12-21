@@ -2,6 +2,7 @@ package app.leafdam.ui
 
 import app.leafdam.auth.AuthProblem
 import app.leafdam.auth.ReauthAccount
+import app.leafdam.data.ExportOutcome
 
 const val ERROR_EMAIL = "이메일 주소를 확인해 주세요. 예: name@example.com"
 const val ERROR_PASSWORD = "비밀번호는 6자 이상이어야 해요."
@@ -72,6 +73,17 @@ const val WITHDRAW_REAUTH_GOOGLE =
 fun withdrawProblemMessage(problem: AuthProblem, email: String?): String = when (problem) {
     AuthProblem.OtherAccount -> "다른 계정이에요. 탈퇴하지 않았어요. ${email ?: "지금 로그인한"} 계정으로 확인해 주세요."
     else -> authProblemMessage(problem, "탈퇴")
+}
+
+/** Under "기록 내보내기" (docs/export-format.md): what goes into the file and that it goes nowhere else. */
+const val NOTE_EXPORT = "식물, 일정, 물주기·비료·분갈이 이력, 성장 기록과 사진을 ZIP 파일 하나로 저장해요. 고른 위치에만 저장하고 어디로도 보내지 않아요."
+const val MESSAGE_EXPORT_FAILED = "내보내지 못했어요. 기록은 그대로예요. 다시 시도해 주세요."
+
+/** What the account screen says after an export. */
+fun exportMessage(outcome: ExportOutcome): String = when (outcome) {
+    is ExportOutcome.Saved -> "기록을 내보냈어요. 식물 ${outcome.plants}개, 사진 ${outcome.photos}장." +
+        if (outcome.missingPhotos > 0) " 이 기기에 파일이 없는 사진 ${outcome.missingPhotos}장은 빠졌어요." else ""
+    ExportOutcome.Failed -> MESSAGE_EXPORT_FAILED
 }
 
 /** [action]: "로그인" or "가입". */

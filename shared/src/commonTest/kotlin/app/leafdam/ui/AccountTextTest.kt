@@ -3,6 +3,7 @@ package app.leafdam.ui
 import app.leafdam.auth.AuthProblem
 import app.leafdam.auth.ReauthAccount
 import app.leafdam.auth.ServerConfig
+import app.leafdam.data.ExportOutcome
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -57,6 +58,19 @@ class AccountTextTest {
         // Signing out hides the account's records; it never says they are gone or still on screen.
         assertTrue("다시 로그인하면 보여요" in MESSAGE_SIGNED_OUT)
         assertFalse(KEPT_LOCAL in MESSAGE_SIGNED_OUT)
+    }
+
+    @Test
+    fun exportSaysWhatWasSavedAndWhichPhotosWereLeftOut() {
+        assertEquals("기록을 내보냈어요. 식물 2개, 사진 3장.", exportMessage(ExportOutcome.Saved(plants = 2, photos = 3, missingPhotos = 0)))
+        assertEquals(
+            "기록을 내보냈어요. 식물 1개, 사진 1장. 이 기기에 파일이 없는 사진 2장은 빠졌어요.",
+            exportMessage(ExportOutcome.Saved(plants = 1, photos = 1, missingPhotos = 2)),
+        )
+        assertEquals("기록을 내보냈어요. 식물 0개, 사진 0장.", exportMessage(ExportOutcome.Saved(0, 0, 0)))
+        assertEquals(MESSAGE_EXPORT_FAILED, exportMessage(ExportOutcome.Failed))
+        assertEquals("내보내지 못했어요. 기록은 그대로예요. 다시 시도해 주세요.", MESSAGE_EXPORT_FAILED)
+        assertTrue("어디로도 보내지 않아요" in NOTE_EXPORT)
     }
 
     @Test
