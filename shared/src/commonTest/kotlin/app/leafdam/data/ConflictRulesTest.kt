@@ -32,34 +32,60 @@ class ConflictRulesTest {
         val a = event("a", "2027-01-12T01:00:00Z", "2027-01-12")
         val b = event("b", "2027-01-12T01:05:00Z", "2027-01-12")
         val earlier = event("c", "2027-01-05T01:00:00Z", "2027-01-05")
-        val days = sameDayCompletions(listOf(b, earlier, a))
+        val days = sameDayCompletions(listOf(b, earlier, a), emptyMap())
         assertEquals(listOf(SameDayCompletions(day("2027-01-12"), listOf(a, b))), days, "history in any order, oldest first")
         assertEquals(b, days.single().repeat)
     }
 
     @Test
-    fun theSameInstantOrdersByIdSoEveryDeviceDeletesTheSameOne() {
+    fun theSameInstantOrdersByServerIdSoBothDevicesDeleteTheSameOne() {
+        // The same two records of one millisecond as each device keeps them: its own one under its
+        // local id ("w-…", after every server id), the other device's under its server id.
+        val first = "30000000-0000-4000-8000-00000000000a"
+        val second = "30000000-0000-4000-8000-00000000000b"
+        val at = "2027-01-12T01:00:00.123Z"
+        val deviceA = listOf(event("w-1-20830-1799708400123-101", at, "2027-01-12"), event(second, at, "2027-01-12"))
+        val idsA = mapOf("w-1-20830-1799708400123-101" to first, second to second)
+        val deviceB = listOf(event(first, at, "2027-01-12"), event("w-1-20830-1799708400123-202", at, "2027-01-12"))
+        val idsB = mapOf(first to first, "w-1-20830-1799708400123-202" to second)
+
+        for (order in listOf<(List<WateringEvent>) -> List<WateringEvent>>({ it }, { it.reversed() })) {
+            val repeatA = sameDayCompletions(order(deviceA), idsA).single().repeat
+            val repeatB = sameDayCompletions(order(deviceB), idsB).single().repeat
+            assertEquals(second, idsA.getValue(repeatA.id), "device A deletes the other device's record")
+            assertEquals(second, idsB.getValue(repeatB.id), "device B deletes its own: the same server row")
+        }
+        assertEquals(
+            listOf(first, second),
+            sameDayCompletions(deviceA, idsA).single().events.map { idsA.getValue(it.id) },
+            "the one left is the same on both",
+        )
+    }
+
+    @Test
+    fun withoutServerIdsTheSameInstantOrdersByLocalId() {
         val x = event("x", "2027-01-12T01:00:00Z", "2027-01-12")
         val y = event("y", "2027-01-12T01:00:00Z", "2027-01-12")
-        assertEquals(y, sameDayCompletions(listOf(y, x)).single().repeat)
-        assertEquals(y, sameDayCompletions(listOf(x, y)).single().repeat)
+        assertEquals(y, sameDayCompletions(listOf(y, x), emptyMap()).single().repeat)
+        assertEquals(y, sameDayCompletions(listOf(x, y), emptyMap()).single().repeat)
     }
 
     @Test
     fun onlyActiveCompletionsWithAFixedDateCount() {
         val done = event("done", "2027-01-12T01:00:00Z", "2027-01-12")
-        assertEquals(emptyList(), sameDayCompletions(listOf(done, event("c", "2027-01-12T02:00:00Z", "2027-01-12", canceledAt = 1))))
-        assertEquals(emptyList(), sameDayCompletions(listOf(done, event("s", "2027-01-12T02:00:00Z", "2027-01-12", SNOOZED))))
-        assertEquals(emptyList(), sameDayCompletions(listOf(done, event("k", "2027-01-12T02:00:00Z", "2027-01-12", SKIPPED))))
-        assertEquals(emptyList(), sameDayCompletions(listOf(done, event("next", "2027-01-12T16:00:00Z", "2027-01-13"))))
+        fun days(other: WateringEvent) = sameDayCompletions(listOf(done, other), emptyMap())
+        assertEquals(emptyList(), days(event("c", "2027-01-12T02:00:00Z", "2027-01-12", canceledAt = 1)))
+        assertEquals(emptyList(), days(event("s", "2027-01-12T02:00:00Z", "2027-01-12", SNOOZED)))
+        assertEquals(emptyList(), days(event("k", "2027-01-12T02:00:00Z", "2027-01-12", SKIPPED)))
+        assertEquals(emptyList(), days(event("next", "2027-01-12T16:00:00Z", "2027-01-13")))
         val legacy = WateringEvent("old", 1, COMPLETED, Instant.parse("2027-01-12T02:00:00Z").toEpochMilliseconds(), RecordedDate.Legacy)
-        assertEquals(emptyList(), sameDayCompletions(listOf(done, legacy)), "a legacy date is not fixed, so it is no repeat")
+        assertEquals(emptyList(), days(legacy), "a legacy date is not fixed, so it is no repeat")
     }
 
     @Test
     fun threeDevicesOnOneDayMakeOneDayOfThree() {
         val events = listOf("1", "2", "3").map { event(it, "2027-01-12T0$it:00:00Z", "2027-01-12") }
-        val days = sameDayCompletions(events.reversed())
+        val days = sameDayCompletions(events.reversed(), emptyMap())
         assertEquals(1, days.size)
         assertEquals(events, days.single().events)
         assertEquals("3", days.single().repeat.id)

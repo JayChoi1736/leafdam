@@ -100,16 +100,23 @@ sealed interface EditResult {
 /**
  * CF-4: a day of a plant's history with more than one completion that is not canceled, by the fixed
  * recorded date (WD-2). Two devices that both watered the plant offline that day keep both records
- * (SYNC-05). [events] are oldest first; [repeat] is the latest, the one "하나 지우기" deletes.
+ * (SYNC-05). [events] are oldest first; [repeat] is the latest, the one "하나 지우기" deletes. Every
+ * device of the account orders them the same way, so two devices that each delete one delete the
+ * same record and one is left.
  */
 data class SameDayCompletions(val epochDay: Long, val events: List<WateringEvent>) {
     val repeat: WateringEvent get() = events.last()
 }
 
-/** The days of [history] (any order) with two or more active completions, oldest day first. */
-fun sameDayCompletions(history: List<WateringEvent>): List<SameDayCompletions> = history
+/**
+ * The days of [history] (any order) with two or more active completions, oldest day first. Records
+ * of the same instant order by server id ([serverIds], local id to server id): the local id is not
+ * the same on every device (the device that made a record keys it `w-…`, the others mostly by its
+ * server id). A record with no server id (no account, so on this device only) orders by local id.
+ */
+internal fun sameDayCompletions(history: List<WateringEvent>, serverIds: Map<String, String>): List<SameDayCompletions> = history
     .filter { it.kind == WateringEventKind.COMPLETED && !it.isCanceled && it.recordedDate is RecordedDate.Fixed }
-    .sortedWith(compareBy<WateringEvent> { it.occurredAtEpochMillis }.thenBy { it.id })
+    .sortedWith(compareBy<WateringEvent> { it.occurredAtEpochMillis }.thenBy { serverIds[it.id] ?: it.id })
     .groupBy { (it.recordedDate as RecordedDate.Fixed).epochDay }
     .filterValues { it.size > 1 }
     .map { (day, events) -> SameDayCompletions(day, events) }
@@ -255,6 +262,12 @@ class WateringRepository(private val database: LeafdamDatabase) {
     /** Watering history of [plantId], every kind, canceled ones included, oldest first by instant. */
     suspend fun historyFor(plantId: Long): List<WateringEvent> = dao.getForPlant(plantId).map { it.toEvent() }
 
+    /** The CF-4 days of [plantId]'s history ([sameDayCompletions]), in the order every device of the account shares. */
+    suspend fun sameDayCompletionsFor(plantId: Long): List<SameDayCompletions> = sameDayCompletions(
+        historyFor(plantId),
+        database.syncDao().rowsOfEvents(plantId).associate { it.localId to it.serverId },
+    )
+
     /**
      * CF-4 "하나 지우기": deletes completion [eventId] when another completion of the same plant that
      * is not canceled stays on the same recorded day ([sameDayCompletions]), so that day keeps one.
@@ -264,7 +277,7 @@ class WateringRepository(private val database: LeafdamDatabase) {
      */
     suspend fun deleteRepeat(eventId: String): DeleteRepeatResult = database.write {
         val event = dao.getById(eventId) ?: return@write DeleteRepeatResult.NOT_A_REPEAT
-        val repeats = sameDayCompletions(dao.getForPlant(event.plantId).map { it.toEvent() })
+        val repeats = sameDayCompletionsFor(event.plantId)
         if (repeats.none { day -> day.events.any { it.id == eventId } }) return@write DeleteRepeatResult.NOT_A_REPEAT
         val queued = database.syncDao().itemsOf(SyncTable.CARE_EVENTS.stored, eventId)
         if (queued.any { it.state == SyncState.CONFLICT.stored }) return@write DeleteRepeatResult.WAITS_FOR_CONFLICT

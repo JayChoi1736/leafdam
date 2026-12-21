@@ -22,6 +22,7 @@ import app.leafdam.auth.ServerConfig
 import app.leafdam.data.AccountPartitions
 import app.leafdam.data.ChangeQueue
 import app.leafdam.data.CloseResult
+import app.leafdam.data.DeleteRepeatResult
 import app.leafdam.data.GrowthRepository
 import app.leafdam.data.GrowthSaveResult
 import app.leafdam.data.LEAFDAM_DATABASE_FILE
@@ -35,7 +36,6 @@ import app.leafdam.data.WateringEventKind
 import app.leafdam.data.WateringRepository
 import app.leafdam.data.WateringScheduleRepository
 import app.leafdam.data.buildLeafdamDatabase
-import app.leafdam.data.sameDayCompletions
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -60,7 +60,9 @@ private val NOTHING = PullResult(written = 0, removed = 0, heldBack = 0, dropped
  * X changes the same record in real airplane mode and comes back later, so only X shows 충돌 and
  * the conflict screen; the value picked there (the other device's, then X's own) ends up the same
  * on X, Y and the server. CF-4, SYNC-05: both complete the same watering offline, both keep two
- * records with the same-day notice, and "하나 지우기" on X leaves one on X, Y and the server. Needs
+ * records with the same-day notice, and "하나 지우기" on X leaves one on X, Y and the server; when
+ * the two records share one millisecond and X and Y each delete one before hearing of the other,
+ * they delete the same one and one is still left everywhere. Needs
  * server settings in the build; scripts/e2e_local.sh provides them and fails on a skip.
  */
 class ConflictLocalSupabaseTest {
@@ -349,10 +351,87 @@ class ConflictLocalSupabaseTest {
             val plant = PlantRepository(y.db).getAll().single()
             val history = WateringRepository(y.db).historyFor(plant.id)
             assertEquals(1, history.size)
-            assertEquals(emptyList<Any>(), sameDayCompletions(history))
+            assertEquals(emptyList<Any>(), WateringRepository(y.db).sameDayCompletionsFor(plant.id))
             assertEquals(0, y.queue.count(userA))
         }
         val events = LocalSupabase.ownRows(token).getJSONArray("care_events").objects()
         assertEquals("both records stay on the server, one as a tombstone", 2, events.size)
+    }
+
+    @Test
+    fun bothDevicesDeletingOneOfTwoCompletionsOfTheSameMillisecondLeaveTheSameOneEverywhere() {
+        val (email, token, userA) = signInOnTheAppWithAPlant("same-ms")
+        tap("edit-schedule")
+        type("schedule-interval", "7")
+        type("schedule-next-in", "0")
+        tap("save")
+        awaitTag("detail-next-due")
+        listOf("sync-detail-plant", "sync-schedule").forEach { awaitNoTag(it, 60_000) }
+        tap("back")
+
+        val y = Device().also { device = it }
+        val yWatering = WateringRepository(y.db)
+        val yPlant = runBlocking {
+            y.signIn(email, userA)
+            assertEquals(NOTHING.copy(written = 2), y.queue.pull(userA))
+            PlantRepository(y.db).getAll().single().id
+        }
+
+        // SYNC-05 at the very same millisecond: X completes and sends; Y, which has not read it,
+        // completes the same watering at X's instant and sends too. Each device keys its own record
+        // "w-…" and the other's by its server id, so local ids order the two differently on each.
+        tap("done-1")
+        awaitTag("today-empty")
+        awaitNoTag("sync-plant-1", 60_000)
+        val appWatering = WateringRepository(LeafdamEnvironment.database(context))
+        val instant = runBlocking { appWatering.historyFor(1).single().occurredAtEpochMillis }
+        runBlocking {
+            val due = WateringScheduleRepository(y.db).scheduleFor(yPlant)!!.nextDueEpochDay
+            val closed = yWatering.close(yPlant, due, WateringEventKind.COMPLETED, "w-y-${UUID.randomUUID()}", instant, TimeZone.currentSystemDefault())
+            assertTrue(closed is CloseResult.Closed)
+            assertEquals("the same schedule date on both is nothing to pick", 0, y.queue.send(userA))
+            assertEquals(NOTHING.copy(written = 1), y.queue.pull(userA))
+        }
+        val both = LocalSupabase.ownRows(token).getJSONArray("care_events").objects()
+        assertEquals(2, both.size)
+        assertEquals("one millisecond", 1, both.map { it.getString("occurred_at") }.distinct().size)
+
+        // X reads Y's record on its next connection and shows the two with the notice.
+        airplaneMode(true)
+        airplaneMode(false)
+        tap("plant-item-1")
+        awaitText("same-day-0", "같은 날 두 번 기록됨", timeout = 60_000)
+        awaitTag("history-1")
+
+        // Both delete one while neither knows of the other's deletion: X in airplane mode, Y not sending yet.
+        airplaneMode(true)
+        tap("delete-repeat-0")
+        tap("confirm-delete-repeat")
+        awaitNoTag("same-day-0")
+        awaitNoTag("history-1")
+        runBlocking {
+            val repeat = yWatering.sameDayCompletionsFor(yPlant).single().repeat
+            assertEquals(DeleteRepeatResult.DELETED, yWatering.deleteRepeat(repeat.id))
+        }
+        airplaneMode(false)
+        val tombstones = { LocalSupabase.ownRows(token).getJSONArray("care_events").objects().filterNot { it.isNull("deleted_at") } }
+        compose.waitUntil(60_000) { tombstones().size == 1 }
+        runBlocking { assertEquals("the same row is already deleted there: nothing to choose", 0, y.queue.send(userA)) }
+
+        // One completion is left on the server, on X and on Y, and it is the same one: the earlier by server id.
+        val events = LocalSupabase.ownRows(token).getJSONArray("care_events").objects()
+        val live = events.filter { it.isNull("deleted_at") }.map { it.getString("id") }
+        val deleted = tombstones().map { it.getString("id") }
+        assertEquals(1, live.size)
+        assertEquals(1, deleted.size)
+        assertTrue("the later server id is the one deleted", live.single() < deleted.single())
+        runBlocking {
+            assertEquals(NOTHING, y.queue.pull(userA))
+            assertEquals(0, y.queue.count(userA))
+            val kept = listOf(appWatering.historyFor(1).single().id, yWatering.historyFor(yPlant).single().id)
+            assertTrue("X and Y keep the server's row: $kept, ${live.single()}", live.single() in kept)
+        }
+        awaitTag("history-0")
+        assertEquals(0, compose.onAllNodesWithTag("same-day-0", useUnmergedTree = true).fetchSemanticsNodes().size)
     }
 }

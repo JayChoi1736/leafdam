@@ -287,7 +287,7 @@ class SyncConflictsTest {
         assertEquals(NOTHING.copy(written = 1), one.pull())
         assertEquals(one.picture(), two.picture())
         for ((device, plant) in listOf(one to plant1, two to plant2)) {
-            val day = sameDayCompletions(device.watering.historyFor(plant.id)).single()
+            val day = device.watering.sameDayCompletionsFor(plant.id).single()
             assertEquals(due, day.epochDay)
             assertEquals(
                 listOf(one.serverIdOf("care_events", "w-a"), two.serverIdOf("care_events", "w-b")),
@@ -297,7 +297,7 @@ class SyncConflictsTest {
         }
 
         // "하나 지우기" on device two deletes the later one; the deletion goes out and device one takes it off too.
-        val repeat = two.watering.historyFor(plant2.id).let(::sameDayCompletions).single().repeat
+        val repeat = two.watering.sameDayCompletionsFor(plant2.id).single().repeat
         assertEquals("w-b", repeat.id)
         assertEquals(DeleteRepeatResult.DELETED, two.watering.deleteRepeat(repeat.id))
         assertEquals(DeleteRepeatResult.NOT_A_REPEAT, two.watering.deleteRepeat(two.watering.historyFor(plant2.id).single().id))
@@ -312,9 +312,62 @@ class SyncConflictsTest {
         assertEquals(NOTHING, two.pull())
         assertEquals(one.picture(), two.picture())
         assertEquals(listOf("w-a"), one.watering.historyFor(plant1.id).map { it.id })
-        assertEquals(emptyList(), sameDayCompletions(one.watering.historyFor(plant1.id)))
+        assertEquals(emptyList(), one.watering.sameDayCompletionsFor(plant1.id))
         assertEquals(due + 7, one.schedules.scheduleFor(plant1.id)?.nextDueEpochDay, "the schedule stays")
         assertEquals("w-a", one.watering.editableEvent(plant1.id)?.id, "the one left can still be corrected")
+        assertEquals(0, one.queue.count(A) + two.queue.count(A))
+    }
+
+    @Test
+    fun twoDevicesEachDeletingOneOfTwoCompletionsOfTheSameMillisecondLeaveTheSameOneEverywhere() = runBlocking {
+        val (one, two) = twoDevices { schedules.save(WateringSchedule(it.id, 7, due)) }
+        val plant1 = one.plant()
+        val plant2 = two.plant()
+
+        // SYNC-05 at the very same millisecond. Each device keeps its own record under "w-…" and the
+        // other device's under its server id, so the local ids order the two differently on each.
+        one.client.reachable = false
+        two.client.reachable = false
+        assertIs<CloseResult.Closed>(one.watering.close(plant1.id, due, COMPLETED, "w-a", now, seoul))
+        assertIs<CloseResult.Closed>(two.watering.close(plant2.id, due, COMPLETED, "w-b", now, seoul))
+        one.client.reachable = true
+        two.client.reachable = true
+        assertEquals(0, one.queue.send(A))
+        assertEquals(0, two.queue.send(A))
+        assertEquals(NOTHING.copy(written = 1), one.pull())
+        assertEquals(NOTHING.copy(written = 1), two.pull())
+        assertEquals(one.picture(), two.picture())
+        suspend fun Device.order(plant: Plant) =
+            watering.sameDayCompletionsFor(plant.id).single().events.map { serverIdOf("care_events", it.id) }
+        val serverIds = one.order(plant1)
+        assertEquals(serverIds, two.order(plant2), "both devices list the two in one order")
+        assertEquals(serverIds.sorted(), serverIds, "the same instant goes by server id")
+
+        // Both offline, each deletes the record "하나 지우기" names, before it hears of the other's deletion.
+        one.client.reachable = false
+        two.client.reachable = false
+        for ((device, plant) in listOf(one to plant1, two to plant2)) {
+            val repeat = device.watering.sameDayCompletionsFor(plant.id).single().repeat
+            assertEquals(serverIds.last(), device.serverIdOf("care_events", repeat.id))
+            assertEquals(DeleteRepeatResult.DELETED, device.watering.deleteRepeat(repeat.id))
+        }
+        one.client.reachable = true
+        two.client.reachable = true
+        assertEquals(0, one.queue.send(A))
+        assertEquals(0, two.queue.send(A), "the same row is already deleted there: nothing to choose")
+        assertEquals(emptyList(), two.conflicts.forPlant(plant2.id))
+
+        // One completion is left on the server and on both devices, and it is the same one.
+        val events = server.rowsOf("care_events")
+        assertEquals(listOf(serverIds.first()), events.filter { it["deleted_at"] is JsonNull }.map { it.text("id") })
+        assertEquals(listOf(serverIds.last()), events.filter { it["deleted_at"] !is JsonNull }.map { it.text("id") })
+        assertEquals(NOTHING, one.pull())
+        assertEquals(NOTHING, two.pull())
+        assertEquals(one.picture(), two.picture())
+        for ((device, plant) in listOf(one to plant1, two to plant2)) {
+            assertEquals(listOf(serverIds.first()), device.watering.historyFor(plant.id).map { device.serverIdOf("care_events", it.id) })
+            assertEquals(emptyList(), device.watering.sameDayCompletionsFor(plant.id))
+        }
         assertEquals(0, one.queue.count(A) + two.queue.count(A))
     }
 

@@ -73,6 +73,7 @@ import app.leafdam.data.Partition
 import app.leafdam.data.PhotoPick
 import app.leafdam.data.Plant
 import app.leafdam.data.PlantRepository
+import app.leafdam.data.SameDayCompletions
 import app.leafdam.data.SyncConflicts
 import app.leafdam.data.SyncState
 import app.leafdam.data.SyncStatuses
@@ -86,7 +87,6 @@ import app.leafdam.data.WateringRepository
 import app.leafdam.data.WateringSchedule
 import app.leafdam.data.WateringScheduleRepository
 import app.leafdam.data.dueAfterIfKind
-import app.leafdam.data.sameDayCompletions
 import app.leafdam.data.syncStatuses
 import app.leafdam.schedule.DueStatus
 import app.leafdam.schedule.TodayTask
@@ -470,6 +470,7 @@ private data class DetailData(
     val plant: Plant?,
     val schedule: WateringSchedule?,
     val history: List<WateringEvent>,
+    val sameDay: List<SameDayCompletions>,
     val editable: WateringEvent?,
     val growth: List<GrowthRecord>,
 )
@@ -494,6 +495,7 @@ private fun PlantDetailScreen(
             plants.get(plantId),
             schedules.scheduleFor(plantId),
             watering.historyFor(plantId).asReversed(),
+            watering.sameDayCompletionsFor(plantId),
             watering.editableEvent(plantId),
             growth.recordsFor(plantId),
         )
@@ -576,7 +578,7 @@ private fun PlantDetailScreen(
                 SyncLine(sync.event(event.id), "sync-history-$index")
             }
             // CF-4: both completions stay; the user may delete one of them.
-            sameDayCompletions(data.history).forEachIndexed { index, day ->
+            data.sameDay.forEachIndexed { index, day ->
                 BasicText(sameDayNotice(day), Modifier.testTag("same-day-$index"), style = BodyStyle.copy(fontWeight = FontWeight.Bold))
                 if (pendingRepeat == day.repeat.id) {
                     BasicText(sameDayDeleteQuestion(day, today.zone), Modifier.testTag("delete-repeat-question"), style = BodyStyle)

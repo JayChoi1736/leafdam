@@ -123,6 +123,13 @@ internal interface SyncDao {
     @Query("SELECT * FROM sync_rows WHERE table_name = :table AND local_id = :localId")
     suspend fun row(table: String, localId: String): SyncRowEntity?
 
+    /** The server ids of plant [plantId]'s watering records (CF-4 order). */
+    @Query(
+        "SELECT * FROM sync_rows WHERE table_name = 'care_events' " +
+            "AND local_id IN (SELECT id FROM watering_events WHERE plant_id = :plantId)",
+    )
+    suspend fun rowsOfEvents(plantId: Long): List<SyncRowEntity>
+
     @Insert
     suspend fun insertRow(row: SyncRowEntity)
 
