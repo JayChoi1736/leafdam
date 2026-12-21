@@ -70,8 +70,9 @@ import org.junit.Test
  * tables and Y; Y's cancel and Y's plant deletion (which carries the care rows as `children`) reach
  * the server and X; another account reads none of it. A third client Z deletes a plant that Y then
  * brings back (CF-3): the plant reaches the server before the care Y saved after the conflict, a
- * refusal whose answer was lost does not come back as a conflict, and a schedule Y changed while the
- * conflict waited goes on the version the plant's return gave it. Needs
+ * refusal whose answer was lost does not come back as a conflict, a schedule Y changed while the
+ * conflict waited goes on the version the plant's return gave it, and the recorded answer of a write
+ * whose answer was lost does not take that version back. Needs
  * server settings in the build; scripts/e2e_local.sh provides them and fails on a skip.
  */
 class CareLocalSupabaseTest {
@@ -497,5 +498,51 @@ class CareLocalSupabaseTest {
             assertEquals(listOf("plants", "repotting_schedules", "fertilizing_schedules"), yBringsThePlantBack(y, plantY, userA))
         }
         bothHaveTheSchedules(token, z, y, userA, repotting = 730)
+    }
+
+    // CF-3 on the server's rules (QA on af642f1): Y's repotting write of 365 is written and its answer is lost;
+    // Z gets it and deletes the plant. Y's fertilizing change meets the deletion while the 365 waits for its
+    // retry, then Y changes the schedule to 730 and brings the plant back once. The resend gets its recorded
+    // answer (applied, the version before the deletion), which must not take back the version the plant's
+    // return gave the schedule: the 730 goes with no conflict on the server's next version.
+    @Test
+    fun aScheduleChangedAgainAfterAWriteWhoseAnswerWasLostGoesAfterThePlantIsBack() {
+        val (email, token, userA) = newAccount("care-applied")
+        val today = java.time.LocalDate.now().toEpochDay()
+        val z = Device(otherDeviceFile).also { devices += it }
+        val y = Device(deviceFile).also { devices += it }
+        val written = runBlocking {
+            z.signIn(email, userA)
+            y.signIn(email, userA)
+            val plantZ = PlantRepository(z.db).add("몬스테라", "거실")
+            CareRepository(z.db).saveSchedule(CareSchedule(plantZ.id, CareType.FERTILIZING, 30, today))
+            assertEquals(0, z.queue.send(userA))
+            y.queue.pull(userA)
+            val plantY = PlantRepository(y.db).getAll().single().id
+            CareRepository(y.db).saveSchedule(CareSchedule(plantY, CareType.REPOTTING, 365, today + 100))
+            y.loseAnswerOf = "repotting_schedules"
+            assertEquals(1, y.queue.send(userA))
+            val written = LocalSupabase.ownRows(token).live("repotting_schedules").single()
+            assertEquals("written, answer lost", 365, written.getInt("interval_days"))
+            z.queue.pull(userA)
+            assertTrue(PlantRepository(z.db).delete(plantZ.id) is PlantDeleteResult.Deleted)
+            assertEquals(0, z.queue.send(userA))
+
+            CareRepository(y.db).saveSchedule(CareSchedule(plantY, CareType.FERTILIZING, 45, today))
+            assertEquals("the 365 waits for its retry", 2, y.queue.send(userA, early = false))
+            CareRepository(y.db).saveSchedule(CareSchedule(plantY, CareType.REPOTTING, 730, today + 100))
+            assertEquals(
+                "the 365 again (its recorded answer), then the 730",
+                listOf("plants", "repotting_schedules", "repotting_schedules", "fertilizing_schedules"),
+                yBringsThePlantBack(y, plantY, userA),
+            )
+            written.getLong("server_version")
+        }
+        bothHaveTheSchedules(token, z, y, userA, repotting = 730)
+        assertEquals(
+            "deleted, brought back, changed",
+            written + 3,
+            LocalSupabase.ownRows(token).live("repotting_schedules").single().getLong("server_version"),
+        )
     }
 }

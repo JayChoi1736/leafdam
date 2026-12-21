@@ -438,4 +438,80 @@ class CareSyncTest {
         assertEquals(one.picture(), two.picture())
         assertEquals(0, one.queue.count(A) + two.queue.count(A))
     }
+
+    private fun JsonObject.version() = text("server_version").toLong()
+
+    /**
+     * Device two's repotting write of 365 is written and its answer is lost. Device one gets it and
+     * deletes the plant. Device two's fertilizing change (45) meets the deletion while the 365 waits
+     * for its retry; device two changes the schedule to 730 and picks 식물 되살리기. Returns the
+     * version the 365 was written at and its request (request_id, request).
+     */
+    private suspend fun aLostWriteChangedAgainAndThePlantBroughtBack(one: Device, two: Device): Pair<Long, Pair<String, JsonObject>> {
+        val plant2 = two.plant()
+        two.care.saveSchedule(CareSchedule(plant2.id, CareType.REPOTTING, 365, due + 100))
+        val writes = server.received.size
+        server.loseNextAnswer = true
+        assertEquals(1, two.queue.send(A))
+        val written = server.received.drop(writes).single()
+        val first = liveRows("repotting_schedules").single().version()
+        one.pull()
+        assertIs<PlantDeleteResult.Deleted>(one.plants.delete(one.plant().id))
+        assertEquals(0, one.queue.send(A))
+
+        two.care.saveSchedule(CareSchedule(plant2.id, CareType.FERTILIZING, 45, due))
+        assertEquals(2, two.queue.send(A, early = false))
+        two.care.saveSchedule(CareSchedule(plant2.id, CareType.REPOTTING, 730, due + 100))
+        val conflict = two.deletes.forPlant(plant2.id).single()
+        assertEquals(emptyList(), two.deletes.resolve(conflict, DeleteChoice.KEEP))
+        return first to written
+    }
+
+    // CF-3, found by QA on af642f1: after 식물 되살리기 the resend of the 365 gets its first answer again
+    // (applied, at the version before the deletion). That answer must not take back the version the plant's
+    // return gave the schedule, or the 730 meets the return as another device's change (CF-1).
+    @Test
+    fun aScheduleChangedAgainAfterAWriteWhoseAnswerWasLostGoesAfterThePlantIsBack() = runBlocking {
+        val (one, two) = twoDevices { care.saveSchedule(CareSchedule(it.id, CareType.FERTILIZING, 30, due)) }
+        val plant2 = two.plant()
+        val writes = server.received.size
+        val (first, written) = aLostWriteChangedAgainAndThePlantBroughtBack(one, two)
+        assertEquals(0, two.queue.send(A))
+
+        val repotting = server.received.drop(writes).filter { it.second.text("table_name") == "repotting_schedules" }
+        assertEquals(listOf(written, written), repotting.take(2), "the same request again, answered as written")
+        assertEquals(3, repotting.size)
+        assertEquals(emptyList(), two.deletes.forPlant(plant2.id), "no second pick")
+        assertEquals(emptyList(), two.conflicts.forPlant(plant2.id), "no conflict of a record")
+        val schedule = liveRows("repotting_schedules").single()
+        assertEquals("730" to first + 3, schedule.text("interval_days") to schedule.version(), "deleted, brought back, changed")
+        assertEquals("45", liveRows("fertilizing_schedules").single().text("interval_days"))
+        one.pull()
+        assertEquals(one.picture(), two.picture())
+        assertEquals(0, one.queue.count(A) + two.queue.count(A))
+    }
+
+    // The guard of the same flow: another device's change of the schedule after the plant is back, before the
+    // 730 goes, is still an edit conflict (CF-1), shown to the user with the other device's value.
+    @Test
+    fun anotherDevicesChangeAfterThePlantIsBackStaysAnEditConflict() = runBlocking {
+        val (one, two) = twoDevices { care.saveSchedule(CareSchedule(it.id, CareType.FERTILIZING, 30, due)) }
+        val plant2 = two.plant()
+        val (first, _) = aLostWriteChangedAgainAndThePlantBroughtBack(one, two)
+        // The plant and the fertilizing change go; the 365's resend waits for its retry, the 730 behind it.
+        assertEquals(1, two.queue.send(A, early = false))
+        one.pull()
+        val plant1 = one.plant()
+        assertEquals(365, one.care.scheduleFor(plant1.id, CareType.REPOTTING)?.intervalDays)
+        one.care.saveSchedule(CareSchedule(plant1.id, CareType.REPOTTING, 500, due + 100))
+        assertEquals(0, one.queue.send(A))
+
+        assertEquals(1, two.queue.send(A))
+        val conflict = two.conflicts.forPlant(plant2.id).single()
+        assertEquals(RecordValues.CareScheduleValues(CareType.REPOTTING, 730, due + 100), conflict.mine)
+        assertEquals(RecordValues.CareScheduleValues(CareType.REPOTTING, 500, due + 100), conflict.theirs)
+        val schedule = liveRows("repotting_schedules").single()
+        assertEquals("500" to first + 3, schedule.text("interval_days") to schedule.version())
+        assertEquals(emptyList(), two.deletes.forPlant(plant2.id))
+    }
 }
