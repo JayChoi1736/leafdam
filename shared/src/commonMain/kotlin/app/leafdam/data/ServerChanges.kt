@@ -31,10 +31,11 @@ internal class ServerRow<T>(
 
 /**
  * A photo row of rpc/read_own_rows: the server id of its growth record, whether its object is up
- * (`upload_state`), and its metadata with placeholder local keys. The picker URI never leaves the
- * device that took the photo, so a photo from the server has none.
+ * (`upload_state`), where that object is (`object_path`, null while none is up), and its metadata
+ * with placeholder local keys. The picker URI never leaves the device that took the photo, so a
+ * photo from the server has none.
  */
-internal class ServerPhoto(val recordId: String, val uploaded: Boolean, val entity: GrowthPhotoEntity)
+internal class ServerPhoto(val recordId: String, val uploaded: Boolean, val objectPath: String?, val entity: GrowthPhotoEntity)
 
 /** Every row of an account as the server answered, per table. */
 internal class ServerSnapshot(
@@ -125,6 +126,7 @@ internal fun serverSnapshotOf(answer: JsonObject): ServerSnapshot {
         ServerPhoto(
             recordId = it.required("record_id"),
             uploaded = it.required("upload_state") == "uploaded",
+            objectPath = it.text("object_path"),
             entity = GrowthPhotoEntity(
                 id = "",
                 recordId = "",
@@ -200,6 +202,10 @@ internal interface PullDao {
 
     @Query("UPDATE growth_photos SET mime_type = :mimeType, byte_size = :byteSize WHERE id = :id")
     suspend fun updatePhoto(id: String, mimeType: String?, byteSize: Long)
+
+    /** The server's newer [version] of photo [localId], with the object path its metadata names now. */
+    @Query("UPDATE sync_rows SET server_version = :version, object_path = :objectPath WHERE table_name = 'growth_photos' AND local_id = :localId")
+    suspend fun confirmPhoto(localId: String, version: Long, objectPath: String?)
 
     @Query("DELETE FROM growth_photos WHERE id = :id")
     suspend fun deletePhoto(id: String)
@@ -403,8 +409,10 @@ internal suspend fun LeafdamDatabase.applyServerRows(userId: String, rows: Serve
     }
 
     // A photo hangs under a growth record. Only an uploaded one comes in: its object is on the server
-    // and the file is fetched afterwards (ChangeQueue.fetchPhotos). One photo per record, as on the
-    // server: tombstones go first, so a photo replaced elsewhere makes room for its successor.
+    // and the file is fetched afterwards (ChangeQueue.fetchPhotos) from the path its metadata names, which
+    // for a photo recorded before the photo storage migration may be other than <user_id>/<photo id>.
+    // One photo per record, as on the server: tombstones go first, so a photo replaced elsewhere makes
+    // room for its successor.
     for (row in rows.photos.of(userId).sortedByDescending { it.deleted }) {
         val table = SyncTable.PHOTOS.stored
         val local = pull.localIdOf(table, row.id)
@@ -418,7 +426,7 @@ internal suspend fun LeafdamDatabase.applyServerRows(userId: String, rows: Serve
             }
             val id = if (pull.photo(row.id) == null) row.id else newUuid()
             pull.insertPhoto(row.entity.entity.copy(id = id, recordId = record))
-            sync.insertRow(SyncRowEntity(table, id, row.id, row.version))
+            sync.insertRow(SyncRowEntity(table, id, row.id, row.version, row.entity.objectPath))
             written++
             continue
         }
@@ -438,7 +446,7 @@ internal suspend fun LeafdamDatabase.applyServerRows(userId: String, rows: Serve
             pull.queued(table, local) -> heldBack++
             else -> {
                 pull.updatePhoto(local, row.entity.entity.mimeType, row.entity.entity.byteSize)
-                sync.confirm(table, local, row.version)
+                pull.confirmPhoto(local, row.version, row.entity.objectPath)
                 written++
             }
         }

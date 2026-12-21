@@ -65,7 +65,8 @@ enum class SyncState(internal val stored: String) {
 /**
  * The server id of a local row and the `server_version` the server last confirmed for it (V10).
  * [localId] is the row's local key as text (a plant's number). A schedule shares its plant's server
- * id: there is one per plant, and the server keys each table on its own.
+ * id: there is one per plant, and the server keys each table on its own. [objectPath] (V11) is,
+ * for a photo the server listed, where its metadata says the object is; see [photoPath].
  */
 @Entity(
     tableName = "sync_rows",
@@ -77,7 +78,11 @@ internal data class SyncRowEntity(
     @ColumnInfo(name = "local_id") val localId: String,
     @ColumnInfo(name = "server_id") val serverId: String,
     @ColumnInfo(name = "server_version") val serverVersion: Long? = null,
-)
+    @ColumnInfo(name = "object_path") val objectPath: String? = null,
+) {
+    /** Where this photo's object is for owner [userId]: the path the server listed, else [photoObjectPath], where this device uploads. */
+    fun photoPath(userId: String) = objectPath ?: photoObjectPath(userId, serverId)
+}
 
 /**
  * A change of one local row the server has not confirmed (V10). [userId] owned the row when it
@@ -116,11 +121,15 @@ internal data class SyncStateRow(
     @ColumnInfo(name = "reason") val reason: String? = null,
 )
 
-/** A photo this device knows the server keeps, by local id and server id, with the size its file must have. */
+/**
+ * A photo this device knows the server keeps, by local id and server id, with the size its file
+ * must have and the object path its server metadata names (null: [photoObjectPath]).
+ */
 internal data class ServerPhotoRef(
     @ColumnInfo(name = "local_id") val localId: String,
     @ColumnInfo(name = "server_id") val serverId: String,
     @ColumnInfo(name = "byte_size") val byteSize: Long,
+    @ColumnInfo(name = "object_path") val objectPath: String?,
 )
 
 /** Reads rows by id whatever partition is shown: sending checks the owner itself. */
@@ -223,7 +232,8 @@ internal interface SyncDao {
      * another device's photo).
      */
     @Query(
-        "SELECT growth_photos.id AS local_id, sync_rows.server_id AS server_id, growth_photos.byte_size AS byte_size " +
+        "SELECT growth_photos.id AS local_id, sync_rows.server_id AS server_id, growth_photos.byte_size AS byte_size, " +
+            "sync_rows.object_path AS object_path " +
             "FROM growth_photos JOIN sync_rows ON sync_rows.table_name = 'growth_photos' AND sync_rows.local_id = growth_photos.id " +
             "JOIN growth_records ON growth_records.id = growth_photos.record_id " +
             "WHERE sync_rows.server_version IS NOT NULL " +
@@ -235,7 +245,8 @@ internal interface SyncDao {
 
     /** Photo [localId] as [serverPhotos] lists it, or null when it is no longer one of them. */
     @Query(
-        "SELECT growth_photos.id AS local_id, sync_rows.server_id AS server_id, growth_photos.byte_size AS byte_size " +
+        "SELECT growth_photos.id AS local_id, sync_rows.server_id AS server_id, growth_photos.byte_size AS byte_size, " +
+            "sync_rows.object_path AS object_path " +
             "FROM growth_photos JOIN sync_rows ON sync_rows.table_name = 'growth_photos' AND sync_rows.local_id = growth_photos.id " +
             "JOIN growth_records ON growth_records.id = growth_photos.record_id " +
             "WHERE growth_photos.id = :localId AND sync_rows.server_version IS NOT NULL " +
@@ -377,8 +388,8 @@ internal object SyncRows {
         put("client_updated_at", record.updatedAtEpochMillis?.let(::serverTime))
     }
 
-    /** A photo whose object is already up at [photoObjectPath]; the picker URI stays on this device. */
-    fun photo(id: String, userId: String, recordId: String, photo: GrowthPhotoEntity) = buildJsonObject {
+    /** A photo whose object is already up at [objectPath]; the picker URI stays on this device. */
+    fun photo(id: String, userId: String, recordId: String, photo: GrowthPhotoEntity, objectPath: String) = buildJsonObject {
         put("id", id)
         put("user_id", userId)
         put("record_id", recordId)
@@ -386,7 +397,7 @@ internal object SyncRows {
         put("byte_size", photo.byteSize)
         put("client_added_at", serverTime(photo.addedAtEpochMillis))
         put("upload_state", "uploaded")
-        put("object_path", photoObjectPath(userId, id))
+        put("object_path", objectPath)
     }
 }
 
@@ -579,7 +590,7 @@ class ChangeQueue(
         for (wanted in dao.serverPhotos(userId)) {
             if (photos.has(wanted.localId)) continue
             if (server.sessionUserId() != userId) break
-            val bytes = server.downloadPhoto(photoObjectPath(userId, wanted.serverId)) ?: continue
+            val bytes = server.downloadPhoto(wanted.objectPath ?: photoObjectPath(userId, wanted.serverId)) ?: continue
             if (bytes.size.toLong() != wanted.byteSize) continue
             val stored = sending.withLock {
                 server.sessionUserId() == userId && dao.serverPhoto(userId, wanted.localId) == wanted && photos.store(wanted.localId, bytes)
@@ -634,7 +645,7 @@ class ChangeQueue(
         val current = dao.item(item.seq) ?: return Step.NEXT
         val frozenOp = current.request?.let { Json.parseToJsonElement(it).jsonObject["op"]?.jsonPrimitive?.content }
         val known = checkNotNull(dao.row(current.table, current.localId))
-        val path = photoObjectPath(current.userId, known.serverId)
+        val path = known.photoPath(current.userId)
         val photo = dao.photo(current.localId)
         if (frozenOp == "upsert" || (frozenOp == null && photo != null)) {
             if (frozenOp != null || photo == null || dao.plantOwner(current.plantId) != current.userId) return Step.GO
@@ -714,7 +725,7 @@ class ChangeQueue(
             }
             SyncTable.PHOTOS.stored -> dao.photo(item.localId)?.takeIf { dao.growthRecord(it.recordId)?.plantId == item.plantId }?.let {
                 val record = dao.row(SyncTable.GROWTH_RECORDS.stored, it.recordId) ?: return null
-                SyncRows.photo(known.serverId, item.userId, record.serverId, it)
+                SyncRows.photo(known.serverId, item.userId, record.serverId, it, known.photoPath(item.userId))
             }
             else -> null
         }

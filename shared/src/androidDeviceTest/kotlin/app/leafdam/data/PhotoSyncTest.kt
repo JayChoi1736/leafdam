@@ -338,6 +338,41 @@ class PhotoSyncTest {
     }
 
     @Test
+    fun aPhotoFromBeforeTheUpgradeComesBackFromThePathItsMetadataNamesAndIsDeletedThere() = runBlocking {
+        // The server kept this photo from before its photo storage migration, at <user_id>/<photo id>.jpg.
+        val one = Device(1)
+        one.signIn(A)
+        val plant = PlantRepository(one.db).add("고무나무", "거실")
+        assertIs<GrowthSaveResult.Saved>(GrowthRepository(one.db).save("g-1", plant.id, day, "예전 메모", null, now))
+        assertEquals(0, one.queue.send(A))
+        val oldId = "63000000-0000-4000-8000-0000000000c1"
+        val oldPath = "$A/$oldId.jpg"
+        server.photoFromBefore(A, oldId, one.serverIdOf("growth_records", "g-1"), oldPath, jpeg)
+
+        // A new device gets the note, the photo and its file from that path.
+        val two = Device(2)
+        two.signIn(A)
+        assertEquals(3, two.queue.pull(A)?.written, "plant, note and photo")
+        val twoPlant = PlantRepository(two.db).getAll().single().id
+        val note = GrowthRepository(two.db).recordsFor(twoPlant).single()
+        assertEquals("예전 메모", note.memo)
+        val restored = assertNotNull(note.photo)
+        assertEquals(1, two.queue.fetchPhotos(A))
+        assertEquals(listOf(oldPath), server.downloads)
+        assertContentEquals(jpeg, two.files.read(restored.id))
+
+        // After a restart, removing the photo deletes that object, then marks its metadata deleted.
+        two.db.close()
+        val again = Device(2, two.files)
+        again.client.session = A
+        assertIs<GrowthSaveResult.Saved>(GrowthRepository(again.db).save(note.id, twoPlant, day, note.memo, null, now))
+        assertEquals(0, again.queue.send(A))
+        assertTrue(server.objects.isEmpty(), "the old object is gone")
+        assertTrue(liveServerPhotos().isEmpty(), "its metadata is a tombstone")
+        assertEquals("예전 메모", server.rowsOf("growth_records").single().getValue("memo").jsonPrimitive.content)
+    }
+
+    @Test
     fun aPhotoDeletedElsewhereLeavesTheDeviceAndItsFileIsDropped() = runBlocking {
         val one = Device(1)
         one.signIn(A)

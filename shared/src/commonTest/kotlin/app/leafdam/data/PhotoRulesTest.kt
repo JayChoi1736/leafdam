@@ -39,7 +39,11 @@ private const val RECORD = "eeeeeeee-0000-4000-8000-000000000005"
 class PhotoRulesTest {
     @Test
     fun aPhotosMetadataSaysUploadedAndPointsAtItsOneObject() {
-        val row = SyncRows.photo(PHOTO, OWNER, RECORD, GrowthPhotoEntity("p-1", "g-1", "content://media/picker/0/7", "image/jpeg", 2048, 1799708400000))
+        val uploadedHere = SyncRowEntity("growth_photos", "p-1", PHOTO, null)
+        val row = SyncRows.photo(
+            PHOTO, OWNER, RECORD, GrowthPhotoEntity("p-1", "g-1", "content://media/picker/0/7", "image/jpeg", 2048, 1799708400000),
+            uploadedHere.photoPath(OWNER),
+        )
         assertEquals(
             """{"id":"$PHOTO","user_id":"$OWNER","record_id":"$RECORD","mime_type":"image/jpeg","byte_size":2048,""" +
                 """"client_added_at":"2027-01-11T23:00:00Z","upload_state":"uploaded","object_path":"$OWNER/$PHOTO"}""",
@@ -47,6 +51,14 @@ class PhotoRulesTest {
             "no picker URI, and the object path is <user_id>/<photo id>",
         )
         assertEquals("$OWNER/$PHOTO", photoObjectPath(OWNER, PHOTO))
+    }
+
+    @Test
+    fun aPhotoTheServerListedKeepsThePathItsMetadataNames() {
+        // A photo recorded before the photo storage migration may have its object at <user_id>/<photo id>.jpg.
+        val listed = SyncRowEntity("growth_photos", "p-1", PHOTO, 1, objectPath = "$OWNER/$PHOTO.jpg")
+        assertEquals("$OWNER/$PHOTO.jpg", listed.photoPath(OWNER))
+        assertEquals("$OWNER/$PHOTO", listed.copy(objectPath = null).photoPath(OWNER), "none listed: where this device uploads")
     }
 
     @Test

@@ -23,7 +23,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** The schema version every migration path ends at (LeafdamDatabase.version). */
-private const val LATEST_VERSION = 10L
+private const val LATEST_VERSION = 11L
 
 /*
  * Starts from the file an installed V1, V2, V3 or V4 app left behind: the createSql and setupQueries
@@ -1028,5 +1028,91 @@ class LeafdamMigrationTest {
 
         assertEquals(9L, userVersion(), "still the V9 file")
         v9Tables.forEach { assertEquals(v9.getValue(it), rowsRaw(it), it) }
+    }
+
+    private val v10Tables = v9Tables + "sync_rows" + "sync_queue"
+
+    private val photoServerId = "63000000-0000-4000-8000-0000000000b1"
+
+    /**
+     * A V10 file as the photo queue left it: user-b's plant 3, its growth record g-2 and photo p-1
+     * on the server (this device uploaded p-1), and user-a's plant 1 waiting to be sent. SQL from
+     * schemas/.../10.json.
+     */
+    private fun seedV10(): Map<String, List<List<String?>>> {
+        seedV9()
+        withRawConnection { connection ->
+            connection.execSQL(
+                "CREATE TABLE IF NOT EXISTS `sync_rows` (`table_name` TEXT NOT NULL, `local_id` TEXT NOT NULL, " +
+                    "`server_id` TEXT NOT NULL, `server_version` INTEGER, PRIMARY KEY(`table_name`, `local_id`))",
+            )
+            connection.execSQL(
+                "CREATE UNIQUE INDEX IF NOT EXISTS `index_sync_rows_table_name_server_id` ON `sync_rows` (`table_name`, `server_id`)",
+            )
+            connection.execSQL(
+                "CREATE TABLE IF NOT EXISTS `sync_queue` (`seq` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                    "`user_id` TEXT NOT NULL, `table_name` TEXT NOT NULL, `local_id` TEXT NOT NULL, `plant_id` INTEGER NOT NULL, " +
+                    "`request_id` TEXT NOT NULL, `request` TEXT, `state` TEXT NOT NULL, `attempts` INTEGER NOT NULL, " +
+                    "`next_attempt_at_epoch_ms` INTEGER NOT NULL, `answer` TEXT)",
+            )
+            connection.execSQL("CREATE INDEX IF NOT EXISTS `index_sync_queue_user_id` ON `sync_queue` (`user_id`)")
+            connection.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_sync_queue_table_name_local_id` ON `sync_queue` (`table_name`, `local_id`)",
+            )
+            connection.execSQL(
+                "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'f82e85fbd9c8d6659dd1d25227605bee')",
+            )
+            connection.execSQL("INSERT INTO sync_rows VALUES ('plants', '3', '61000000-0000-4000-8000-0000000000b3', 1)")
+            connection.execSQL("INSERT INTO sync_rows VALUES ('growth_records', 'g-2', '62000000-0000-4000-8000-0000000000b2', 1)")
+            connection.execSQL("INSERT INTO sync_rows VALUES ('growth_photos', 'p-1', '$photoServerId', 1)")
+            connection.execSQL("INSERT INTO sync_rows VALUES ('plants', '1', '61000000-0000-4000-8000-0000000000a1', NULL)")
+            connection.execSQL(
+                "INSERT INTO sync_queue VALUES (1, 'user-a', 'plants', '1', 1, 'bbbbbbbb-0000-4000-8000-000000000001', " +
+                    "NULL, 'waiting', 0, 0, NULL)",
+            )
+            connection.execSQL("PRAGMA user_version = 10")
+        }
+        return v10Tables.associateWith(::rowsRaw)
+    }
+
+    @Test
+    fun v10RowsOnlyGainAnEmptyObjectPathAndKnownPhotosStayAtTheirOwnPathAfterMigratingToV11() = runBlocking {
+        val v10 = seedV10()
+        val v11 = openLatest()
+        assertEquals(Partition.Account("user-a"), AccountPartitions(v11).active())
+        assertEquals(1, ChangeQueue(v11, FakeSyncServer(session = null), MemoryPhotoFiles()) { 1799708400000 }.count("user-a"))
+        val known = v11.syncDao().row("growth_photos", "p-1")
+        assertNull(known?.objectPath, "this device uploaded it: no path from the server")
+        assertEquals("user-b/$photoServerId", known?.photoPath("user-b"), "so it is where this device put it")
+        assertEquals(
+            listOf(ServerPhotoRef("p-1", photoServerId, 2048, null)),
+            v11.syncDao().serverPhotos("user-b"),
+            "its file still comes from that path on a new pull",
+        )
+        v11.close()
+
+        assertEquals(LATEST_VERSION, userVersion())
+        v10Tables.forEach { table ->
+            val expected = if (table == "sync_rows") v10.getValue(table).map { it + null } else v10.getValue(table)
+            assertEquals(expected, rowsRaw(table), table)
+        }
+    }
+
+    @Test
+    fun missingV10ToV11MigrationFailsWithoutTouchingV10Records() = runBlocking {
+        val v10 = seedV10()
+
+        val withoutMigration = Room.databaseBuilder<LeafdamDatabase>(context, dbFile.absolutePath)
+            .setDriver(BundledSQLiteDriver())
+            .addMigrations(
+                MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9,
+                MIGRATION_9_10,
+            )
+            .build()
+        assertFailsWith<IllegalStateException> { PlantRepository(withoutMigration).getAll() }
+        withoutMigration.close()
+
+        assertEquals(10L, userVersion(), "still the V10 file")
+        v10Tables.forEach { assertEquals(v10.getValue(it), rowsRaw(it), it) }
     }
 }

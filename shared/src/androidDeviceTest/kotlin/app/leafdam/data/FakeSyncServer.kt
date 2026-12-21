@@ -221,6 +221,28 @@ class FakeSyncServer(session: String?) : SyncServer {
     @Synchronized
     fun rowsOf(table: String): List<JsonObject> = rows.filterKeys { it.first == table }.values.toList()
 
+    /**
+     * A photo of [userId]'s growth record [recordId] kept from before the photo storage migration:
+     * its object at [path] (such as `<user_id>/<photo id>.jpg`) and metadata, version 1, naming it.
+     */
+    @Synchronized
+    fun photoFromBefore(userId: String, id: String, recordId: String, path: String, bytes: ByteArray) {
+        objects[path] = bytes.copyOf()
+        rows["growth_photos" to id] = buildJsonObject {
+            put("id", id)
+            put("user_id", userId)
+            put("record_id", recordId)
+            put("mime_type", "image/jpeg")
+            put("byte_size", bytes.size)
+            put("client_added_at", "2026-12-20T00:00:00+00:00")
+            put("upload_state", "uploaded")
+            put("object_path", path)
+            put("created_at", Instant.fromEpochMilliseconds(CREATED_FROM + ++created).toString())
+            put("server_version", 1)
+            put("deleted_at", JsonNull)
+        }
+    }
+
     private var lastRefusal = 400
 
     /** Rows created so far; each new row's created_at is a millisecond later than the one before. */
@@ -269,11 +291,17 @@ class FakeSyncServer(session: String?) : SyncServer {
         return answer
     }
 
-    /** The photo metadata rules of the migration: uploaded only with its own object, one live photo per record. */
+    /**
+     * The photo metadata rules of the migration: a path set now is <user_id>/<photo id>, a path already
+     * on the row (a photo from before the migration) may stay, uploaded only with its object, one live
+     * photo per record.
+     */
     private fun photoRefusal(session: String?, id: String, rowData: JsonObject): Int? {
         val uploaded = rowData["upload_state"]?.jsonPrimitive?.content == "uploaded"
-        val path = rowData["object_path"]?.jsonPrimitive?.content
-        if (uploaded && (path != "$session/$id" || path !in objects)) return 400 // 23514
+        val path = (rowData["object_path"] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content
+        val kept = (rows["growth_photos" to id]?.get("object_path") as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content
+        if (path != null && path != "$session/$id" && path != kept) return 400 // 23514
+        if (uploaded && path !in objects) return 400 // 23514
         val record = rowData["record_id"]?.jsonPrimitive?.content ?: return null
         val otherLive = rows.any { (key, row) ->
             key.first == "growth_photos" && key.second != id && row["user_id"]?.jsonPrimitive?.content == session &&

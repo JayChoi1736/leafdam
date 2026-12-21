@@ -79,8 +79,10 @@ class ServerChangesRulesTest {
         assertEquals(EVENT to 2L, photo.id to photo.version)
         assertEquals(RECORD, photo.entity.recordId)
         assertTrue(photo.entity.uploaded)
+        assertEquals("$USER/$EVENT", photo.entity.objectPath, "the path its metadata names; the file comes from there")
         assertEquals(GrowthPhotoEntity("", "", "", "image/jpeg", 2048, 1799708400000), photo.entity.entity)
         assertFalse(pending.entity.uploaded, "its object is not up: another device does not take it in")
+        assertNull(pending.entity.objectPath)
         assertEquals(0, rows.unreadable)
     }
 
