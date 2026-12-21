@@ -11,6 +11,7 @@ import android.provider.MediaStore
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
@@ -115,16 +116,31 @@ class MainActivityTest {
         scenario!!.moveToState(Lifecycle.State.RESUMED)
     }
 
+    /**
+     * Screens read Room on IO after they compose (the plant detail shows nothing until its data
+     * arrives), and Compose's idle sync does not wait for that. So every helper waits for [tag] first.
+     */
+    private fun waitForTag(tag: String) {
+        compose.waitUntil("a node tagged '$tag'", 10_000) {
+            compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
     private fun tap(tag: String) {
+        waitForTag(tag)
         compose.onNodeWithTag(tag).performScrollTo().performClick()
     }
 
     private fun type(tag: String, text: String) {
+        waitForTag(tag)
         compose.onNodeWithTag(tag).performScrollTo().performTextClearance()
         compose.onNodeWithTag(tag).performTextInput(text)
     }
 
-    private fun text(tag: String) = compose.onNodeWithTag(tag).performScrollTo()
+    private fun text(tag: String): SemanticsNodeInteraction {
+        waitForTag(tag)
+        return compose.onNodeWithTag(tag).performScrollTo()
+    }
 
     private fun addPlant(name: String, location: String) {
         tap("add-plant")
@@ -511,10 +527,6 @@ class MainActivityTest {
 
     private fun answerCanceled() {
         picker.answer = Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
-    }
-
-    private fun waitForTag(tag: String) {
-        compose.waitUntil(5_000) { compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
     }
 
     private fun keptPhotoFiles(): List<File> = File(context.filesDir, "growth-photos").listFiles()?.toList().orEmpty()

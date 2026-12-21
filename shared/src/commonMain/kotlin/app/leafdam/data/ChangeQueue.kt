@@ -27,7 +27,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.datetime.LocalDate
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -62,10 +61,16 @@ enum class SyncState(internal val stored: String) {
     REJECTED("rejected"),
 }
 
+/** What a queued change asks of the server (rpc/sync_write `op`): write the row as it is, or delete it (V11). */
+internal enum class SyncOp(val stored: String) {
+    UPSERT("upsert"),
+    DELETE("delete"),
+}
+
 /**
  * The server id of a local row and the `server_version` the server last confirmed for it (V10).
  * [localId] is the row's local key as text (a plant's number). A schedule shares its plant's server
- * id: there is one per plant, and the server keys each table on its own. [objectPath] (V11) is,
+ * id: there is one per plant, and the server keys each table on its own. [objectPath] (V12) is,
  * for a photo the server listed, where its metadata says the object is; see [photoPath].
  */
 @Entity(
@@ -90,7 +95,10 @@ internal data class SyncRowEntity(
  * idempotency key. [request] stays null until the first send, then holds the request exactly as
  * sent, so every resend is the same request (SYNC-03, SYNC-04); a later change of the row becomes a
  * new item, sent after this one. [answer] is the server's conflict answer, kept for the conflict
- * screen, or for a [SyncState.REJECTED] photo the [PhotoRefusal] it got.
+ * screen, or for a [SyncState.REJECTED] photo the [PhotoRefusal] it got. [op] (V11) is
+ * [SyncOp.UPSERT] for a write of the row as it is when sent, or [SyncOp.DELETE] for a row this
+ * device deleted. A photo removed from this device is queued as an upsert and sent as a delete
+ * (see [ChangeQueue]).
  */
 @Entity(tableName = "sync_queue", indices = [Index("user_id"), Index(value = ["table_name", "local_id"])])
 internal data class SyncQueueEntity(
@@ -105,6 +113,7 @@ internal data class SyncQueueEntity(
     val attempts: Int = 0,
     @ColumnInfo(name = "next_attempt_at_epoch_ms") val nextAttemptAtEpochMillis: Long = 0,
     val answer: String? = null,
+    @ColumnInfo(name = "op", defaultValue = "'upsert'") val op: String = SyncOp.UPSERT.stored,
 )
 
 internal data class LocalRef(
@@ -141,14 +150,42 @@ internal interface SyncDao {
     @Query("SELECT * FROM sync_rows WHERE table_name = :table AND local_id = :localId")
     suspend fun row(table: String, localId: String): SyncRowEntity?
 
+    /** The server ids of plant [plantId]'s watering records (CF-4 order). */
+    @Query(
+        "SELECT * FROM sync_rows WHERE table_name = 'care_events' " +
+            "AND local_id IN (SELECT id FROM watering_events WHERE plant_id = :plantId)",
+    )
+    suspend fun rowsOfEvents(plantId: Long): List<SyncRowEntity>
+
     @Insert
     suspend fun insertRow(row: SyncRowEntity)
 
     @Query("UPDATE sync_rows SET server_version = :version WHERE table_name = :table AND local_id = :localId")
     suspend fun confirm(table: String, localId: String, version: Long)
 
-    @Query("SELECT EXISTS(SELECT 1 FROM sync_queue WHERE table_name = :table AND local_id = :localId AND request IS NULL)")
+    @Query("DELETE FROM sync_rows WHERE table_name = :table AND local_id = :localId")
+    suspend fun forgetRow(table: String, localId: String)
+
+    @Query(
+        "SELECT EXISTS(SELECT 1 FROM sync_queue WHERE table_name = :table AND local_id = :localId AND request IS NULL AND op = 'upsert')",
+    )
     suspend fun hasUnsent(table: String, localId: String): Boolean
+
+    @Query("SELECT * FROM sync_queue WHERE table_name = :table AND local_id = :localId ORDER BY seq")
+    suspend fun itemsOf(table: String, localId: String): List<SyncQueueEntity>
+
+    @Query("DELETE FROM sync_queue WHERE table_name = :table AND local_id = :localId")
+    suspend fun deleteItemsOf(table: String, localId: String)
+
+    @Query("DELETE FROM sync_queue WHERE table_name = :table AND local_id = :localId AND request IS NULL")
+    suspend fun deleteUnsentOf(table: String, localId: String)
+
+    /** Changes of plant [plantId] of the active partition that the server answered with a conflict, oldest first. */
+    @Query(
+        "SELECT * FROM sync_queue WHERE state = 'conflict' AND plant_id = :plantId " +
+            "AND plant_id IN ($VISIBLE_PLANT_IDS) ORDER BY seq",
+    )
+    suspend fun conflictsOf(plantId: Long): List<SyncQueueEntity>
 
     @Insert
     suspend fun insert(item: SyncQueueEntity)
@@ -191,9 +228,6 @@ internal interface SyncDao {
 
     @Query("DELETE FROM sync_queue WHERE seq = :seq")
     suspend fun delete(seq: Long)
-
-    @Query("DELETE FROM sync_rows WHERE table_name = :table AND local_id = :localId")
-    suspend fun forgetRow(table: String, localId: String)
 
     /** Rows of [userId] with a change the server has not confirmed. */
     @Query("SELECT COUNT(*) FROM (SELECT DISTINCT table_name, local_id FROM sync_queue WHERE user_id = :userId)")
@@ -319,6 +353,29 @@ internal suspend fun LeafdamDatabase.queueChange(table: SyncTable, plantId: Long
     } else {
         dao.reopenRejected(table.stored, localId)
     }
+}
+
+/**
+ * Queues the deletion of local row [localId] of [table], a row of plant [plantId], which the caller
+ * just deleted in its write transaction (CF-4). A change of the row not sent yet is dropped: the row
+ * it would send is gone. When the server never got the row and nothing of it is on the way, the
+ * row is forgotten and nothing is sent; otherwise the delete goes after what was already sent, on
+ * the server version that answer brings.
+ */
+internal suspend fun LeafdamDatabase.queueDelete(table: SyncTable, plantId: Long, localId: String) {
+    val dao = syncDao()
+    val owner = dao.plantOwner(plantId) ?: return
+    dao.deleteUnsentOf(table.stored, localId)
+    val known = dao.row(table.stored, localId) ?: return
+    if (known.serverVersion == null && dao.itemsOf(table.stored, localId).isEmpty()) {
+        dao.forgetRow(table.stored, localId)
+        return
+    }
+    dao.insert(
+        SyncQueueEntity(
+            userId = owner, table = table.stored, localId = localId, plantId = plantId, requestId = newUuid(), op = SyncOp.DELETE.stored,
+        ),
+    )
 }
 
 /**
@@ -535,15 +592,13 @@ class ChangeQueue(
                 }
             }
             val request = frozenRequest(item) ?: continue
-            val deletes = request["op"]?.jsonPrimitive?.content == "delete"
+            val deletes = request["op"]?.jsonPrimitive?.content == SyncOp.DELETE.stored
             when (val outcome = server.write(item.requestId, request)) {
-                is WriteOutcome.Answered -> if (outcome.applied || (deletes && alreadyDeleted(outcome.answer))) {
-                    database.write {
-                        if (deletes) dao.forgetRow(item.table, item.localId) else dao.confirm(item.table, item.localId, checkNotNull(outcome.serverVersion))
-                        dao.delete(item.seq)
-                    }
-                } else {
-                    dao.conflict(item.seq, outcome.answer)
+                is WriteOutcome.Answered -> when {
+                    outcome.applied -> settled(item, deletes, checkNotNull(outcome.serverVersion))
+                    // Nothing to choose: the server already has what this change asked for (SYNC-05).
+                    outcome.serverVersion != null && alreadyOnServer(request, outcome.answer) -> settled(item, deletes, outcome.serverVersion)
+                    else -> dao.conflict(item.seq, outcome.answer)
                 }
                 // The record already has another live photo on the server, put there by another device.
                 is WriteOutcome.Refused -> if (item.table == SyncTable.PHOTOS.stored && outcome.status == 409) {
@@ -558,6 +613,15 @@ class ChangeQueue(
             }
         }
         dao.countRows(userId)
+    }
+
+    /**
+     * [item] is on the server at [version]: the row is confirmed there, or forgotten once its request
+     * [deletes] it there (a deletion, or a photo removed from this device).
+     */
+    private suspend fun settled(item: SyncQueueEntity, deletes: Boolean, version: Long) = database.write {
+        dao.delete(item.seq)
+        if (deletes) dao.forgetRow(item.table, item.localId) else dao.confirm(item.table, item.localId, version)
     }
 
     /** When the first failed change of [userId] may be tried again, or null if none failed. */
@@ -678,34 +742,35 @@ class ChangeQueue(
         return Step.NEXT
     }
 
-    /** A delete that conflicted with a row already deleted, or gone, has nothing left to do. */
-    private fun alreadyDeleted(answer: String): Boolean {
-        val row = Json.parseToJsonElement(answer).jsonObject["row"] as? JsonObject ?: return true
-        return (row["deleted_at"] as? JsonPrimitive)?.let { it !is JsonNull } == true
-    }
-
     /**
      * The request [item] sends: the one sent before, or, on its first send, the row as it is now
-     * with the server version this device last saw, saved before it leaves. A photo removed from
-     * this device that the server lists becomes a delete. Null (and the item is dropped) when the
-     * row is gone or no longer [item]'s account's.
+     * (or its deletion) with the server version this device last saw, saved before it leaves. A
+     * photo removed from this device is a deletion too. Null (and the item is dropped) when the row
+     * is gone or no longer [item]'s account's, or when a deleted row never reached the server.
      */
     private suspend fun frozenRequest(item: SyncQueueEntity): JsonObject? = database.write {
         val current = dao.item(item.seq) ?: return@write null
         current.request?.let { return@write Json.parseToJsonElement(it).jsonObject }
         val known = checkNotNull(dao.row(current.table, current.localId))
-        val rowData = rowData(current, known)
-        val removedPhoto = rowData == null && current.table == SyncTable.PHOTOS.stored &&
-            known.serverVersion != null && dao.photo(current.localId) == null
-        if (rowData == null && !removedPhoto) {
+        val deletes = current.op == SyncOp.DELETE.stored ||
+            (current.table == SyncTable.PHOTOS.stored && dao.photo(current.localId) == null)
+        val rowData = if (deletes) {
+            known.serverVersion?.let { buildJsonObject { put("id", known.serverId); put("user_id", current.userId) } }
+        } else {
+            rowData(current, known)
+        }
+        if (rowData == null) {
             dao.delete(current.seq)
+            if (deletes && dao.itemsOf(current.table, current.localId).isEmpty()) {
+                dao.forgetRow(current.table, current.localId)
+            }
             return@write null
         }
         val request = buildJsonObject {
             put("table_name", current.table)
-            put("op", if (removedPhoto) "delete" else "upsert")
+            put("op", if (deletes) SyncOp.DELETE.stored else SyncOp.UPSERT.stored)
             put("base_version", known.serverVersion)
-            put("row_data", rowData ?: buildJsonObject { put("id", known.serverId); put("user_id", current.userId) })
+            put("row_data", rowData)
         }
         check(dao.freeze(current.seq, request.toString()) == 1)
         request

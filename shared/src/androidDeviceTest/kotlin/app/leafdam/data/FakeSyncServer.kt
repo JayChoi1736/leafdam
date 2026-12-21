@@ -36,14 +36,15 @@ class MemoryPhotoFiles : PhotoFiles {
 /**
  * rpc/sync_write and rpc/read_own_rows in memory, with the rules of the server's migrations: a
  * write applies only on the row's current version (null for a new row), every applied write raises
- * the version and brings a tombstoned row back, `op: delete` leaves a tombstone, every answer is
- * kept under its request_id and returned again for the same request, the same id with another
- * request is refused (400), another owner is refused (403), and a row under a plant the server does
- * not have is refused (409, 23503). A read gives the session's own rows, tombstones included.
+ * the version and brings a tombstoned row back, a delete (op delete, needs a base version) makes
+ * a tombstone, every answer is kept under its request_id and
+ * returned again for the same request, the same id with another request is refused (400), another
+ * owner is refused (403), and a row under a plant the server does not have is refused (409,
+ * 23503). A read gives the session's own rows, tombstones included.
  *
  * Photo objects live in [objects] by path, with the private bucket's rules: only the session's own
- * folder (`<user_id>/`), images up to 20 MiB, never overwritten. Photo metadata says uploaded only
- * when its object is at `<user_id>/<id>` (else 400), and a record has one live photo (else 409).
+ * folder (`<user_id>/`), images up to 20 MiB, never overwritten. Photo metadata follows
+ * [photoRefusal]: uploaded only with its object (else 400), and a record has one live photo (else 409).
  *
  * The server itself is a client with [session]; [client] gives more devices of their own, each
  * with its own session and connection, on the same rows.
@@ -269,8 +270,12 @@ class FakeSyncServer(session: String?) : SyncServer {
         }
         val key = table to rowData.getValue("id").jsonPrimitive.content
         val base = (request["base_version"] as? JsonPrimitive)?.longOrNull
-        val current = rows[key]
         val delete = request["op"]?.jsonPrimitive?.content == "delete"
+        if (delete && base == null) {
+            lastRefusal = 400
+            return null
+        }
+        val current = rows[key]
         if (table == "growth_photos" && !delete) photoRefusal(session, key.second, rowData)?.let {
             lastRefusal = it
             return null
@@ -278,12 +283,17 @@ class FakeSyncServer(session: String?) : SyncServer {
         val answer = if ((base == null && current != null) || (base != null && current?.version() != base)) {
             answerJson("conflict", current)
         } else {
-            val deletedAt = if (delete) JsonPrimitive("2027-01-12T00:00:00+00:00") else JsonNull
-            val written = JsonObject(
-                (current ?: mapOf("created_at" to JsonPrimitive(Instant.fromEpochMilliseconds(CREATED_FROM + ++created).toString()))) +
-                    (if (delete) emptyMap() else rowData) + ("server_version" to JsonPrimitive((current?.version() ?: 0) + 1)) +
-                    ("deleted_at" to deletedAt),
-            )
+            val written = if (delete) {
+                JsonObject(
+                    checkNotNull(current) + ("server_version" to JsonPrimitive(current.version() + 1)) +
+                        ("deleted_at" to JsonPrimitive("2027-01-12T00:00:00+00:00")),
+                )
+            } else {
+                JsonObject(
+                    (current ?: mapOf("created_at" to JsonPrimitive(Instant.fromEpochMilliseconds(CREATED_FROM + ++created).toString()))) +
+                        rowData + ("server_version" to JsonPrimitive((current?.version() ?: 0) + 1)) + ("deleted_at" to JsonNull),
+                )
+            }
             rows[key] = written
             answerJson("applied", written)
         }

@@ -2,7 +2,13 @@ package app.leafdam.ui
 
 import app.leafdam.data.PhotoRefusal
 import app.leafdam.data.PhotoSyncStatus
+import app.leafdam.data.RecordValues
+import app.leafdam.data.SameDayCompletions
 import app.leafdam.data.SyncState
+import app.leafdam.data.WateringEvent
+import kotlin.time.Instant
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toLocalDateTime
 
 /**
  * The line under a record that has not reached the server (docs/sync-push.md). Every state says the
@@ -34,3 +40,54 @@ fun photoSyncLabel(status: PhotoSyncStatus): String = when (status.state) {
 
 /** Whether the user can ask for another try now: after a failure or a refusal, not while it waits or conflicts. */
 fun photoRetryable(status: PhotoSyncStatus): Boolean = status.state == SyncState.FAILED || status.state == SyncState.REJECTED
+
+/** The plant screen's way to the conflict screen when [count] records of the plant wait for a pick (CF-1). */
+fun conflictButtonLabel(count: Int): String = "동기화 충돌 해결 (${count}건)"
+
+const val CONFLICT_SCREEN_TITLE = "동기화 충돌 해결"
+
+const val CONFLICT_SCREEN_INTRO =
+    "다른 기기에서 먼저 바뀐 기록이에요. 남길 값을 하나 고르면 다른 기기에도 같은 값이 반영돼요. " +
+        "고르기 전까지 이 기기에는 이 기기 값이 '동기화 충돌' 표시와 함께 보여요."
+
+const val CONFLICTS_NONE = "해결할 충돌이 없어요."
+
+const val MESSAGE_CONFLICT_GONE = "이미 해결됐거나 바뀐 충돌이에요. 목록을 새로 불러왔어요."
+
+/** What the conflict screen calls the record [values] belong to. */
+fun conflictRecordLabel(values: RecordValues): String = when (values) {
+    is RecordValues.PlantValues -> "식물 이름·장소"
+    is RecordValues.ScheduleValues -> "물주기 일정"
+    is RecordValues.EventValues -> "물주기 기록"
+    is RecordValues.GrowthValues -> "성장 기록"
+}
+
+/** One side of a conflict: the whole record as the user would see it, so the two read side by side. */
+fun conflictValueText(values: RecordValues, currentZone: TimeZone): String = when (values) {
+    is RecordValues.PlantValues -> "${values.name} · 장소 ${values.location ?: "입력 안 함"}"
+    is RecordValues.ScheduleValues -> "${values.intervalDays}일마다 · 다음 물주기 ${formatEpochDay(values.nextDueEpochDay)}"
+    is RecordValues.EventValues -> historyLine(values.event, currentZone)
+    is RecordValues.GrowthValues -> "${formatEpochDay(values.epochDay)} · ${values.memo.ifEmpty { "메모 없음" }}"
+}
+
+/** CF-4: the notice under a plant's history for a day with more than one completion. */
+fun sameDayNotice(day: SameDayCompletions): String {
+    val count = day.events.size
+    val times = if (count == 2) "두 번" else "${count}번"
+    return "같은 날 $times 기록됨 · ${formatEpochDay(day.epochDay)} 완료 ${count}건"
+}
+
+/** The time of day [event] was recorded at, in [zone]: "08:05". */
+private fun timeOf(event: WateringEvent, zone: TimeZone): String {
+    val time = Instant.fromEpochMilliseconds(event.occurredAtEpochMillis).toLocalDateTime(zone).time
+    return "${time.hour.toString().padStart(2, '0')}:${time.minute.toString().padStart(2, '0')}"
+}
+
+/** CF-4: asked before "하나 지우기" deletes the day's latest completion. */
+fun sameDayDeleteQuestion(day: SameDayCompletions, currentZone: TimeZone): String =
+    "${formatEpochDay(day.epochDay)} ${timeOf(day.repeat, currentZone)}에 기록한 완료 1건을 지울까요? " +
+        "같은 날 다른 완료 기록은 남고 다음 물주기는 그대로예요. 다른 기기에서도 지워져요."
+
+const val MESSAGE_REPEAT_WAITS_FOR_CONFLICT = "이 기록은 동기화 충돌을 먼저 해결해야 지울 수 있어요."
+
+const val MESSAGE_NOT_A_REPEAT = "같은 날 기록이 이제 하나뿐이라 지우지 않았어요. 목록을 새로 불러왔어요."

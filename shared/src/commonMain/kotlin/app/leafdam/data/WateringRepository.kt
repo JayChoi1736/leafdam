@@ -98,6 +98,42 @@ sealed interface EditResult {
 }
 
 /**
+ * CF-4: a day of a plant's history with more than one completion that is not canceled, by the fixed
+ * recorded date (WD-2). Two devices that both watered the plant offline that day keep both records
+ * (SYNC-05). [events] are oldest first; [repeat] is the latest, the one "하나 지우기" deletes. Every
+ * device of the account orders them the same way, so two devices that each delete one delete the
+ * same record and one is left.
+ */
+data class SameDayCompletions(val epochDay: Long, val events: List<WateringEvent>) {
+    val repeat: WateringEvent get() = events.last()
+}
+
+/**
+ * The days of [history] (any order) with two or more active completions, oldest day first. Records
+ * of the same instant order by server id ([serverIds], local id to server id): the local id is not
+ * the same on every device (the device that made a record keys it `w-…`, the others mostly by its
+ * server id). A record with no server id (no account, so on this device only) orders by local id.
+ */
+internal fun sameDayCompletions(history: List<WateringEvent>, serverIds: Map<String, String>): List<SameDayCompletions> = history
+    .filter { it.kind == WateringEventKind.COMPLETED && !it.isCanceled && it.recordedDate is RecordedDate.Fixed }
+    .sortedWith(compareBy<WateringEvent> { it.occurredAtEpochMillis }.thenBy { serverIds[it.id] ?: it.id })
+    .groupBy { (it.recordedDate as RecordedDate.Fixed).epochDay }
+    .filterValues { it.size > 1 }
+    .map { (day, events) -> SameDayCompletions(day, events) }
+    .sortedBy { it.epochDay }
+
+/** Result of [WateringRepository.deleteRepeat]. */
+enum class DeleteRepeatResult {
+    DELETED,
+
+    /** Not a completion that shares its day with another one (any more). Nothing changed. */
+    NOT_A_REPEAT,
+
+    /** The record waits on a conflict (CF-1); resolve that first. Nothing changed. */
+    WAITS_FOR_CONFLICT,
+}
+
+/**
  * The due date the schedule gets if this event's kind were [kind], with the schedule's current
  * [intervalDays]: the WD-3/4/5 rule applied to the watering it closed on its own action day (the
  * fixed recorded date, WD-2). Null when the closed due date is unknown.
@@ -226,6 +262,30 @@ class WateringRepository(private val database: LeafdamDatabase) {
     /** Watering history of [plantId], every kind, canceled ones included, oldest first by instant. */
     suspend fun historyFor(plantId: Long): List<WateringEvent> = dao.getForPlant(plantId).map { it.toEvent() }
 
+    /** The CF-4 days of [plantId]'s history ([sameDayCompletions]), in the order every device of the account shares. */
+    suspend fun sameDayCompletionsFor(plantId: Long): List<SameDayCompletions> = sameDayCompletions(
+        historyFor(plantId),
+        database.syncDao().rowsOfEvents(plantId).associate { it.localId to it.serverId },
+    )
+
+    /**
+     * CF-4 "하나 지우기": deletes completion [eventId] when another completion of the same plant that
+     * is not canceled stays on the same recorded day ([sameDayCompletions]), so that day keeps one.
+     * The schedule stays as it is: both closed the same watering on that day. For an account the
+     * deletion goes into its change queue in the same transaction and reaches its other devices
+     * (SYNC-05). A record whose change waits on a conflict stays until that is resolved.
+     */
+    suspend fun deleteRepeat(eventId: String): DeleteRepeatResult = database.write {
+        val event = dao.getById(eventId) ?: return@write DeleteRepeatResult.NOT_A_REPEAT
+        val repeats = sameDayCompletionsFor(event.plantId)
+        if (repeats.none { day -> day.events.any { it.id == eventId } }) return@write DeleteRepeatResult.NOT_A_REPEAT
+        val queued = database.syncDao().itemsOf(SyncTable.CARE_EVENTS.stored, eventId)
+        if (queued.any { it.state == SyncState.CONFLICT.stored }) return@write DeleteRepeatResult.WAITS_FOR_CONFLICT
+        check(dao.delete(eventId) == 1)
+        database.queueDelete(SyncTable.CARE_EVENTS, event.plantId, eventId)
+        DeleteRepeatResult.DELETED
+    }
+
     private suspend fun editRefusal(event: WateringEvent): EditRefusal? {
         if (event.isCanceled) return EditRefusal.NOT_LATEST
         if (event.closedDueEpochDay == null || event.dueAfterEpochDay == null) return EditRefusal.UNKNOWN_CLOSED_DUE
@@ -245,15 +305,15 @@ class WateringRepository(private val database: LeafdamDatabase) {
     }
 
     private fun WateringScheduleEntity.toSchedule() = WateringSchedule(plantId, intervalDays, nextDueEpochDay)
+}
 
-    private fun WateringEventEntity.toEvent() = WateringEvent(
-        id, plantId, WateringEventKind.fromStored(kind), occurredAtEpochMillis, recordedDate(),
-        closedDueEpochDay, dueAfterEpochDay, canceledAtEpochMillis, correctedAtEpochMillis,
-    )
+internal fun WateringEventEntity.toEvent() = WateringEvent(
+    id, plantId, WateringEventKind.fromStored(kind), occurredAtEpochMillis, recordedDate(),
+    closedDueEpochDay, dueAfterEpochDay, canceledAtEpochMillis, correctedAtEpochMillis,
+)
 
-    private fun WateringEventEntity.recordedDate(): RecordedDate = when {
-        recordedEpochDay != null && recordedZoneId != null -> RecordedDate.Fixed(recordedEpochDay, recordedZoneId)
-        recordedEpochDay == null && recordedZoneId == null -> RecordedDate.Legacy
-        else -> error("Watering event '$id' has half a recorded date")
-    }
+private fun WateringEventEntity.recordedDate(): RecordedDate = when {
+    recordedEpochDay != null && recordedZoneId != null -> RecordedDate.Fixed(recordedEpochDay, recordedZoneId)
+    recordedEpochDay == null && recordedZoneId == null -> RecordedDate.Legacy
+    else -> error("Watering event '$id' has half a recorded date")
 }

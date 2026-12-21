@@ -6,6 +6,7 @@ import androidx.room.Query
 import androidx.room.Upsert
 import kotlin.time.Instant
 import kotlinx.datetime.LocalDate
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -35,7 +36,7 @@ internal class ServerRow<T>(
  * with placeholder local keys. The picker URI never leaves the device that took the photo, so a
  * photo from the server has none.
  */
-internal class ServerPhoto(val recordId: String, val uploaded: Boolean, val objectPath: String?, val entity: GrowthPhotoEntity)
+internal data class ServerPhoto(val recordId: String, val uploaded: Boolean, val objectPath: String?, val entity: GrowthPhotoEntity)
 
 /** Every row of an account as the server answered, per table. */
 internal class ServerSnapshot(
@@ -91,53 +92,96 @@ internal fun serverSnapshotOf(answer: JsonObject): ServerSnapshot {
                 null
             }
         }
-    val plants = rows(SyncTable.PLANTS) { PlantEntity(name = it.required("name"), location = it.text("location")) }
-    val schedules = rows(SyncTable.SCHEDULES) {
-        WateringScheduleEntity(0, it.required("interval_days").toInt(), dayOf(it.required("next_due_on")))
+    return ServerSnapshot(
+        rows(SyncTable.PLANTS, ::plantValues),
+        rows(SyncTable.SCHEDULES, ::scheduleValues),
+        rows(SyncTable.CARE_EVENTS, ::eventValues),
+        rows(SyncTable.GROWTH_RECORDS, ::growthValues),
+        rows(SyncTable.PHOTOS, ::photoValues),
+        unreadable,
+    )
+}
+
+/*
+ * The values of a server row (or of the `row_data` a device sends, which uses the same columns) as
+ * the device keeps them, with placeholder local keys (0, ""). They throw when a column is missing
+ * or cannot be read.
+ */
+
+internal fun plantValues(row: JsonObject) = PlantEntity(name = row.required("name"), location = row.text("location"))
+
+internal fun scheduleValues(row: JsonObject) =
+    WateringScheduleEntity(0, row.required("interval_days").toInt(), dayOf(row.required("next_due_on")))
+
+internal fun eventValues(row: JsonObject): WateringEventEntity {
+    val recordedOn = row.text("recorded_on")?.let(::dayOf)
+    val zone = row.text("recorded_zone_id")
+    require((recordedOn == null) == (zone == null)) { "half a recorded date" }
+    return WateringEventEntity(
+        id = "",
+        plantId = 0,
+        occurredAtEpochMillis = millisOf(row.required("occurred_at")),
+        kind = WateringEventKind.fromStored(row.required("kind")).stored,
+        recordedEpochDay = recordedOn,
+        recordedZoneId = zone,
+        closedDueEpochDay = row.text("closed_due_on")?.let(::dayOf),
+        dueAfterEpochDay = row.text("due_after_on")?.let(::dayOf),
+        canceledAtEpochMillis = row.text("canceled_at")?.let(::millisOf),
+        correctedAtEpochMillis = row.text("corrected_at")?.let(::millisOf),
+    )
+}
+
+internal fun growthValues(row: JsonObject) = GrowthRecordEntity(
+    id = "",
+    plantId = 0,
+    epochDay = dayOf(row.required("record_date")),
+    memo = row.text("memo").orEmpty(),
+    createdAtEpochMillis = millisOf(row.required("client_created_at")),
+    updatedAtEpochMillis = row.text("client_updated_at")?.let(::millisOf),
+)
+
+internal fun photoValues(row: JsonObject) = ServerPhoto(
+    recordId = row.required("record_id"),
+    uploaded = row.required("upload_state") == "uploaded",
+    objectPath = row.text("object_path"),
+    entity = GrowthPhotoEntity(
+        id = "",
+        recordId = "",
+        sourceUri = "",
+        mimeType = row.text("mime_type"),
+        byteSize = row.required("byte_size").toLong(),
+        addedAtEpochMillis = millisOf(row.required("client_added_at")),
+    ),
+)
+
+internal fun rowValues(table: SyncTable, row: JsonObject): Any = when (table) {
+    SyncTable.PLANTS -> plantValues(row)
+    SyncTable.SCHEDULES -> scheduleValues(row)
+    SyncTable.CARE_EVENTS -> eventValues(row)
+    SyncTable.GROWTH_RECORDS -> growthValues(row)
+    SyncTable.PHOTOS -> photoValues(row)
+}
+
+/** Whether a server row is a tombstone (`deleted_at`). */
+internal fun JsonObject.isTombstone(): Boolean = text("deleted_at") != null
+
+/**
+ * True when a conflict [answer] of rpc/sync_write leaves nothing to choose, because the server
+ * already has what [request] asked for: the row with exactly the values sent (another device made
+ * the same change, as two devices closing the same watering on the same day move the schedule to
+ * the same date, SYNC-05), or the row deleted that this request deletes. Values are compared as the
+ * device reads them, so another time format is no difference; any other difference is one.
+ */
+internal fun alreadyOnServer(request: JsonObject, answer: String): Boolean = try {
+    val row = Json.parseToJsonElement(answer).jsonObject["row"] as? JsonObject
+    val table = SyncTable.entries.single { it.stored == request.required("table_name") }
+    when {
+        row == null -> false
+        request.required("op") == SyncOp.DELETE.stored -> row.isTombstone()
+        else -> !row.isTombstone() && rowValues(table, request.getValue("row_data").jsonObject) == rowValues(table, row)
     }
-    val events = rows(SyncTable.CARE_EVENTS) {
-        val recordedOn = it.text("recorded_on")?.let(::dayOf)
-        val zone = it.text("recorded_zone_id")
-        require((recordedOn == null) == (zone == null)) { "half a recorded date" }
-        WateringEventEntity(
-            id = "",
-            plantId = 0,
-            occurredAtEpochMillis = millisOf(it.required("occurred_at")),
-            kind = WateringEventKind.fromStored(it.required("kind")).stored,
-            recordedEpochDay = recordedOn,
-            recordedZoneId = zone,
-            closedDueEpochDay = it.text("closed_due_on")?.let(::dayOf),
-            dueAfterEpochDay = it.text("due_after_on")?.let(::dayOf),
-            canceledAtEpochMillis = it.text("canceled_at")?.let(::millisOf),
-            correctedAtEpochMillis = it.text("corrected_at")?.let(::millisOf),
-        )
-    }
-    val growth = rows(SyncTable.GROWTH_RECORDS) {
-        GrowthRecordEntity(
-            id = "",
-            plantId = 0,
-            epochDay = dayOf(it.required("record_date")),
-            memo = it.text("memo").orEmpty(),
-            createdAtEpochMillis = millisOf(it.required("client_created_at")),
-            updatedAtEpochMillis = it.text("client_updated_at")?.let(::millisOf),
-        )
-    }
-    val photos = rows(SyncTable.PHOTOS) {
-        ServerPhoto(
-            recordId = it.required("record_id"),
-            uploaded = it.required("upload_state") == "uploaded",
-            objectPath = it.text("object_path"),
-            entity = GrowthPhotoEntity(
-                id = "",
-                recordId = "",
-                sourceUri = "",
-                mimeType = it.text("mime_type"),
-                byteSize = it.required("byte_size").toLong(),
-                addedAtEpochMillis = millisOf(it.required("client_added_at")),
-            ),
-        )
-    }
-    return ServerSnapshot(plants, schedules, events, growth, photos, unreadable)
+} catch (e: Exception) {
+    false // an answer that cannot be read is left to the user
 }
 
 /** Writes server rows into the local tables whatever partition is shown: [applyServerRows] checks the owner itself. */

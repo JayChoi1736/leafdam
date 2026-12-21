@@ -60,6 +60,9 @@ import androidx.compose.ui.unit.sp
 import app.leafdam.auth.Accounts
 import app.leafdam.auth.GoogleIdTokens
 import app.leafdam.data.AccountPartitions
+import app.leafdam.data.ConflictChoice
+import app.leafdam.data.DeleteRepeatResult
+import app.leafdam.data.EditConflict
 import app.leafdam.data.GrowthPhoto
 import app.leafdam.data.GrowthPhotos
 import app.leafdam.data.GrowthRecord
@@ -70,6 +73,8 @@ import app.leafdam.data.Partition
 import app.leafdam.data.PhotoPick
 import app.leafdam.data.Plant
 import app.leafdam.data.PlantRepository
+import app.leafdam.data.SameDayCompletions
+import app.leafdam.data.SyncConflicts
 import app.leafdam.data.SyncState
 import app.leafdam.data.SyncStatuses
 import app.leafdam.data.UnsentChanges
@@ -88,15 +93,24 @@ import app.leafdam.schedule.TodayTask
 import app.leafdam.schedule.dueStatus
 import app.leafdam.schedule.epochDayAt
 import app.leafdam.schedule.todayTasks
+import app.leafdam.ui.CONFLICTS_NONE
+import app.leafdam.ui.CONFLICT_SCREEN_INTRO
+import app.leafdam.ui.CONFLICT_SCREEN_TITLE
 import app.leafdam.ui.ERROR_BLANK_NAME
 import app.leafdam.ui.EventEdit
+import app.leafdam.ui.MESSAGE_CONFLICT_GONE
 import app.leafdam.ui.MESSAGE_EDIT_REFUSED
+import app.leafdam.ui.MESSAGE_NOT_A_REPEAT
 import app.leafdam.ui.MESSAGE_PHOTO_LOST
 import app.leafdam.ui.MESSAGE_PHOTO_MISSING
 import app.leafdam.ui.MESSAGE_PHOTO_NOT_FETCHED
+import app.leafdam.ui.MESSAGE_REPEAT_WAITS_FOR_CONFLICT
 import app.leafdam.ui.MESSAGE_SAVE_FAILED
 import app.leafdam.ui.PlantInput
 import app.leafdam.ui.closeMessage
+import app.leafdam.ui.conflictButtonLabel
+import app.leafdam.ui.conflictRecordLabel
+import app.leafdam.ui.conflictValueText
 import app.leafdam.ui.editConfirmation
 import app.leafdam.ui.editMessage
 import app.leafdam.ui.formatEpochDay
@@ -110,6 +124,8 @@ import app.leafdam.ui.photoRetryable
 import app.leafdam.ui.photoSyncLabel
 import app.leafdam.ui.pickMessage
 import app.leafdam.ui.relativeDueLabel
+import app.leafdam.ui.sameDayDeleteQuestion
+import app.leafdam.ui.sameDayNotice
 import app.leafdam.ui.syncLabel
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.random.Random
@@ -161,6 +177,9 @@ sealed interface Screen {
     /** Write a growth record of the plant, or edit its record [recordId]. */
     data class EditGrowth(val plantId: Long, val recordId: String?) : Screen
 
+    /** Pick one of the two values of each record of the plant that conflicts with another device's change (CF-1). */
+    data class Conflicts(val plantId: Long) : Screen
+
     /** Sign in, sign up, sign out or sign in again after the session ended. */
     data object Account : Screen
 }
@@ -204,6 +223,7 @@ class Navigator(initial: List<Screen> = listOf(Screen.Home)) {
             is Screen.EditSchedule -> "schedule:${screen.plantId}"
             is Screen.EditEvent -> "event:${screen.plantId}"
             is Screen.EditGrowth -> "growth:${screen.plantId}" + (screen.recordId?.let { ":$it" } ?: "")
+            is Screen.Conflicts -> "conflicts:${screen.plantId}"
             Screen.Account -> "account"
         }
 
@@ -221,6 +241,7 @@ class Navigator(initial: List<Screen> = listOf(Screen.Home)) {
                 value.startsWith("edit:") && id != null -> Screen.EditPlant(id)
                 value.startsWith("schedule:") && id != null -> Screen.EditSchedule(id)
                 value.startsWith("event:") && id != null -> Screen.EditEvent(id)
+                value.startsWith("conflicts:") && id != null -> Screen.Conflicts(id)
                 else -> Screen.Home
             }
         }
@@ -276,6 +297,7 @@ fun App(
     val schedules = remember(database) { WateringScheduleRepository(database) }
     val watering = remember(database) { WateringRepository(database) }
     val growth = remember(database) { GrowthRepository(database) }
+    val conflicts = remember(database) { SyncConflicts(database) }
     val partitions = remember(database) { AccountPartitions(database) }
     val partition by remember(partitions) { partitions.activeFlow() }.collectAsState(initial = null)
     // What has not reached the server, live: a label leaves the screen as soon as its change is sent.
@@ -312,8 +334,9 @@ fun App(
                     onSave = { plants.add(it.name, it.location) },
                     navigator = navigator,
                 )
-                is Screen.PlantDetail ->
-                    PlantDetailScreen(screen.plantId, plants, schedules, watering, growth, photos, refreshKey, today, navigator, sync, unsent)
+                is Screen.PlantDetail -> PlantDetailScreen(
+                    screen.plantId, plants, schedules, watering, growth, conflicts, photos, refreshKey, today, navigator, sync, unsent,
+                )
                 is Screen.EditPlant -> {
                     val plant = produceState<Plant?>(null, screen.plantId) { value = plants.get(screen.plantId) }.value
                     if (plant != null) {
@@ -329,6 +352,7 @@ fun App(
                     ScheduleForm(screen.plantId, plants, schedules, clock, today, navigator, notifications.onScheduleSaved)
                 is Screen.EditEvent -> EditEventScreen(screen.plantId, plants, schedules, watering, clock, today, navigator)
                 is Screen.EditGrowth -> GrowthForm(screen.plantId, screen.recordId, plants, growth, photos, clock, navigator)
+                is Screen.Conflicts -> ConflictScreen(screen.plantId, plants, conflicts, today, navigator)
                 Screen.Account -> Unit
             }
         }
@@ -449,6 +473,7 @@ private data class DetailData(
     val plant: Plant?,
     val schedule: WateringSchedule?,
     val history: List<WateringEvent>,
+    val sameDay: List<SameDayCompletions>,
     val editable: WateringEvent?,
     val growth: List<GrowthRecord>,
 )
@@ -460,6 +485,7 @@ private fun PlantDetailScreen(
     schedules: WateringScheduleRepository,
     watering: WateringRepository,
     growth: GrowthRepository,
+    conflicts: SyncConflicts,
     photos: GrowthPhotos,
     refreshKey: Int,
     today: Today,
@@ -467,16 +493,49 @@ private fun PlantDetailScreen(
     sync: SyncStatuses,
     unsent: UnsentChanges,
 ) {
-    val scope = rememberCoroutineScope()
-    val data = produceState<DetailData?>(null, plantId, refreshKey) {
+    var reload by remember { mutableIntStateOf(0) }
+    val data = produceState<DetailData?>(null, plantId, refreshKey, reload) {
         value = DetailData(
             plants.get(plantId),
             schedules.scheduleFor(plantId),
             watering.historyFor(plantId).asReversed(),
+            watering.sameDayCompletionsFor(plantId),
             watering.editableEvent(plantId),
             growth.recordsFor(plantId),
         )
     }.value
+    // CF-1: records of this plant that wait for the user's pick, read again whenever the queue changes.
+    // Only a plant with a conflict line is read at all, so the usual screen costs no extra query.
+    val hasConflict = sync.anyOfPlant(plantId) == SyncState.CONFLICT
+    val conflictCount = produceState(0, plantId, refreshKey, sync) {
+        value = if (hasConflict) conflicts.forPlant(plantId).size else 0
+    }.value
+    var pendingRepeat by rememberSaveable { mutableStateOf<String?>(null) }
+    var repeatMessage by remember { mutableStateOf<String?>(null) }
+    var deleting by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    fun deleteRepeat(eventId: String) {
+        if (deleting) return
+        deleting = true
+        scope.launch {
+            repeatMessage = try {
+                when (watering.deleteRepeat(eventId)) {
+                    DeleteRepeatResult.DELETED -> null
+                    DeleteRepeatResult.NOT_A_REPEAT -> MESSAGE_NOT_A_REPEAT
+                    DeleteRepeatResult.WAITS_FOR_CONFLICT -> MESSAGE_REPEAT_WAITS_FOR_CONFLICT
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                MESSAGE_SAVE_FAILED
+            }
+            pendingRepeat = null
+            deleting = false
+            reload++
+        }
+    }
+
     ScreenColumn {
         if (data == null) return@ScreenColumn
         val plant = data.plant
@@ -486,6 +545,11 @@ private fun PlantDetailScreen(
             Title(plant.name, Modifier.testTag("detail-name"))
             BasicText("장소: ${plant.location ?: "입력 안 함"}", Modifier.testTag("detail-location"), style = BodyStyle)
             SyncLine(sync.plant(plantId), "sync-detail-plant")
+            if (conflictCount > 0) {
+                ActionButton(conflictButtonLabel(conflictCount), "open-conflicts", primary = true) {
+                    navigator.open(Screen.Conflicts(plantId))
+                }
+            }
             Section("물주기 일정")
             val schedule = data.schedule
             if (schedule == null) {
@@ -517,6 +581,21 @@ private fun PlantDetailScreen(
                 )
                 SyncLine(sync.event(event.id), "sync-history-$index")
             }
+            // CF-4: both completions stay; the user may delete one of them.
+            data.sameDay.forEachIndexed { index, day ->
+                BasicText(sameDayNotice(day), Modifier.testTag("same-day-$index"), style = BodyStyle.copy(fontWeight = FontWeight.Bold))
+                if (pendingRepeat == day.repeat.id) {
+                    BasicText(sameDayDeleteQuestion(day, today.zone), Modifier.testTag("delete-repeat-question"), style = BodyStyle)
+                    ActionButton("지우기", "confirm-delete-repeat", enabled = !deleting, primary = true) { deleteRepeat(day.repeat.id) }
+                    ActionButton("그만두기", "dismiss-delete-repeat", enabled = !deleting) { pendingRepeat = null }
+                } else {
+                    ActionButton("하나 지우기", "delete-repeat-$index", enabled = !deleting) {
+                        pendingRepeat = day.repeat.id
+                        repeatMessage = null
+                    }
+                }
+            }
+            repeatMessage?.let { BasicText(it, Modifier.testTag("repeat-message"), style = ErrorStyle) }
             data.editable?.let { event ->
                 ActionButton("최근 기록 정정·취소 (${kindLabel(event.kind)})", "edit-event") {
                     navigator.open(Screen.EditEvent(plantId))
@@ -754,6 +833,64 @@ private fun EditEventScreen(
             }
             ActionButton("그만두기", "dismiss") { pendingKey = null }
         }
+    }
+}
+
+/**
+ * CF-1: each record of the plant whose change met another device's newer one on the server, with
+ * both values in full. The user takes one whole value per record; nothing is merged. Picking this
+ * device's value sends it again, the other device's value replaces this one here. Goes back once
+ * nothing is left to pick.
+ */
+@Composable
+private fun ConflictScreen(plantId: Long, plants: PlantRepository, conflicts: SyncConflicts, today: Today, navigator: Navigator) {
+    var reload by remember { mutableIntStateOf(0) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val plant = produceState<Plant?>(null, plantId) { value = plants.get(plantId) }.value
+    val list = produceState<List<EditConflict>?>(null, plantId, reload) { value = conflicts.forPlant(plantId) }.value
+
+    fun pick(conflict: EditConflict, choice: ConflictChoice) {
+        if (busy) return // a second tap before the first pick is saved is dropped
+        busy = true
+        scope.launch {
+            message = try {
+                if (conflicts.resolve(conflict, choice)) null else MESSAGE_CONFLICT_GONE
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                MESSAGE_SAVE_FAILED
+            }
+            busy = false
+            if (message == null && conflicts.forPlant(plantId).isEmpty()) navigator.back() else reload++
+        }
+    }
+
+    ScreenColumn {
+        Title(CONFLICT_SCREEN_TITLE)
+        plant?.let { BasicText(it.name, style = BodyStyle.copy(fontWeight = FontWeight.Bold)) }
+        BasicText(CONFLICT_SCREEN_INTRO, style = SecondaryStyle)
+        message?.let { BasicText(it, Modifier.testTag("conflict-message"), style = ErrorStyle) }
+        if (list != null) {
+            if (list.isEmpty()) BasicText(CONFLICTS_NONE, Modifier.testTag("conflicts-none"), style = SecondaryStyle)
+            list.forEachIndexed { index, conflict ->
+                Section(conflictRecordLabel(conflict.mine))
+                BasicText(
+                    "이 기기 값: ${conflictValueText(conflict.mine, today.zone)}",
+                    Modifier.testTag("conflict-mine-$index"),
+                    style = BodyStyle,
+                )
+                BasicText(
+                    "다른 기기 값: ${conflictValueText(conflict.theirs, today.zone)}",
+                    Modifier.testTag("conflict-theirs-$index"),
+                    style = BodyStyle,
+                )
+                ActionButton("이 기기 값 사용", "keep-mine-$index", enabled = !busy) { pick(conflict, ConflictChoice.MINE) }
+                ActionButton("다른 기기 값 사용", "take-theirs-$index", enabled = !busy) { pick(conflict, ConflictChoice.THEIRS) }
+            }
+        }
+        ActionButton("돌아가기", "dismiss") { navigator.back() }
     }
 }
 

@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 11,
-    "identityHash": "883996d02389f0e97cb9a476d0ef672c",
+    "identityHash": "6d030f8975d72dad47cca18584fcb15a",
     "entities": [
       {
         "tableName": "plants",
@@ -339,7 +339,7 @@
       },
       {
         "tableName": "sync_rows",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`table_name` TEXT NOT NULL, `local_id` TEXT NOT NULL, `server_id` TEXT NOT NULL, `server_version` INTEGER, `object_path` TEXT, PRIMARY KEY(`table_name`, `local_id`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`table_name` TEXT NOT NULL, `local_id` TEXT NOT NULL, `server_id` TEXT NOT NULL, `server_version` INTEGER, PRIMARY KEY(`table_name`, `local_id`))",
         "fields": [
           {
             "fieldPath": "table",
@@ -363,11 +363,6 @@
             "fieldPath": "serverVersion",
             "columnName": "server_version",
             "affinity": "INTEGER"
-          },
-          {
-            "fieldPath": "objectPath",
-            "columnName": "object_path",
-            "affinity": "TEXT"
           }
         ],
         "primaryKey": {
@@ -392,7 +387,7 @@
       },
       {
         "tableName": "sync_queue",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`seq` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `user_id` TEXT NOT NULL, `table_name` TEXT NOT NULL, `local_id` TEXT NOT NULL, `plant_id` INTEGER NOT NULL, `request_id` TEXT NOT NULL, `request` TEXT, `state` TEXT NOT NULL, `attempts` INTEGER NOT NULL, `next_attempt_at_epoch_ms` INTEGER NOT NULL, `answer` TEXT)",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`seq` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `user_id` TEXT NOT NULL, `table_name` TEXT NOT NULL, `local_id` TEXT NOT NULL, `plant_id` INTEGER NOT NULL, `request_id` TEXT NOT NULL, `request` TEXT, `state` TEXT NOT NULL, `attempts` INTEGER NOT NULL, `next_attempt_at_epoch_ms` INTEGER NOT NULL, `answer` TEXT, `op` TEXT NOT NULL DEFAULT 'upsert')",
         "fields": [
           {
             "fieldPath": "seq",
@@ -457,6 +452,13 @@
             "fieldPath": "answer",
             "columnName": "answer",
             "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "op",
+            "columnName": "op",
+            "affinity": "TEXT",
+            "notNull": true,
+            "defaultValue": "'upsert'"
           }
         ],
         "primaryKey": {
@@ -490,7 +492,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '883996d02389f0e97cb9a476d0ef672c')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '6d030f8975d72dad47cca18584fcb15a')"
     ]
   }
 }

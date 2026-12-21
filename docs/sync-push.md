@@ -2,16 +2,16 @@
 
 기록은 언제나 기기에 먼저 저장하고, 로그인한 계정의 기록이면 같은 트랜잭션에서 그 계정의 변경 큐에 넣는다. 큐는 연결돼 있을 때 서버의 `rpc/sync_write`(버전 비교·멱등 쓰기, [supabase-local.md](supabase-local.md))로 보낸다. 실시간 구독은 쓰지 않는다(SV-3). 사례 번호는 [sync-acceptance-scenarios.md](sync-acceptance-scenarios.md)다.
 
-범위 밖: 충돌 선택 화면. 후속 카드다. 사진(메타데이터·파일)은 같은 큐로 보내며 [photo-storage.md](photo-storage.md)에 있다. 다른 기기의 변경 내려받기와 새 기기 복원은 [sync-pull.md](sync-pull.md)다.
+범위 밖: 삭제 충돌 확인 화면(CF-2·CF-3). 후속 카드다. 충돌 선택 화면(CF-1)과 같은 날 중복 완료(CF-4)는 [sync-conflicts.md](sync-conflicts.md), 다른 기기의 변경 내려받기와 새 기기 복원은 [sync-pull.md](sync-pull.md)다. 사진(메타데이터·파일)은 같은 큐로 보내며 [photo-storage.md](photo-storage.md)에 있다.
 
-## 저장 구조 (Room V10)
+## 저장 구조 (Room V10~V12)
 
 | 표 | 내용 |
 | --- | --- |
-| `sync_rows` | 기기 행 하나의 서버 `id`(기기가 만든 UUID)와 서버가 마지막으로 확인해 준 `server_version`. 키는 (서버 표 이름, 기기 키). 일정은 식물마다 하나라서 식물의 서버 `id`를 같이 쓴다. 내려받은 사진은 서버가 알려 준 객체 경로 `object_path`도 둔다(V11, [photo-storage.md](photo-storage.md)) |
-| `sync_queue` | 서버가 아직 확인하지 않은 변경. 소유 계정, 서버 표, 기기 키, 식물, `request_id`, 처음 보낸 요청(보내기 전에는 비어 있음), 상태(`waiting`·`failed`·`conflict`), 시도 횟수, 다음 시도 시각, 충돌 응답 |
+| `sync_rows` | 기기 행 하나의 서버 `id`(기기가 만든 UUID)와 서버가 마지막으로 확인해 준 `server_version`. 키는 (서버 표 이름, 기기 키). 일정은 식물마다 하나라서 식물의 서버 `id`를 같이 쓴다. 내려받은 사진은 서버가 알려 준 객체 경로 `object_path`도 둔다(V12, [photo-storage.md](photo-storage.md)) |
+| `sync_queue` | 서버가 아직 확인하지 않은 변경. 소유 계정, 서버 표, 기기 키, 식물, `request_id`, 처음 보낸 요청(보내기 전에는 비어 있음), 상태(`waiting`·`failed`·`conflict`, 사진만 `rejected`), 시도 횟수, 다음 시도 시각, 충돌 응답, `op`(`upsert`·`delete`, V11) |
 
-마이그레이션 V9→V10(`MIGRATION_9_10`)은 두 표를 빈 채로 더하기만 한다. V10→V11(`MIGRATION_10_11`)은 `sync_rows`에 빈 `object_path` 열만 더한다. 둘 다 기존 행 값은 하나도 바꾸지 않는다.
+마이그레이션 V9→V10(`MIGRATION_9_10`)은 두 표를 빈 채로 더하기만 한다. V10→V11(`MIGRATION_10_11`)은 `sync_queue`에 `op` 열을 더하고 기존 항목은 모두 `upsert`가 된다([sync-conflicts.md](sync-conflicts.md)). V11→V12(`MIGRATION_11_12`)는 `sync_rows`에 빈 `object_path` 열만 더한다. 셋 다 기존 행 값은 하나도 바꾸지 않는다.
 
 | 기기 표 | 서버 표 | 보내는 열 |
 | --- | --- | --- |
@@ -31,12 +31,13 @@
 - 만든 순서대로 보낸다. 같은 행의 다음 변경은 앞 변경이 확인될 때까지 기다리고, 식물 아래 기록(일정·물주기·성장 기록)은 서버에 식물이 생긴 뒤에 보낸다.
 - 클라이언트 세션의 계정이 항목의 소유자일 때만 보낸다(I-2). 다른 계정 세션이면 아무것도 보내지 않고 요청도 만들지 않는다. 서버도 `row_data.user_id`가 세션과 다르면 거부한다.
 - 처음 보낼 때 요청(`request_id`, 표, `base_version`, 행)을 큐에 저장한 다음 보낸다. 다시 보낼 때는 저장한 요청을 그대로 보내므로, 서버가 반영했는데 응답만 잃은 경우(SYNC-03a, SYNC-04) 서버는 기록해 둔 응답을 돌려주고 아무것도 다시 쓰지 않는다. 그 사이의 새 변경은 새 항목·새 `request_id`가 된다.
-- 앱에는 기록 삭제가 없으므로 `op`은 `upsert`만 쓴다.
+- 앱에서 지우는 기록은 같은 날 중복 완료의 `하나 지우기`(CF-4)뿐이다. 지운 행은 `op`이 `delete`인 항목(V11)이 되어 그 행의 서버 버전으로 보낸다. 서버에 간 적 없는 행이면 보내지 않는다([sync-conflicts.md](sync-conflicts.md)). 사진 빼기·바꾸기는 `upsert` 항목으로 넣고, 보낼 때 사진이 기기에 없으면 객체를 먼저 지운 뒤 메타데이터를 `delete`로 보낸다([photo-storage.md](photo-storage.md)).
 
 | 결과 | 처리 | 화면 |
 | --- | --- | --- |
-| `applied` | 받은 `server_version`을 기록하고 항목을 지운다 | 표시 없음 |
-| `conflict` | 서버 응답(행·버전)을 항목에 남기고 더 보내지 않는다. 그 행의 이후 변경도 기다린다. 다른 행은 계속 보낸다. 기기 값은 그대로다(CF-1, CF-2) | 동기화 충돌 |
+| `applied` | 받은 `server_version`을 기록하고 항목을 지운다. 삭제였으면 `sync_rows`도 지운다 | 표시 없음 |
+| `conflict`, 서버 행이 보낸 값과 같음(삭제는 이미 삭제 표식) | `applied`와 같이 처리한다. 고를 것이 없다 | 표시 없음 |
+| `conflict` | 서버 응답(행·버전)을 항목에 남기고 더 보내지 않는다. 그 행의 이후 변경도 기다린다. 다른 행은 계속 보낸다. 기기 값은 그대로다(CF-1, CF-2). 사용자가 충돌 화면에서 고른다 | 동기화 충돌 |
 | 오류 응답(4xx·5xx) | 실패로 두고 대기 뒤 다시 보낸다. 다음 항목은 계속 보낸다 | 동기화 실패 |
 | 응답 없음(오프라인, 시간 초과, 응답 유실) | 실패로 두고 대기 뒤 다시 보낸다. 이번 회차는 멈춘다 | 동기화 실패 |
 
