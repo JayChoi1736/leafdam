@@ -540,6 +540,41 @@ class DeleteConflictsTest {
         assertEquals(emptyList(), one.db.syncDao().itemsUnder(plant.id))
     }
 
+    @Test
+    fun aPhotoThatLostToAnotherDevicesPhotoDoesNotHoldBackThePlantsDeletion() = runBlocking {
+        val jpeg = ByteArray(2_000) { (it % 251).toByte() }
+        val one = Device(1)
+        one.signIn(A)
+        val plant = one.plants.add("몬스테라", "거실")
+        one.photoFiles.files["p-1"] = jpeg
+        val photo = GrowthPhoto("p-1", "content://media/picker/0/p-1", "image/jpeg", jpeg.size.toLong(), now)
+        assertIs<GrowthSaveResult.Saved>(one.growth.save("g-1", plant.id, due, "새 잎", photo, now))
+        // The note goes up without its photo; device two puts its own photo on the note first.
+        server.uploadsFail = true
+        assertEquals(1, one.queue.send(A))
+        server.uploadsFail = false
+        val two = Device(2)
+        two.signIn(A)
+        two.pull()
+        val note = two.growth.recordsFor(two.plant().id).single()
+        two.photoFiles.files["p-9"] = jpeg
+        val other = GrowthPhoto("p-9", "content://media/picker/0/p-9", "image/jpeg", jpeg.size.toLong(), now)
+        assertIs<GrowthSaveResult.Saved>(two.growth.save(note.id, two.plant().id, due, note.memo, other, now))
+        assertEquals(0, two.queue.send(A))
+        assertEquals(1, one.queue.send(A))
+        assertEquals(SyncState.CONFLICT, one.statuses().photo("p-1")?.state, "no screen picks this one")
+
+        assertIs<PlantDeleteResult.Deleted>(one.plants.delete(plant.id))
+        // Device two changed the note when it put its photo on it: the deletion is held until device one picks.
+        assertEquals(1, one.queue.send(A))
+        val held = one.deletes.deletedPlants().single()
+        assertEquals(DeleteConflictKind.DELETED_CHANGED_PLANT, held.kind)
+        assertEquals(emptyList(), one.deletes.resolve(held, DeleteChoice.DELETE))
+        assertEquals(0, one.queue.send(A))
+        assertEquals(emptyList(), liveRows("plants") + liveRows("growth_records") + liveServerPhotos())
+        assertEquals(NOTHING.copy(removed = 1, droppedPhotoIds = listOf("p-9")), two.pull(), "device two drops its photo's file too")
+    }
+
     private fun liveServerPhotos() = server.rowsOf("growth_photos").filter { it.live() }
 
     @Test

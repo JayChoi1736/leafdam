@@ -282,7 +282,8 @@ internal interface SyncDao {
     )
     suspend fun waitsUnder(plantId: Long): Boolean
 
-    @Query("SELECT EXISTS(SELECT 1 FROM sync_queue WHERE plant_id = :plantId AND state = 'conflict')")
+    /** Whether a change of plant [plantId] or a record under it waits for the user's pick of a sync conflict. A photo's (409) is not picked on any screen. */
+    @Query("SELECT EXISTS(SELECT 1 FROM sync_queue WHERE plant_id = :plantId AND state = 'conflict' AND table_name <> 'growth_photos')")
     suspend fun conflictUnder(plantId: Long): Boolean
 
     @Query("SELECT * FROM sync_queue WHERE plant_id = :plantId ORDER BY seq")
@@ -441,9 +442,11 @@ internal suspend fun LeafdamDatabase.queueDelete(table: SyncTable, plantId: Long
 internal suspend fun LeafdamDatabase.queuePlantDelete(plantId: Long) {
     val dao = syncDao()
     val key = plantId.toString()
-    // A photo upload the server refused for good waits for the user, who can no longer retry it:
-    // it goes, so the plant's deletion does not wait for it. The server deletes the plant's photos with the plant.
-    dao.itemsUnder(plantId).filter { it.table == SyncTable.PHOTOS.stored && it.state == SyncState.REJECTED.stored }.forEach {
+    // A photo upload the server refused for good, or that lost to another device's photo on its
+    // record (409), waits for the user, who can no longer act on it: it goes, so the plant's deletion
+    // does not wait for it. The server deletes the plant's photos with the plant.
+    val stuck = setOf(SyncState.REJECTED.stored, SyncState.CONFLICT.stored)
+    dao.itemsUnder(plantId).filter { it.table == SyncTable.PHOTOS.stored && it.state in stuck }.forEach {
         dao.delete(it.seq)
         if (dao.row(it.table, it.localId)?.serverVersion == null && dao.itemsOf(it.table, it.localId).isEmpty()) dao.forgetRow(it.table, it.localId)
     }
