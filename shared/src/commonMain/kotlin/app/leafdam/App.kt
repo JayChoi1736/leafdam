@@ -311,6 +311,13 @@ fun App(
     val conflicts = remember(database) { SyncConflicts(database) }
     val deletes = remember(database) { DeleteConflicts(database) }
     val partitions = remember(database) { AccountPartitions(database) }
+    // The user saw that the server deleted an account: what is left of it here goes, files included, then the app signs out.
+    // While storage keeps a photo file of it, the notice stays (false), so the next try still finds the file (ACC-08).
+    val forgetDeleted: suspend (String) -> Boolean = remember(partitions, photos, accounts) {
+        { userId ->
+            partitions.removeAccount(userId) { photos.delete(it) }.also { gone -> if (gone) accounts?.acknowledgeDeleted() }
+        }
+    }
     val partition by remember(partitions) { partitions.activeFlow() }.collectAsState(initial = null)
     // What has not reached the server, live: a label leaves the screen as soon as its change is sent.
     val sync by remember(database) { database.syncStatuses() }.collectAsState(initial = SyncStatuses.None)
@@ -332,14 +339,16 @@ fun App(
     ) {
         val screen = navigator.current
         if (screen == Screen.Account) {
-            AccountScreen(accounts, google, navigator, partitions, unsent)
+            AccountScreen(accounts, google, navigator, partitions, unsent, forgetDeleted)
             return@Box
         }
         // A switch reached the screen: nothing of the last partition's screens is drawn again.
         if (partition != null && shownPartition != null && partition != shownPartition) return@Box
         key(switches) {
             when (screen) {
-                Screen.Home -> HomeScreen(plants, schedules, watering, deletes, clock, refreshKey, today, navigator, notifications, accounts, sync)
+                Screen.Home -> HomeScreen(
+                    plants, schedules, watering, deletes, clock, refreshKey, today, navigator, notifications, accounts, sync, forgetDeleted,
+                )
                 Screen.AddPlant -> PlantForm(
                     title = "식물 추가",
                     initial = null,
@@ -386,6 +395,7 @@ private fun HomeScreen(
     notifications: NotificationUi,
     accounts: Accounts?,
     sync: SyncStatuses,
+    forgetDeleted: suspend (String) -> Boolean,
 ) {
     var reload by remember { mutableIntStateOf(0) }
     var message by rememberSaveable { mutableStateOf<String?>(null) }
@@ -421,7 +431,7 @@ private fun HomeScreen(
 
     ScreenColumn {
         Title(APP_NAME)
-        accounts?.let { AccountSummary(it, navigator) }
+        accounts?.let { AccountSummary(it, navigator, forgetDeleted) }
         if (data == null) return@ScreenColumn
         // WD-7: recomputed from the loaded rows as soon as today changes, with no reload.
         val tasks = todayTasks(data.plants, data.schedules, today.epochDay)

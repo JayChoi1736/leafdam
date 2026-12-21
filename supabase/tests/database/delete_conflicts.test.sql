@@ -13,10 +13,19 @@ select plan(70);
 create schema tests;
 grant usage on schema tests to anon, authenticated, service_role;
 
+-- A live session of uid (id uid), as a signed-in device has; requests without one are refused
+-- (*_withdrawal.sql).
+create function tests.ensure_session(uid uuid) returns void language sql security definer as $$
+  insert into auth.sessions (id, user_id, created_at)
+  select uid, uid, now() where exists (select from auth.users u where u.id = uid)
+  on conflict (id) do nothing
+$$;
+
 create function tests.act_as(uid uuid) returns void language plpgsql as $$
 begin
+  perform tests.ensure_session(uid);
   perform set_config('role', 'authenticated', true);
-  perform set_config('request.jwt.claims', json_build_object('sub', uid, 'role', 'authenticated')::text, true);
+  perform set_config('request.jwt.claims', json_build_object('sub', uid, 'role', 'authenticated', 'session_id', uid)::text, true);
 end;
 $$;
 

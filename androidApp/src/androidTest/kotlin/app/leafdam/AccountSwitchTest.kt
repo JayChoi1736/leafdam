@@ -1,5 +1,6 @@
 package app.leafdam
 
+import android.system.Os
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertTextEquals
@@ -12,16 +13,26 @@ import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
+import app.leafdam.auth.AuthProblem
+import app.leafdam.auth.ReauthAccount
 import app.leafdam.auth.SECRET_STORE_DIR
 import app.leafdam.auth.ServerConfig
 import app.leafdam.data.AccountPartitions
+import app.leafdam.data.AndroidGrowthPhotos
+import app.leafdam.data.GrowthPhoto
+import app.leafdam.data.GrowthRepository
+import app.leafdam.data.GrowthSaveResult
 import app.leafdam.data.LEAFDAM_DATABASE_FILE
 import app.leafdam.data.Partition
 import app.leafdam.data.UnsentChanges
+import app.leafdam.ui.MESSAGE_DELETED_FILES_LEFT
 import app.leafdam.ui.MESSAGE_SIGNED_OUT
 import app.leafdam.ui.NOTE_SIGN_OUT_ANYWAY
+import app.leafdam.ui.WITHDRAW_WARNING
+import app.leafdam.ui.deletedMessage
 import app.leafdam.ui.unsentLeftMessage
 import app.leafdam.ui.unsentNotice
+import app.leafdam.ui.withdrawProblemMessage
 import io.github.jan.supabase.auth.auth
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -34,9 +45,11 @@ import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.time.Instant
+import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -46,6 +59,7 @@ private const val USER_A = "11111111-1111-1111-1111-111111111111"
 private const val USER_B = "22222222-2222-2222-2222-222222222222"
 private const val EMAIL_A = "a@leafdam.test"
 private const val EMAIL_B = "b@leafdam.test"
+private const val WRONG_PASSWORD = "wrong-password"
 
 /**
  * Two accounts on one device through the real activity and Room file (docs/account-partition.md):
@@ -89,11 +103,27 @@ class AccountSwitchTest {
         return "$header.$payload.c2ln"
     }
 
-    /** Password sign-in answers with a session of the account the email names; sign-out is accepted. */
+    /** Every delete-account request: the Authorization header it carried. */
+    private val deletions = CopyOnWriteArrayList<String?>()
+
+    /**
+     * Password sign-in answers with a session of the account the email names (a wrong password is
+     * refused); sign-out is accepted; delete-account deletes the account.
+     */
     private val fakeServer = MockEngine { request ->
         val body = (request.body as? OutgoingContent.ByteArrayContent)?.bytes()?.decodeToString().orEmpty()
         when {
             request.url.encodedPath.endsWith("/logout") -> respond("", HttpStatusCode.NoContent)
+            request.url.encodedPath.endsWith("/functions/v1/delete-account") -> {
+                deletions += request.headers[HttpHeaders.Authorization]
+                respond("""{"status":"deleted"}""", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+            }
+            request.url.encodedPath.endsWith("/token") && request.url.parameters["grant_type"] == "password" &&
+                "\"password\":\"$WRONG_PASSWORD\"" in body -> respond(
+                """{"code":400,"error_code":"invalid_credentials","msg":"Invalid login credentials"}""",
+                HttpStatusCode.BadRequest,
+                headersOf(HttpHeaders.ContentType, "application/json"),
+            )
             request.url.encodedPath.endsWith("/token") && request.url.parameters["grant_type"] == "password" -> {
                 val email = Regex("\"email\":\"([^\"]+)\"").find(body)!!.groupValues[1]
                 val userId = mapOf(EMAIL_A to USER_A, EMAIL_B to USER_B).getValue(email)
@@ -333,4 +363,129 @@ class AccountSwitchTest {
         awaitNoTag("sign-out")
         assertEverySendUsedItsOwnSession()
     }
+
+    /**
+     * "계정 탈퇴" (docs/withdrawal.md): what goes and that it cannot be undone are shown first; a
+     * wrong password deletes nothing; the right one signs A in again and the server deletes A with
+     * that session. A's records and unsent changes leave this device at once, B's stay; the notice
+     * survives a restart until it is acknowledged, then the device is signed out.
+     */
+    @Test
+    fun withdrawingSignsInAgainThenRemovesOnlyThatAccountFromTheDevice() {
+        launch()
+        signIn(EMAIL_B)
+        addPlant("스투키", 1)
+        signOut()
+        signIn(EMAIL_A)
+        addPlant("몬스테라", 2)
+        assertEquals(1, localRowsOf(context, USER_A).first)
+        assertTrue("A has changes waiting", localRowsOf(context, USER_A).second > 0)
+
+        tap("open-account")
+        tap("withdraw-open")
+        awaitText("withdraw-warning", WITHDRAW_WARNING)
+        type("withdraw-password", WRONG_PASSWORD)
+        tap("withdraw-confirm")
+        awaitText("account-message", withdrawProblemMessage(AuthProblem.WrongCredentials, EMAIL_A))
+        assertEquals("nothing was asked to be deleted", emptyList<String?>(), deletions.toList())
+        compose.onNodeWithTag("account-email").assertTextEquals("로그인한 계정: $EMAIL_A")
+        tap("withdraw-cancel")
+        awaitNoTag("withdraw-confirm")
+        awaitTag("sign-out")
+        assertEquals(1, localRowsOf(context, USER_A).first)
+
+        tap("withdraw-open")
+        type("withdraw-password", "local-only-pw")
+        tap("withdraw-confirm")
+        awaitText("account-deleted", deletedMessage(ReauthAccount(USER_A, EMAIL_A)))
+        assertEquals(listOf<String?>("Bearer ${jwt(USER_A)}"), deletions.toList())
+        compose.waitUntil(10_000) { localRowsOf(context, USER_A) == (0 to 0) }
+        assertEquals(Partition.Guest, activePartition())
+        assertEquals("B's plant stays", 1, localRowsOf(context, USER_B).first)
+
+        // Until it is acknowledged the notice stays, also on home after a restart.
+        restart()
+        awaitText("account-deleted-notice", deletedMessage(ReauthAccount(USER_A, EMAIL_A)))
+        assertHomeShows()
+        tap("deleted-ack")
+        awaitText("open-account", "로그인 · 가입")
+        awaitNoTag("account-deleted-notice")
+        restart()
+        awaitText("open-account", "로그인 · 가입")
+        assertHomeShows()
+
+        signIn(EMAIL_B)
+        assertHomeShows(1)
+        assertEquals(listOf<String?>("Bearer ${jwt(USER_A)}"), deletions.toList())
+    }
+
+    /**
+     * ACC-08: storage refuses to delete a photo file of the deleted account (the app's photo folder
+     * is read-only for a while). "확인" then keeps the notice and says the files are not all gone,
+     * on the account screen and on home after a restart, while the account's records stay out of
+     * sight. Once storage lets go, the next start deletes the file and then the records, and "확인"
+     * signs the device out.
+     */
+    @Test
+    fun aPhotoFileStorageRefusesToDeleteKeepsTheNoticeUntilTheFileIsGone() {
+        val kept = File(context.filesDir, "growth-photos")
+        if (kept.exists()) Os.chmod(kept.path, WRITABLE_DIR)
+        kept.deleteRecursively()
+        val notice = deletedMessage(ReauthAccount(USER_A, EMAIL_A))
+        launch()
+        signIn(EMAIL_A)
+        addPlant("몬스테라", 1)
+        val now = Instant.parse("2027-01-11T23:00:00Z").toEpochMilliseconds()
+        kotlinx.coroutines.runBlocking {
+            val photo = GrowthPhoto("p-a", "content://media/external/images/media/1", "image/png", 3, now)
+            val day = LocalDate.parse("2027-01-12").toEpochDays()
+            assertTrue(GrowthRepository(LeafdamEnvironment.database(context)).save("g-a", 1, day, "사진", photo, now) is GrowthSaveResult.Saved)
+            assertTrue(AndroidGrowthPhotos(context).store("p-a", byteArrayOf(1, 2, 3)))
+        }
+        try {
+            Os.chmod(kept.path, READ_ONLY_DIR)
+            assertFalse("storage refuses to delete files in the folder", File(kept, "p-a").delete())
+            tap("open-account")
+            tap("withdraw-open")
+            type("withdraw-password", "local-only-pw")
+            tap("withdraw-confirm")
+            awaitText("account-deleted", notice)
+            tap("deleted-ack")
+            awaitText("deleted-files-left", MESSAGE_DELETED_FILES_LEFT)
+            compose.onNodeWithTag("account-deleted").assertExists()
+            assertTrue("the refused file is still there", File(kept, "p-a").isFile)
+            assertEquals("A's plant stays, out of sight", 1, localRowsOf(context, USER_A).first)
+            assertEquals(1, countRows(context, "SELECT COUNT(*) FROM growth_photos"))
+            assertEquals(Partition.Guest, activePartition())
+
+            restart()
+            awaitText("account-deleted-notice", notice)
+            assertHomeShows()
+            tap("deleted-ack")
+            awaitText("deleted-files-left", MESSAGE_DELETED_FILES_LEFT)
+            assertTrue(File(kept, "p-a").isFile)
+            assertEquals(1, localRowsOf(context, USER_A).first)
+
+            // Storage lets go: the next start deletes the file and A's records; the notice waits for "확인".
+            Os.chmod(kept.path, WRITABLE_DIR)
+            restart()
+            compose.waitUntil(10_000) { !File(kept, "p-a").exists() && localRowsOf(context, USER_A) == (0 to 0) }
+            assertEquals(0, countRows(context, "SELECT COUNT(*) FROM growth_photos"))
+            awaitText("account-deleted-notice", notice)
+            tap("deleted-ack")
+            awaitText("open-account", "로그인 · 가입")
+            awaitNoTag("account-deleted-notice")
+            assertHomeShows()
+            assertEquals(listOf<String?>("Bearer ${jwt(USER_A)}"), deletions.toList())
+        } finally {
+            if (kept.exists()) Os.chmod(kept.path, WRITABLE_DIR)
+            kept.deleteRecursively()
+        }
+    }
 }
+
+/** rwx------: the app's own folder. */
+private const val WRITABLE_DIR = 0b111_000_000
+
+/** r-x------: files in it can be read but not deleted. */
+private const val READ_ONLY_DIR = 0b101_000_000

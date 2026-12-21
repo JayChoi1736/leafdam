@@ -12,14 +12,23 @@ select plan(73);
 create schema tests;
 grant usage on schema tests to anon, authenticated, service_role;
 
+-- A live session of uid (id uid), as a signed-in device has; requests without one are refused
+-- (*_withdrawal.sql).
+create function tests.ensure_session(uid uuid) returns void language sql security definer as $$
+  insert into auth.sessions (id, user_id, created_at)
+  select uid, uid, now() where exists (select from auth.users u where u.id = uid)
+  on conflict (id) do nothing
+$$;
+
 create function tests.act_as(uid uuid) returns void language plpgsql as $$
 begin
   if uid is null then
     perform set_config('role', 'anon', true);
     perform set_config('request.jwt.claims', '{"role": "anon"}', true);
   else
+    perform tests.ensure_session(uid);
     perform set_config('role', 'authenticated', true);
-    perform set_config('request.jwt.claims', json_build_object('sub', uid, 'role', 'authenticated')::text, true);
+    perform set_config('request.jwt.claims', json_build_object('sub', uid, 'role', 'authenticated', 'session_id', uid)::text, true);
   end if;
 end;
 $$;
@@ -115,7 +124,8 @@ select is(
   (select array_agg(p.oid::regprocedure::text order by p.oid::regprocedure::text) from pg_proc p
      join pg_namespace n on n.oid = p.pronamespace
     where n.nspname = 'public' and has_function_privilege('anon', p.oid, 'execute')),
-  null, 'signed-out requests (anon) cannot call any public function');
+  array['session_withdrawn(uuid)'],
+  'signed-out requests (anon) can call no public function but session_withdrawn, which reads no account data (docs/withdrawal.md)');
 
 select is(
   (select bool_or(c = 'pgrst.db_pre_request=private.check_request') from pg_db_role_setting s, unnest(s.setconfig) c

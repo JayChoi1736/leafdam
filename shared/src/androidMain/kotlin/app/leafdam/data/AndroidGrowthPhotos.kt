@@ -11,6 +11,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -80,8 +81,13 @@ class AndroidGrowthPhotos(
         withContext(Dispatchers.IO) { staged(photoId).delete() }
     }
 
-    override suspend fun delete(photoId: String) {
-        withContext(Dispatchers.IO) { kept(photoId).delete() }
+    override suspend fun delete(photoId: String): Boolean = withContext(Dispatchers.IO) {
+        try {
+            Files.deleteIfExists(kept(photoId).toPath()) // false: already missing, which is gone too
+            true
+        } catch (e: IOException) {
+            false
+        }
     }
 
     override suspend fun read(photoId: String): ByteArray? = withContext(Dispatchers.IO) {

@@ -327,6 +327,30 @@ class ChangeQueueTest {
         db.close()
     }
 
+    /**
+     * The server refused the session itself (HTTP 401: ended elsewhere, account deleted,
+     * docs/withdrawal.md): the round stops there, since no later change would go with that session.
+     */
+    @Test
+    fun aRefusedSessionStopsTheRound() = runBlocking {
+        val db = open()
+        AccountPartitions(db).signedIn(A)
+        val queue = queueOf(db)
+        val first = PlantRepository(db).add("몬스테라")
+        val second = PlantRepository(db).add("스투키")
+
+        server.failWith = 401
+        assertEquals(2, queue.send(A))
+        assertEquals(
+            listOf(
+                Item("plants", first.id.toString(), A, "failed", 1, now + 10_000, sent = true),
+                Item("plants", second.id.toString(), A, "waiting", 0, 0, sent = false),
+            ),
+            db.items(),
+        )
+        db.close()
+    }
+
     @Test
     fun waitingChangesSurviveARestart() = runBlocking {
         val first = open()

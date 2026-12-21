@@ -61,12 +61,13 @@ supabase stop       # 컨테이너를 내린다
 - 기본 키는 `(user_id, id)`다. 하위 행은 `(user_id, plant_id)`, `(user_id, record_id)`로 부모를 가리키므로 같은 소유자의 행만 참조한다. 다른 계정이 이미 쓰는 `id`로 만들어도 부딪히지 않아서, 생성 요청으로 남의 행이 있는지 알아낼 수 없다.
 - `care_events.request_id`는 소유자별로 하나뿐이다. 같은 요청을 다시 보내도 이벤트가 두 번 생기지 않는다.
 - `id`와 `user_id`는 만든 뒤 바꿀 수 없다.
-- 탈퇴 처리는 아직 없다. 사진 업로드와 서명 URL은 [photo-storage.md](photo-storage.md)다.
+- 탈퇴는 [withdrawal.md](withdrawal.md)다. 사진 업로드와 서명 URL은 [photo-storage.md](photo-storage.md)다.
 
 ## 접근 규칙
 
 - **로그인 사용자:** 자기 행만 읽는다(RLS `owner_select`). 쓰기는 `rpc/sync_write`로만 한다(아래 "버전 비교 쓰기"). 테이블에 직접 넣고 고치고 지우는 권한은 없다.
-- **삭제:** 클라이언트는 행을 지울 권한이 없다. 삭제는 `deleted_at` 표식이다. 행은 `auth.users`에서 사용자가 지워질 때만(`on delete cascade`) 함께 지워진다.
+- **끝난 세션:** 토큰의 `session_id`가 `auth.sessions`에 없으면(다른 기기에서 전체 로그아웃, 탈퇴) 토큰 만료 전이라도 모든 경로에서 거부한다. REST는 401 `session_revoked`, 탈퇴한 계정은 401 `account_deleted`다([withdrawal.md](withdrawal.md)).
+- **삭제:** 클라이언트는 행을 지울 권한이 없다. 삭제는 `deleted_at` 표식이다. 행은 탈퇴(`rpc/finish_withdrawal`, 서비스 키 전용)나 `auth.users`에서 사용자가 지워질 때(`on delete cascade`)만 지워진다.
 - **로그인 안 한 요청(anon):** 테이블 권한이 아예 없다.
 - **사진:** `growth-photos` 버킷은 비공개다. 객체 경로의 첫 단계가 소유자 `user_id`(`<user_id>/...`)이고, 그 사용자만 읽기·올리기·덮어쓰기·삭제를 한다. 공개 URL로는 열리지 않는다.
 
@@ -174,6 +175,8 @@ HTTP 경로는 `scripts/supabase_access_e2e.py`가 실제 Auth·REST·Storage로
 ```sh
 python3 scripts/supabase_access_e2e.py   # 마지막 줄 ALL PASS, 실패가 있으면 exit 1
 ```
+
+탈퇴(세션 거부, 사진 → 레코드 → 사용자 순 삭제)는 `withdrawal.test.sql`과 `scripts/supabase_withdrawal_e2e.py`가 본다([withdrawal.md](withdrawal.md) "테스트").
 
 마이그레이션이 이미 있는 데이터를 바꾸거나 막으면 새 DB의 `db reset`만으로는 드러나지 않는다. 사진 마이그레이션은 `scripts/supabase_photo_upgrade_e2e.py`가 직전 버전 DB에 이전 규칙의 사진(`<user_id>/<사진 id>.jpg`)과 메모를 실제 API로 넣고 `supabase migration up`으로 올린 뒤 보존·다운로드를 확인한다([photo-storage.md](photo-storage.md) "테스트"). `db reset`으로 스택 데이터를 지우므로 자기 스택에서만 돌린다.
 
