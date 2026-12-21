@@ -120,6 +120,21 @@ class AccountRestoreTest {
                 buildList { while (row.step()) add((0 until row.getColumnCount()).joinToString(" ") { if (row.isNull(it)) "null" else row.getText(it) }) }
             }
         }
+
+        /** What waits in the change queue, in order: table, op, state and the server's answer. */
+        suspend fun queueRows(): List<String> = query("SELECT table_name, op, state, answer FROM sync_queue ORDER BY seq")
+
+        /** Sends until a round leaves nothing or the same count as the round before; returns what still waits. */
+        suspend fun sendUntilSettled(): Int {
+            var left = queue.send(A)
+            repeat(5) {
+                if (left == 0) return 0
+                val next = queue.send(A)
+                if (next == left) return next
+                left = next
+            }
+            return left
+        }
     }
 
     /**
@@ -489,5 +504,138 @@ class AccountRestoreTest {
         assertEquals(Partition.Guest, partitions.active())
         assertEquals(listOf("고무나무"), device.names(), "the guest partition still shows only its own plant")
         assertEquals(ROWS, device.db.syncDao().countRows(A))
+    }
+
+    /** Every row the server keeps is live. */
+    private fun allLive(): Boolean = TABLES.all { table -> server.rowsOf(table).all { it.text("deleted_at") == null } }
+
+    /**
+     * The source sends everything, another device renames 몬스테라 on the server, and a fresh device
+     * that never pulled restores the export and sends: the server answers each restored row (sent with
+     * no version) with what it has. Rows it has with the same values settle; the renamed plant is an
+     * edit conflict (CF-1) that waits for the user's [choice].
+     */
+    private suspend fun serverRenamedSinceTheExport(choice: ConflictChoice) {
+        val source = source()
+        val zip = source.export()
+        assertEquals(0, source.queue.send(A))
+        val monstera = source.serverId("plants", "1")
+        server.changeElsewhere("plants", monstera, "name", "몬스테라 델리시오사")
+
+        val fresh = fresh()
+        assertEquals(RestoreOutcome.Restored(plants = 3, photos = 2, added = ROWS, kept = 0, photosWithoutFile = 0), fresh.restore(zip))
+        val plant = checkNotNull(fresh.localId("plants", monstera)).toLong()
+        assertEquals(1, fresh.queue.send(A), "exactly one row waits: ${fresh.queueRows()}")
+        assertEquals(listOf("plants upsert conflict"), fresh.query("SELECT table_name, op, state FROM sync_queue"))
+        val conflict = SyncConflicts(fresh.db).forPlant(plant).single()
+        assertEquals(RecordValues.PlantValues("몬스테라", "거실"), conflict.mine)
+        assertEquals(RecordValues.PlantValues("몬스테라 델리시오사", "거실"), conflict.theirs)
+        assertEquals(emptyList(), DeleteConflicts(fresh.db).forPlant(plant))
+
+        assertTrue(SyncConflicts(fresh.db).resolve(conflict, choice))
+        assertEquals(0, fresh.queue.send(A), "nothing left after the pick: ${fresh.queueRows()}")
+        assertEquals(listOf("0"), fresh.query("SELECT COUNT(*) FROM sync_queue"))
+        val name = if (choice == ConflictChoice.THEIRS) "몬스테라 델리시오사" else "몬스테라"
+        assertEquals(listOf(name, "올리브나무", "아레카야자"), fresh.names())
+        assertEquals(name, serverRow("plants", monstera).text("name"))
+        assertEquals(idsOf(zip), serverIds(), "every row of the file under its own id, once")
+        assertEquals(ROWS, serverCounts().values.sum())
+        assertTrue(allLive())
+    }
+
+    @Test
+    fun aRowChangedOnTheServerSinceTheExportWaitsForTheUsersPick() = runBlocking { serverRenamedSinceTheExport(ConflictChoice.THEIRS) }
+
+    @Test
+    fun keepingTheFilesValueOfARowChangedOnTheServerSendsItOnTheServersVersion() = runBlocking { serverRenamedSinceTheExport(ConflictChoice.MINE) }
+
+    @Test
+    fun aGrowthNoteChangedOnTheServerSinceTheExportDoesNotHoldBackItsPhoto() = runBlocking {
+        val source = source()
+        val zip = source.export()
+        assertEquals(0, source.queue.send(A))
+        val note = source.serverId("growth_records", "g-a1")
+        server.changeElsewhere("growth_records", note, "memo", "새 잎 두 장")
+
+        val fresh = fresh()
+        assertIs<RestoreOutcome.Restored>(fresh.restore(zip))
+        assertEquals(1, fresh.queue.send(A), "only the note waits, its photo went: ${fresh.queueRows()}")
+        assertEquals(listOf("growth_records upsert conflict"), fresh.query("SELECT table_name, op, state FROM sync_queue"))
+        val plant = checkNotNull(fresh.localId("plants", source.serverId("plants", "1"))).toLong()
+        val conflict = SyncConflicts(fresh.db).forPlant(plant).single()
+        assertEquals(RecordValues.GrowthValues(due, "새 잎"), conflict.mine)
+        assertEquals(RecordValues.GrowthValues(due, "새 잎 두 장"), conflict.theirs)
+
+        assertTrue(SyncConflicts(fresh.db).resolve(conflict, ConflictChoice.THEIRS))
+        assertEquals(0, fresh.queue.send(A))
+        assertEquals(listOf("새 잎 두 장"), fresh.query("SELECT memo FROM growth_records WHERE id = '${fresh.localId("growth_records", note)}'"))
+        assertEquals(idsOf(zip), serverIds(), "every row of the file under its own id, once")
+        assertEquals(ROWS, serverCounts().values.sum())
+    }
+
+    /**
+     * The source sends everything, another device deletes 몬스테라 with everything under it, and a
+     * fresh device pulls (the two other plants), restores and sends: the restored plant meets the
+     * tombstone (CF-3) and waits for the user's [choice].
+     */
+    private suspend fun serverDeletedSinceTheExport(choice: DeleteChoice) {
+        val source = source()
+        val zip = source.export()
+        assertEquals(0, source.queue.send(A))
+        val monstera = source.serverId("plants", "1")
+        server.deletePlantElsewhere(monstera)
+
+        val fresh = fresh()
+        assertEquals(5, checkNotNull(fresh.queue.pull(A)).written, "올리브나무 with its schedule, watering and note, and 아레카야자")
+        assertEquals(listOf("올리브나무", "아레카야자"), fresh.names())
+        assertEquals(RestoreOutcome.Restored(plants = 1, photos = 2, added = 12, kept = 5, photosWithoutFile = 0), fresh.restore(zip))
+        val plant = checkNotNull(fresh.localId("plants", monstera)).toLong()
+        val photos = listOf("p-a1", "p-a2").map { source.serverId("growth_photos", it) }
+        assertEquals(photos.toSet(), fresh.files.files.keys)
+        assertEquals(12, fresh.queue.send(A), "the plant and the 11 rows under it: ${fresh.queueRows()}")
+        assertEquals(1, fresh.query("SELECT state FROM sync_queue").count { it == SyncState.CONFLICT.stored }, "${fresh.queueRows()}")
+
+        val deletes = DeleteConflicts(fresh.db)
+        val conflict = deletes.forPlant(plant).single()
+        assertEquals(DeleteConflictKind.CHANGED_DELETED_PLANT, conflict.kind)
+        assertEquals("몬스테라", conflict.plantName)
+        assertEquals(emptyList(), SyncConflicts(fresh.db).forPlant(plant))
+
+        val dropped = assertNotNull(deletes.resolve(conflict, choice))
+        if (choice == DeleteChoice.KEEP) {
+            // 되살리기: the plant goes on its tombstone's version and comes back with what was deleted with it.
+            assertEquals(emptyList(), dropped)
+            assertEquals(0, fresh.sendUntilSettled(), "every row settles by itself: ${fresh.queueRows()}")
+            assertEquals("몬스테라", serverRow("plants", monstera).text("name"))
+            assertEquals(idsOf(zip), serverIds(), "every row of the file under its own id, once")
+            assertEquals(ROWS, serverCounts().values.sum())
+            assertTrue(allLive(), "every row of the file is live on the server")
+            assertEquals(listOf("올리브나무", "아레카야자", "몬스테라"), fresh.names())
+            assertEquals(photos.toSet(), fresh.files.files.keys)
+        } else {
+            // 삭제 유지: the plant and everything under it leave this device; nothing is sent.
+            val writes = server.received.size
+            assertEquals(photos.toSet(), dropped.toSet(), "the caller deletes the restored photos' files")
+            assertEquals(0, fresh.queue.send(A))
+            assertEquals(writes, server.received.size)
+            assertEquals(listOf("올리브나무", "아레카야자"), fresh.names())
+            assertEquals(listOf("0"), fresh.query("SELECT COUNT(*) FROM sync_rows WHERE server_id = '$monstera'"))
+            assertEquals(5, fresh.query("SELECT local_id FROM sync_rows").size, "only the pulled rows are known")
+            assertEquals(listOf("0 0 0"), fresh.query("SELECT (SELECT COUNT(*) FROM growth_photos), (SELECT COUNT(*) FROM care_completions), (SELECT COUNT(*) FROM sync_queue)"))
+            assertEquals(idsOf(zip), serverIds())
+            val underMonstera = TABLES.flatMap { server.rowsOf(it) }.filter { row ->
+                row.text("id") == monstera || row.text("plant_id") == monstera || row.text("id") in photos
+            }
+            assertEquals(12, underMonstera.size)
+            assertTrue(underMonstera.all { it.text("deleted_at") != null }, "the server keeps the tombstones")
+        }
+    }
+
+    @Test
+    fun aPlantDeletedOnTheServerSinceTheExportComesBackOnlyWhenTheUserSaysSo() = runBlocking { serverDeletedSinceTheExport(DeleteChoice.KEEP) }
+
+    @Test
+    fun keepingTheDeletionOfAPlantDeletedOnTheServerSinceTheExportTakesItOffThisDevice() = runBlocking {
+        serverDeletedSinceTheExport(DeleteChoice.DELETE)
     }
 }
