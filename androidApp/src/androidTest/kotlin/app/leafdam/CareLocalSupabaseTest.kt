@@ -36,9 +36,11 @@ import app.leafdam.data.PlantDeleteResult
 import app.leafdam.data.PlantRepository
 import app.leafdam.data.PullResult
 import app.leafdam.data.SupabaseSyncServer
+import app.leafdam.data.SyncConflicts
 import app.leafdam.data.buildLeafdamDatabase
 import io.ktor.client.engine.okhttp.OkHttp
 import java.io.File
+import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -107,6 +109,10 @@ class CareLocalSupabaseTest {
         @Volatile
         var plantWritesFail = false
 
+        /** The server writes this device's next write of this table, and its answer is lost on the way back. */
+        @Volatile
+        var loseAnswerOf: String? = null
+
         private val engine = OkHttp.create {
             addInterceptor(
                 Interceptor { chain ->
@@ -119,7 +125,13 @@ class CareLocalSupabaseTest {
                             .body("""{"code":"PGRST000","details":null,"hint":null,"message":"unavailable"}""".toResponseBody("application/json".toMediaType()))
                             .build()
                     }
-                    chain.proceed(request).also { if (table != null) writes += table }
+                    val response = chain.proceed(request).also { if (table != null) writes += table }
+                    if (table != null && table == loseAnswerOf) {
+                        loseAnswerOf = null
+                        response.close()
+                        throw IOException("answer lost")
+                    }
+                    response
                 },
             )
         }
@@ -392,5 +404,96 @@ class CareLocalSupabaseTest {
             )
             assertEquals(0, y.queue.count(userA) + z.queue.count(userA))
         }
+    }
+
+    /**
+     * Z makes a plant with [care] (type to interval) and sends it, Y gets it, Z deletes it. Y's
+     * fertilizing change (45) then meets the deletion and waits for the user. Returns Y's plant id.
+     */
+    private suspend fun yChangesAPlantZDeleted(z: Device, y: Device, email: String, userA: String, care: Map<CareType, Int>): Long {
+        val today = java.time.LocalDate.now().toEpochDay()
+        z.signIn(email, userA)
+        y.signIn(email, userA)
+        val plantZ = PlantRepository(z.db).add("몬스테라", "거실")
+        care.forEach { (type, days) -> CareRepository(z.db).saveSchedule(CareSchedule(plantZ.id, type, days, today)) }
+        assertEquals(0, z.queue.send(userA))
+        y.queue.pull(userA)
+        val plantY = PlantRepository(y.db).getAll().single()
+        assertTrue(PlantRepository(z.db).delete(plantZ.id) is PlantDeleteResult.Deleted)
+        assertEquals(0, z.queue.send(userA))
+        CareRepository(y.db).saveSchedule(CareSchedule(plantY.id, CareType.FERTILIZING, 45, today))
+        assertEquals("the change under the deleted plant waits for the user", 1, y.queue.send(userA))
+        return plantY.id
+    }
+
+    /** Y picks 식물 되살리기 and sends; Y's sync_write tables are returned in order and nothing waits or conflicts. */
+    private suspend fun yBringsThePlantBack(y: Device, plantY: Long, userA: String): List<String> {
+        val conflict = DeleteConflicts(y.db).forPlant(plantY).single()
+        assertEquals(DeleteConflictKind.CHANGED_DELETED_PLANT, conflict.kind)
+        assertEquals(emptyList<String>(), DeleteConflicts(y.db).resolve(conflict, DeleteChoice.KEEP))
+        y.writes.clear()
+        assertEquals(0, y.queue.send(userA))
+        assertEquals("no second pick", emptyList<Any>(), DeleteConflicts(y.db).forPlant(plantY))
+        assertEquals("no conflict of a record", emptyList<Any>(), SyncConflicts(y.db).forPlant(plantY))
+        return y.writes.toList()
+    }
+
+    /** The server and Z (after a pull) have one live plant with fertilizing 45 and repotting [repotting]; nothing waits. */
+    private fun bothHaveTheSchedules(token: String, z: Device, y: Device, userA: String, repotting: Int) {
+        val server = LocalSupabase.ownRows(token)
+        assertEquals(1, server.live("plants").size)
+        assertEquals(listOf(45, repotting), listOf("fertilizing_schedules", "repotting_schedules").map { server.live(it).single().getInt("interval_days") })
+        runBlocking {
+            z.queue.pull(userA)
+            val back = PlantRepository(z.db).getAll().single()
+            assertEquals(
+                listOf(CareType.FERTILIZING to 45, CareType.REPOTTING to repotting),
+                CareRepository(z.db).schedules().filter { it.plantId == back.id }.map { it.type to it.intervalDays },
+            )
+            assertEquals(0, y.queue.count(userA) + z.queue.count(userA))
+        }
+    }
+
+    // CF-3 on the server's rules (QA on 85e1875): Y's repotting schedule reaches sync_write after Z's deletion,
+    // the server records its refusal and the answer is lost. After one 식물 되살리기 the resend gets that recorded
+    // refusal; it is from before the plant came back, so the schedule goes again as a new request.
+    @Test
+    fun aRefusalWhoseAnswerWasLostDoesNotComeBackAfterThePlantIsBack() {
+        val (email, token, userA) = newAccount("care-lost")
+        val today = java.time.LocalDate.now().toEpochDay()
+        val z = Device(otherDeviceFile).also { devices += it }
+        val y = Device(deviceFile).also { devices += it }
+        runBlocking {
+            val plantY = yChangesAPlantZDeleted(z, y, email, userA, mapOf(CareType.FERTILIZING to 30))
+            CareRepository(y.db).saveSchedule(CareSchedule(plantY, CareType.REPOTTING, 365, today + 100))
+            y.writes.clear()
+            y.loseAnswerOf = "repotting_schedules"
+            assertEquals(2, y.queue.send(userA))
+            assertEquals(listOf("repotting_schedules"), y.writes.toList())
+            assertEquals("refused, not written", 0, LocalSupabase.ownRows(token).live("repotting_schedules").size)
+            assertEquals(
+                "the recorded refusal, then the schedule as a new request",
+                listOf("plants", "repotting_schedules", "repotting_schedules", "fertilizing_schedules"),
+                yBringsThePlantBack(y, plantY, userA),
+            )
+        }
+        bothHaveTheSchedules(token, z, y, userA, repotting = 365)
+    }
+
+    // A schedule the server deleted together with the plant, changed on Y offline while the plant's conflict
+    // waits: after one 식물 되살리기 it goes on the version the plant's return gave it (the revive's answer
+    // lists it), with no conflict of the schedule.
+    @Test
+    fun aScheduleChangedOfflineBeforeThePickGoesOnTheVersionThePlantsReturnGaveIt() {
+        val (email, token, userA) = newAccount("care-edit")
+        val today = java.time.LocalDate.now().toEpochDay()
+        val z = Device(otherDeviceFile).also { devices += it }
+        val y = Device(deviceFile).also { devices += it }
+        runBlocking {
+            val plantY = yChangesAPlantZDeleted(z, y, email, userA, mapOf(CareType.FERTILIZING to 30, CareType.REPOTTING to 365))
+            CareRepository(y.db).saveSchedule(CareSchedule(plantY, CareType.REPOTTING, 730, today + 100)) // offline: not sent
+            assertEquals(listOf("plants", "repotting_schedules", "fertilizing_schedules"), yBringsThePlantBack(y, plantY, userA))
+        }
+        bothHaveTheSchedules(token, z, y, userA, repotting = 730)
     }
 }

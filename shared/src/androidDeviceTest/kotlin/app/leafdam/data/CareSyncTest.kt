@@ -322,4 +322,120 @@ class CareSyncTest {
         assertEquals(one.picture(), two.picture())
         assertEquals(0, one.queue.count(A) + two.queue.count(A))
     }
+
+    // CF-3, found by QA on 85e1875: device two's repotting schedule reaches the server while the plant is
+    // deleted there, and the server's refusal is lost on the way back. After 식물 되살리기 the resend gets that
+    // refusal again (one answer per request_id). It is from before the plant came back and nothing was
+    // written for it, so the schedule goes again as a new request, with no second pick.
+    @Test
+    fun aRefusalUnderTheDeletedPlantLostOnTheWayIsNotShownAgainAfterThePlantIsBack() = runBlocking {
+        val (one, two) = twoDevices { care.saveSchedule(CareSchedule(it.id, CareType.FERTILIZING, 30, due)) }
+        val plantId = one.serverIdOf("plants", one.plant().id.toString())
+        val plant2 = two.plant()
+        assertIs<PlantDeleteResult.Deleted>(one.plants.delete(one.plant().id))
+        assertEquals(0, one.queue.send(A))
+
+        two.care.saveSchedule(CareSchedule(plant2.id, CareType.FERTILIZING, 45, due))
+        assertEquals(1, two.queue.send(A), "the change under the deleted plant waits for the user")
+        two.care.saveSchedule(CareSchedule(plant2.id, CareType.REPOTTING, 365, due + 100))
+        val writes = server.received.size
+        server.loseNextAnswer = true
+        assertEquals(2, two.queue.send(A))
+        val refused = server.received.drop(writes).single()
+        assertEquals("repotting_schedules", refused.second.text("table_name"))
+        assertEquals(emptyList(), liveRows("repotting_schedules"))
+
+        val conflict = two.deletes.forPlant(plant2.id).single()
+        assertEquals(DeleteConflictKind.CHANGED_DELETED_PLANT to 1, conflict.kind to conflict.records)
+        assertEquals(emptyList(), two.deletes.resolve(conflict, DeleteChoice.KEEP))
+        assertEquals(0, two.queue.send(A))
+
+        val sent = server.received.drop(writes + 1)
+        assertEquals(
+            listOf("plants", "repotting_schedules", "repotting_schedules", "fertilizing_schedules"),
+            sent.map { it.second.text("table_name") },
+        )
+        assertEquals(refused, sent[1], "the resend repeats the refused request")
+        assertTrue(sent[2].first != refused.first, "the schedule then goes as a new request")
+        assertEquals(emptyList(), two.deletes.forPlant(plant2.id), "no second pick")
+        assertEquals(listOf(plantId), liveRows("plants").map { it.text("id") })
+        assertEquals(
+            listOf("45", "365"),
+            listOf("fertilizing_schedules", "repotting_schedules").map { liveRows(it).single().text("interval_days") },
+        )
+        one.pull()
+        assertEquals(one.picture(), two.picture())
+        assertEquals(0, one.queue.count(A) + two.queue.count(A))
+    }
+
+    // The other side: a change the server wrote before the plant was deleted, whose answer was lost, goes
+    // again after 식물 되살리기 with its own request_id and is not written twice.
+    @Test
+    fun aChangeWrittenBeforeThePlantWasDeletedWhoseAnswerWasLostIsNotWrittenTwice() = runBlocking {
+        val (one, two) = twoDevices { care.saveSchedule(CareSchedule(it.id, CareType.FERTILIZING, 30, due)) }
+        val plant2 = two.plant()
+        two.care.saveSchedule(CareSchedule(plant2.id, CareType.REPOTTING, 365, due + 100))
+        val writes = server.received.size
+        server.loseNextAnswer = true
+        assertEquals(1, two.queue.send(A))
+        val written = server.received.drop(writes).single()
+        assertEquals("365", liveRows("repotting_schedules").single().text("interval_days"))
+
+        // Device one gets the schedule and deletes the plant with it.
+        one.pull()
+        assertIs<PlantDeleteResult.Deleted>(one.plants.delete(one.plant().id))
+        assertEquals(0, one.queue.send(A))
+        assertEquals(emptyList(), liveRows("repotting_schedules"))
+
+        // Device two's fertilizing change meets the deletion while the repotting write waits for its retry.
+        two.care.saveSchedule(CareSchedule(plant2.id, CareType.FERTILIZING, 45, due))
+        assertEquals(2, two.queue.send(A, early = false))
+        val conflict = two.deletes.forPlant(plant2.id).single()
+        assertEquals(emptyList(), two.deletes.resolve(conflict, DeleteChoice.KEEP))
+        assertEquals(0, two.queue.send(A))
+
+        val repotting = server.received.drop(writes).filter { it.second.text("table_name") == "repotting_schedules" }
+        assertEquals(listOf(written, written), repotting, "the same request again, answered as written")
+        assertEquals(
+            listOf("45", "365"),
+            listOf("fertilizing_schedules", "repotting_schedules").map { liveRows(it).single().text("interval_days") },
+        )
+        assertEquals(emptyList(), two.deletes.forPlant(plant2.id))
+        two.pull()
+        one.pull()
+        assertEquals(one.picture(), two.picture())
+        assertEquals(0, one.queue.count(A) + two.queue.count(A))
+    }
+
+    // A record the server deleted together with the plant, changed here offline while the plant's conflict
+    // waits: after 식물 되살리기 it goes on the version the plant's return gave it, with no other conflict.
+    @Test
+    fun aRecordChangedOfflineBeforeThePickGoesAfterThePlantWithNoConflict() = runBlocking {
+        val (one, two) = twoDevices {
+            care.saveSchedule(CareSchedule(it.id, CareType.FERTILIZING, 30, due))
+            care.saveSchedule(CareSchedule(it.id, CareType.REPOTTING, 365, due + 100))
+        }
+        val plant2 = two.plant()
+        assertIs<PlantDeleteResult.Deleted>(one.plants.delete(one.plant().id))
+        assertEquals(0, one.queue.send(A))
+
+        two.care.saveSchedule(CareSchedule(plant2.id, CareType.FERTILIZING, 45, due))
+        assertEquals(1, two.queue.send(A), "the change under the deleted plant waits for the user")
+        two.client.reachable = false
+        two.care.saveSchedule(CareSchedule(plant2.id, CareType.REPOTTING, 730, due + 100))
+        val conflict = two.deletes.forPlant(plant2.id).single()
+        assertEquals(emptyList(), two.deletes.resolve(conflict, DeleteChoice.KEEP))
+        two.client.reachable = true
+        assertEquals(0, two.queue.send(A))
+
+        assertEquals(emptyList(), two.deletes.forPlant(plant2.id), "no second pick")
+        assertEquals(emptyList(), two.conflicts.forPlant(plant2.id), "no conflict of a record")
+        assertEquals(
+            listOf("45", "730"),
+            listOf("fertilizing_schedules", "repotting_schedules").map { liveRows(it).single().text("interval_days") },
+        )
+        one.pull()
+        assertEquals(one.picture(), two.picture())
+        assertEquals(0, one.queue.count(A) + two.queue.count(A))
+    }
 }

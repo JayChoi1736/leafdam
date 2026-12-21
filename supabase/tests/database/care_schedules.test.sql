@@ -11,7 +11,7 @@
 -- switched off.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(62);
+select plan(66);
 
 create schema tests;
 grant usage on schema tests to anon, authenticated, service_role;
@@ -595,6 +595,34 @@ select results_eq(
             ('repotting_schedules', tests.id('plant', 3), 3::bigint, true),
             ('watering_schedules', tests.id('plant', 3), 3::bigint, true) $$,
   'what was deleted with P3 is live again one version up; C4, deleted on its own before, stays a tombstone');
+
+-- The answer lists those rows (revived), so the device knows each one's version now: a change of
+-- one waiting there goes on it as the device's own record (CF-3).
+select is(
+  array(select jsonb_object_keys(tests.answer('revive P3') -> 'revived') order by 1),
+  array['care_completions', 'care_events', 'fertilizing_schedules', 'growth_photos', 'growth_records',
+        'repotting_schedules', 'watering_schedules'],
+  'the revive''s answer has a revived list for every table under a plant');
+
+select results_eq(
+  $$ select t.k, e ->> 'id', (e ->> 'server_version')::bigint, e ->> 'deleted_at'
+       from jsonb_each(tests.answer('revive P3') -> 'revived') t(k, v), jsonb_array_elements(t.v) e
+      order by 1, 2 $$,
+  $$ values ('care_completions', tests.id('done', 2)::text, 3::bigint, null::text),
+            ('care_completions', tests.id('done', 3)::text, 3::bigint, null::text),
+            ('fertilizing_schedules', tests.id('plant', 3)::text, 3::bigint, null::text),
+            ('repotting_schedules', tests.id('plant', 3)::text, 3::bigint, null::text),
+            ('watering_schedules', tests.id('plant', 3)::text, 3::bigint, null::text) $$,
+  'revived lists what came back with P3 at its new version, and not C4');
+
+select is(
+  public.sync_write(tests.req(64), 'plants', 'upsert', 2, tests.row(tests.id('plant', 3), '{"name": "알로에 베라"}')),
+  tests.answer('revive P3'),
+  'the revive resent with its request_id gets the same answer, list included');
+
+select ok(
+  not (tests.answer('put 30') ? 'revived'),
+  'an answer to a plant that was not deleted has no revived list');
 
 -- ---------------------------------------------------------------------------------------------
 -- children takes the new tables and nothing else.

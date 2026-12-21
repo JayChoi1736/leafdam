@@ -8,7 +8,7 @@
 -- tombstone is made by moving its deleted_at back with the stamping trigger switched off.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(70);
+select plan(71);
 
 create schema tests;
 grant usage on schema tests to anon, authenticated, service_role;
@@ -462,6 +462,20 @@ select results_eq(
             ('plants', tests.id('plant', 2), 3::bigint, true),
             ('watering_schedules', tests.id('schedule', 2), 3::bigint, true) $$,
   'CF-2 what was deleted with PB is live again one version up; E6 (deleted before) and H2 (uploaded, object gone) stay tombstones');
+
+select results_eq(
+  $$ select t.k, e ->> 'id', (e ->> 'server_version')::bigint
+       from jsonb_each(tests.answer('revive PB') -> 'revived') t(k, v), jsonb_array_elements(t.v) e
+      order by 1, 2 $$,
+  $$ values ('care_events', tests.id('event', 3)::text, 3::bigint),
+            ('care_events', tests.id('event', 4)::text, 4::bigint),
+            ('growth_photos', tests.id('photo', 1)::text, 3::bigint),
+            ('growth_photos', tests.id('photo', 3)::text, 3::bigint),
+            ('growth_records', tests.id('record', 1)::text, 3::bigint),
+            ('growth_records', tests.id('record', 2)::text, 3::bigint),
+            ('growth_records', tests.id('record', 3)::text, 3::bigint),
+            ('watering_schedules', tests.id('schedule', 2)::text, 3::bigint) $$,
+  'CF-3 the revive''s answer lists exactly what came back with PB, at its new version');
 
 select is(
   tests.put(33, 'care_events', tests.event(7, 2)), 'applied',
