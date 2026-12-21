@@ -75,7 +75,8 @@ import org.junit.Test
  * refusal whose answer was lost does not come back as a conflict, a schedule Y changed while the
  * conflict waited goes on the version the plant's return gave it, and the recorded answer of a write
  * whose answer was lost does not take that version back. The revive table repeats the shared
- * CareReviveTableTest's 30 cases on the server's rules. Needs
+ * CareReviveTableTest's cases on the server's rules, with Y or a third client R bringing the plant
+ * back. Needs
  * server settings in the build; scripts/e2e_local.sh provides them and fails on a skip.
  */
 class CareLocalSupabaseTest {
@@ -90,6 +91,7 @@ class CareLocalSupabaseTest {
     private val savedEngine = LeafdamEnvironment.httpEngine
     private val deviceFile = context.getDatabasePath("care-e2e-device-y.db")
     private val otherDeviceFile = context.getDatabasePath("care-e2e-device-z.db")
+    private val thirdDeviceFile = context.getDatabasePath("care-e2e-device-r.db")
     private val devices = mutableListOf<Device>()
 
     private class MemorySecrets : SecretStore {
@@ -205,6 +207,7 @@ class CareLocalSupabaseTest {
         context.deleteDatabase(LEAFDAM_DATABASE_FILE)
         context.deleteDatabase(deviceFile.absolutePath)
         context.deleteDatabase(otherDeviceFile.absolutePath)
+        context.deleteDatabase(thirdDeviceFile.absolutePath)
         File(context.filesDir, SECRET_STORE_DIR).deleteRecursively()
     }
 
@@ -574,6 +577,9 @@ class CareLocalSupabaseTest {
 
     private enum class Other { NONE, BEFORE_DELETE, AFTER_REVIVE }
 
+    /** Who picks 식물 되살리기: Y, or a third device R while Y is away with its change. */
+    private enum class Reviver { Y, OTHER }
+
     private data class Case(
         val edit: Edit,
         val delivery: Delivery,
@@ -581,6 +587,7 @@ class CareLocalSupabaseTest {
         val existing: Boolean = true,
         val againTo: Int? = null,
         val plantFailsOnce: Boolean = false,
+        val reviver: Reviver = Reviver.Y,
         val qa: String = "",
     ) {
         val mine get() = againTo ?: 365
@@ -590,7 +597,8 @@ class CareLocalSupabaseTest {
         val writes get() = 3 + (if (other != Other.NONE) 1 else 0) + (if (againTo != null) 1 else 0)
 
         override fun toString() = "edit $edit · $delivery · other $other" + (if (existing) "" else " · new schedule") +
-            (againTo?.let { " · again to $it" } ?: "") + (if (plantFailsOnce) " · plant 503 once" else "") + (if (qa.isEmpty()) "" else " ($qa)")
+            (againTo?.let { " · again to $it" } ?: "") + (if (plantFailsOnce) " · plant 503 once" else "") +
+            (if (reviver == Reviver.OTHER) " · brought back by another device" else "") + (if (qa.isEmpty()) "" else " ($qa)")
     }
 
     private val cases: List<Case> = buildList {
@@ -613,13 +621,25 @@ class CareLocalSupabaseTest {
         add(Case(Edit.BEFORE_REVIVE, Delivery.DROPPED, Other.NONE, existing = false))
         add(Case(Edit.BEFORE_REVIVE, Delivery.ANSWERED, Other.NONE, existing = false))
         add(Case(Edit.BEFORE_REVIVE, Delivery.LOST, Other.NONE, existing = false, qa = "QA R2 85e1875: refusal lost"))
+        for (other in Other.entries) {
+            for (delivery in Delivery.entries) {
+                val qa = when {
+                    other == Other.NONE && delivery == Delivery.UNSENT -> "QA R5 43081c3: no other device changed the schedule"
+                    other != Other.NONE && delivery == Delivery.UNSENT -> "QA R5 guard: another device's change stays CF-1"
+                    else -> ""
+                }
+                add(Case(Edit.BEFORE_REVIVE, delivery, other, reviver = Reviver.OTHER, qa = qa))
+            }
+        }
+        add(Case(Edit.BEFORE_REVIVE, Delivery.WRITTEN_LOST, Other.NONE, againTo = 730, reviver = Reviver.OTHER))
+        add(Case(Edit.BEFORE_REVIVE, Delivery.UNSENT, Other.NONE, existing = false, reviver = Reviver.OTHER))
     }
 
-    // CF-3 on the server's rules, every way Y's repotting change can stand when Y brings back the plant
-    // Z deleted (docs/sync-conflicts.md, 되살린 뒤 버전). Each case ends with the server, Y and Z holding
-    // the same values at the version the case's writes give, after exactly the questions it should ask,
-    // and nothing waiting. Another device's change after the return is Z's own, made the moment Y's
-    // plant write is answered.
+    // CF-3 on the server's rules, every way Y's repotting change can stand when the plant Z deleted comes
+    // back, brought back by Y or by a third device R while Y is away (docs/sync-conflicts.md). Each case
+    // ends with the server and every device holding the same values at the version the case's writes
+    // give, after exactly the questions it should ask, and nothing waiting. Another device's change after
+    // the return is Z's own: the moment Y's plant write is answered, or after R's return before Y is back.
     @Test
     fun everyWayAScheduleChangeCanStandWhenThePlantComesBackEndsTheSameEverywhere() {
         val failures = cases.mapNotNull { case ->
@@ -627,6 +647,7 @@ class CareLocalSupabaseTest {
             devices.clear()
             context.deleteDatabase(deviceFile.absolutePath)
             context.deleteDatabase(otherDeviceFile.absolutePath)
+            context.deleteDatabase(thirdDeviceFile.absolutePath)
             try {
                 runCase(case)
                 println("revive case PASS: $case")
@@ -636,7 +657,7 @@ class CareLocalSupabaseTest {
                 "$case: $e"
             }
         }
-        assertEquals(30, cases.size)
+        assertEquals(47, cases.size)
         assertEquals("${failures.size} of ${cases.size} cases failed", emptyList<String>(), failures)
     }
 
@@ -645,15 +666,18 @@ class CareLocalSupabaseTest {
         val today = java.time.LocalDate.now().toEpochDay()
         val z = Device(otherDeviceFile).also { devices += it }
         val y = Device(deviceFile).also { devices += it }
+        val r = if (case.reviver == Reviver.OTHER) Device(thirdDeviceFile).also { devices += it } else null
         fun repotting() = LocalSupabase.ownRows(token).live("repotting_schedules")
         runBlocking {
             z.signIn(email, userA)
             y.signIn(email, userA)
+            r?.signIn(email, userA)
             val plantZ = PlantRepository(z.db).add("몬스테라", "거실")
             CareRepository(z.db).saveSchedule(CareSchedule(plantZ.id, CareType.FERTILIZING, 30, today))
             if (case.existing) CareRepository(z.db).saveSchedule(CareSchedule(plantZ.id, CareType.REPOTTING, 180, today + 100))
             assertEquals(0, z.queue.send(userA))
             y.queue.pull(userA)
+            r?.queue?.pull(userA)
             val plantY = PlantRepository(y.db).getAll().single().id
             val start = if (case.existing) repotting().single().getLong("server_version") else 0L
             val before = case.edit == Edit.BEFORE_REVIVE
@@ -691,38 +715,69 @@ class CareLocalSupabaseTest {
                 y.loseAnswerOf = "repotting_schedules"
                 assertEquals(1, y.queue.send(userA, early = false))
             }
-            CareRepository(y.db).saveSchedule(CareSchedule(plantY, CareType.FERTILIZING, 45, today))
-            y.queue.send(userA, early = false)
+            if (r == null) {
+                CareRepository(y.db).saveSchedule(CareSchedule(plantY, CareType.FERTILIZING, 45, today))
+                y.queue.send(userA, early = false)
+            }
             if (before && case.delivery == Delivery.UNSENT) yChanges(365)
             case.againTo?.let { yChanges(it) }
 
-            val conflict = DeleteConflicts(y.db).forPlant(plantY).single()
-            assertEquals(DeleteConflictKind.CHANGED_DELETED_PLANT, conflict.kind)
-            assertEquals(emptyList<String>(), DeleteConflicts(y.db).resolve(conflict, DeleteChoice.KEEP))
-            var zFailed: Throwable? = null
-            if (case.other == Other.AFTER_REVIVE) {
-                y.afterPlantWrite = {
-                    // Runs on Y's HTTP thread: never throw there.
-                    runCatching {
-                        runBlocking {
-                            z.queue.pull(userA)
-                            val back = PlantRepository(z.db).getAll().single()
-                            CareRepository(z.db).saveSchedule(CareSchedule(back.id, CareType.REPOTTING, 500, today + 100))
-                            check(z.queue.send(userA) == 0) { "Z's 500 did not go" }
-                        }
-                    }.onFailure { zFailed = it }
+            if (r == null) {
+                val conflict = DeleteConflicts(y.db).forPlant(plantY).single()
+                assertEquals(DeleteConflictKind.CHANGED_DELETED_PLANT, conflict.kind)
+                assertEquals(emptyList<String>(), DeleteConflicts(y.db).resolve(conflict, DeleteChoice.KEEP))
+                var zFailed: Throwable? = null
+                if (case.other == Other.AFTER_REVIVE) {
+                    y.afterPlantWrite = {
+                        // Runs on Y's HTTP thread: never throw there.
+                        runCatching {
+                            runBlocking {
+                                z.queue.pull(userA)
+                                val back = PlantRepository(z.db).getAll().single()
+                                CareRepository(z.db).saveSchedule(CareSchedule(back.id, CareType.REPOTTING, 500, today + 100))
+                                check(z.queue.send(userA) == 0) { "Z's 500 did not go" }
+                            }
+                        }.onFailure { zFailed = it }
+                    }
                 }
-            }
-            if (case.plantFailsOnce) {
-                y.writes.clear()
-                y.plantWritesFail = true
+                if (case.plantFailsOnce) {
+                    y.writes.clear()
+                    y.plantWritesFail = true
+                    y.queue.send(userA)
+                    y.queue.send(userA, early = false)
+                    assertEquals("nothing under the plant before it", emptyList<String>(), y.writes.toList())
+                    y.plantWritesFail = false
+                }
                 y.queue.send(userA)
-                y.queue.send(userA, early = false)
-                assertEquals("nothing under the plant before it", emptyList<String>(), y.writes.toList())
-                y.plantWritesFail = false
+                zFailed?.let { throw AssertionError("Z's change after the return", it) }
+            } else {
+                // R's fertilizing change meets the deletion and R brings the plant back; Y is away meanwhile.
+                val plantR = PlantRepository(r.db).getAll().single().id
+                CareRepository(r.db).saveSchedule(CareSchedule(plantR, CareType.FERTILIZING, 45, today))
+                r.queue.send(userA)
+                val conflict = DeleteConflicts(r.db).forPlant(plantR).single()
+                assertEquals(DeleteConflictKind.CHANGED_DELETED_PLANT, conflict.kind)
+                assertEquals(emptyList<String>(), DeleteConflicts(r.db).resolve(conflict, DeleteChoice.KEEP))
+                assertEquals(0, r.queue.send(userA))
+                if (case.existing) {
+                    val back = if (case.other == Other.BEFORE_DELETE) 500 else if (case.delivery == Delivery.WRITTEN_LOST) 365 else 180
+                    assertEquals("the schedule R's return brought back", back, repotting().single().getInt("interval_days"))
+                }
+                if (case.other == Other.AFTER_REVIVE) {
+                    z.queue.pull(userA)
+                    val back = PlantRepository(z.db).getAll().single()
+                    CareRepository(z.db).saveSchedule(CareSchedule(back.id, CareType.REPOTTING, 500, today + 100))
+                    assertEquals(0, z.queue.send(userA))
+                }
+                // Y is back: it reads the server, then sends. A refusal it was shown before takes its own pick.
+                y.queue.pull(userA)
+                if (case.delivery == Delivery.ANSWERED) {
+                    val shown = DeleteConflicts(y.db).forPlant(plantY).single()
+                    assertEquals(DeleteConflictKind.CHANGED_DELETED_PLANT, shown.kind)
+                    assertEquals(emptyList<String>(), DeleteConflicts(y.db).resolve(shown, DeleteChoice.KEEP))
+                }
+                y.queue.send(userA)
             }
-            y.queue.send(userA)
-            zFailed?.let { throw AssertionError("Z's change after the return", it) }
             assertEquals("no second pick", emptyList<Any>(), DeleteConflicts(y.db).forPlant(plantY))
 
             // Y's change after the plant is back.
@@ -769,6 +824,13 @@ class CareLocalSupabaseTest {
             assertEquals(45, CareRepository(y.db).scheduleFor(plantY, CareType.FERTILIZING)?.intervalDays)
             assertEquals(45, CareRepository(z.db).scheduleFor(zPlant.id, CareType.FERTILIZING)?.intervalDays)
             assertEquals("nothing waits on either device", 0, y.queue.count(userA) + z.queue.count(userA))
+            if (r != null) {
+                r.queue.pull(userA)
+                val rPlant = PlantRepository(r.db).getAll().single()
+                assertEquals("R's repotting", case.final, CareRepository(r.db).scheduleFor(rPlant.id, CareType.REPOTTING)?.intervalDays)
+                assertEquals(45, CareRepository(r.db).scheduleFor(rPlant.id, CareType.FERTILIZING)?.intervalDays)
+                assertEquals("nothing waits on R", 0, r.queue.count(userA))
+            }
         }
     }
 }

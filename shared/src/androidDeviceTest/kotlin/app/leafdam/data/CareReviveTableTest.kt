@@ -42,13 +42,17 @@ internal enum class ReviveDelivery {
 /** Whether another device changed the repotting schedule (to 500): no, before deleting the plant, or once the plant is back. */
 internal enum class ReviveOther { NONE, BEFORE_DELETE, AFTER_REVIVE }
 
+/** Who picks 식물 되살리기: device Y, or a third device R while Y is away with its change. */
+internal enum class Reviver { Y, OTHER }
+
 /**
  * One case of a care schedule change around 식물 되살리기 (CF-3, docs/sync-conflicts.md). Device Z
- * deletes a plant with a fertilizing (30) and, when [existing], a repotting (180) schedule; device
- * Y's fertilizing change (45) meets the deletion and Y picks 식물 되살리기. Y's repotting change
- * (365, then [againTo]) goes as [edit] and [delivery] say, and another device changes the schedule
- * to 500 as [other] says. With [plantFailsOnce] the plant's write first gets a 503. [qa] names the
- * QA finding the row repeats.
+ * deletes a plant with a fertilizing (30) and, when [existing], a repotting (180) schedule; a
+ * fertilizing change (45) of the [reviver] meets the deletion and that device picks 식물 되살리기.
+ * Y's repotting change (365, then [againTo]) goes as [edit] and [delivery] say, and another device
+ * changes the schedule to 500 as [other] says. With [plantFailsOnce] the plant's write first gets a
+ * 503. When R brings the plant back, Y reads the server and then sends; a refusal Y was already
+ * shown ([ReviveDelivery.ANSWERED]) still takes Y's own pick. [qa] names the QA finding the row repeats.
  */
 internal data class ReviveCase(
     val edit: ReviveEdit,
@@ -57,6 +61,7 @@ internal data class ReviveCase(
     val existing: Boolean = true,
     val againTo: Int? = null,
     val plantFailsOnce: Boolean = false,
+    val reviver: Reviver = Reviver.Y,
     val qa: String = "",
 ) {
     /** Y's last value of the schedule. */
@@ -83,13 +88,15 @@ internal data class ReviveCase(
         if (!existing) append(" · new schedule")
         againTo?.let { append(" · again to ").append(it) }
         if (plantFailsOnce) append(" · plant 503 once")
+        if (reviver == Reviver.OTHER) append(" · brought back by another device")
         if (qa.isNotEmpty()) append(" (").append(qa).append(")")
     }
 }
 
 /**
  * Every combination of where Y's change stands when the plant comes back, against another
- * device's change, and the cases QA found (R1 d61b180, R2 85e1875, R3 af642f1, R4 ccde539).
+ * device's change, with Y or another device bringing the plant back, and the cases QA found
+ * (R1 d61b180, R2 85e1875, R3 af642f1, R4 ccde539, R5 43081c3).
  */
 internal val REVIVE_CASES: List<ReviveCase> = buildList {
     for (other in ReviveOther.entries) {
@@ -123,17 +130,29 @@ internal val REVIVE_CASES: List<ReviveCase> = buildList {
     add(ReviveCase(ReviveEdit.BEFORE_REVIVE, ReviveDelivery.DROPPED, ReviveOther.NONE, existing = false))
     add(ReviveCase(ReviveEdit.BEFORE_REVIVE, ReviveDelivery.ANSWERED, ReviveOther.NONE, existing = false))
     add(ReviveCase(ReviveEdit.BEFORE_REVIVE, ReviveDelivery.LOST, ReviveOther.NONE, existing = false, qa = "QA R2 85e1875: refusal lost"))
+    for (other in ReviveOther.entries) {
+        for (delivery in ReviveDelivery.entries) {
+            val qa = when {
+                other == ReviveOther.NONE && delivery == ReviveDelivery.UNSENT -> "QA R5 43081c3: no other device changed the schedule"
+                other != ReviveOther.NONE && delivery == ReviveDelivery.UNSENT -> "QA R5 guard: another device's change stays CF-1"
+                else -> ""
+            }
+            add(ReviveCase(ReviveEdit.BEFORE_REVIVE, delivery, other, reviver = Reviver.OTHER, qa = qa))
+        }
+    }
+    add(ReviveCase(ReviveEdit.BEFORE_REVIVE, ReviveDelivery.WRITTEN_LOST, ReviveOther.NONE, againTo = 730, reviver = Reviver.OTHER))
+    add(ReviveCase(ReviveEdit.BEFORE_REVIVE, ReviveDelivery.UNSENT, ReviveOther.NONE, existing = false, reviver = Reviver.OTHER))
 }
 
 /**
- * [REVIVE_CASES] on two devices of one account and a server with sync_write's rules
- * ([FakeSyncServer]). Each case ends with the server and both devices holding the same plant,
+ * [REVIVE_CASES] on two or three devices of one account and a server with sync_write's rules
+ * ([FakeSyncServer]). Each case ends with the server and every device holding the same plant,
  * fertilizing 45 and repotting [ReviveCase.final] at the version [ReviveCase.writes] gives, after
  * exactly the questions the case should ask (none, or one edit conflict), and nothing waiting.
  */
 class CareReviveTableTest {
     private val context: Context = InstrumentationRegistry.getInstrumentation().targetContext
-    private val files = (1..2).map { context.getDatabasePath("care-revive-table-$it.db") }
+    private val files = (1..3).map { context.getDatabasePath("care-revive-table-$it.db") }
     private val due = LocalDate.parse("2027-01-12").toEpochDays()
     private val now = Instant.parse("2027-01-11T23:00:00Z").toEpochMilliseconds()
     private val opened = mutableListOf<LeafdamDatabase>()
@@ -196,7 +215,7 @@ class CareReviveTableTest {
                 "$case: $e"
             }
         }
-        assertEquals(30, REVIVE_CASES.size)
+        assertEquals(47, REVIVE_CASES.size)
         assertEquals(emptyList(), failures, "${failures.size} of ${REVIVE_CASES.size} cases failed")
     }
 
@@ -211,6 +230,9 @@ class CareReviveTableTest {
         assertEquals(0, z.queue.send(ACCOUNT))
         y.signIn()
         y.pull()
+        val r = if (case.reviver == Reviver.OTHER) Device(server, 3) else null
+        r?.signIn()
+        r?.pull()
         val plantY = y.plant().id
         val scheduleId = checkNotNull(z.db.syncDao().row("plants", plantZ.id.toString())).serverId // a schedule shares its plant's id
         val start = if (case.existing) server.live("repotting_schedules").single().text("server_version").toLong() else 0L
@@ -249,26 +271,55 @@ class CareReviveTableTest {
             server.loseNextAnswer = true
             assertEquals(1, y.queue.send(ACCOUNT, early = false))
         }
-        y.care.saveSchedule(CareSchedule(plantY, CareType.FERTILIZING, 45, due))
-        y.queue.send(ACCOUNT, early = false)
+        if (r == null) {
+            y.care.saveSchedule(CareSchedule(plantY, CareType.FERTILIZING, 45, due))
+            y.queue.send(ACCOUNT, early = false)
+        }
         if (before && case.delivery == ReviveDelivery.UNSENT) y.repotting(365)
         case.againTo?.let { y.repotting(it) }
 
-        val conflict = y.deletes.forPlant(plantY).single()
-        assertEquals(DeleteConflictKind.CHANGED_DELETED_PLANT, conflict.kind)
-        assertEquals(emptyList(), y.deletes.resolve(conflict, DeleteChoice.KEEP))
-        if (case.other == ReviveOther.AFTER_REVIVE) {
-            server.afterNextPlantWrite = { server.changeElsewhere("repotting_schedules", scheduleId, "interval_days", 500) }
-        }
-        if (case.plantFailsOnce) {
-            val writes = server.received.size
-            server.failPlantWritesWith = 503
+        if (r == null) {
+            val conflict = y.deletes.forPlant(plantY).single()
+            assertEquals(DeleteConflictKind.CHANGED_DELETED_PLANT, conflict.kind)
+            assertEquals(emptyList(), y.deletes.resolve(conflict, DeleteChoice.KEEP))
+            if (case.other == ReviveOther.AFTER_REVIVE) {
+                server.afterNextPlantWrite = { server.changeElsewhere("repotting_schedules", scheduleId, "interval_days", 500) }
+            }
+            if (case.plantFailsOnce) {
+                val writes = server.received.size
+                server.failPlantWritesWith = 503
+                y.queue.send(ACCOUNT)
+                y.queue.send(ACCOUNT, early = false)
+                assertEquals(emptyList(), server.received.drop(writes).map { it.second.text("table_name") }, "nothing under the plant before it")
+                server.failPlantWritesWith = null
+            }
             y.queue.send(ACCOUNT)
-            y.queue.send(ACCOUNT, early = false)
-            assertEquals(emptyList(), server.received.drop(writes).map { it.second.text("table_name") }, "nothing under the plant before it")
-            server.failPlantWritesWith = null
+        } else {
+            // R's fertilizing change meets the deletion and R brings the plant back; Y is away meanwhile.
+            r.care.saveSchedule(CareSchedule(r.plant().id, CareType.FERTILIZING, 45, due))
+            r.queue.send(ACCOUNT)
+            val conflict = r.deletes.forPlant(r.plant().id).single()
+            assertEquals(DeleteConflictKind.CHANGED_DELETED_PLANT, conflict.kind)
+            assertEquals(emptyList(), r.deletes.resolve(conflict, DeleteChoice.KEEP))
+            assertEquals(0, r.queue.send(ACCOUNT))
+            if (case.existing) {
+                val back = server.live("repotting_schedules").single()
+                assertEquals(if (case.other == ReviveOther.BEFORE_DELETE) "500" else if (case.delivery == ReviveDelivery.WRITTEN_LOST) "365" else "180", back.text("interval_days"))
+            }
+            if (case.other == ReviveOther.AFTER_REVIVE) {
+                z.pull()
+                z.care.saveSchedule(CareSchedule(z.plant().id, CareType.REPOTTING, 500, due + 100))
+                assertEquals(0, z.queue.send(ACCOUNT))
+            }
+            // Y is back: it reads the server, then sends. A refusal it was shown before takes its own pick.
+            y.pull()
+            if (case.delivery == ReviveDelivery.ANSWERED) {
+                val shown = y.deletes.forPlant(plantY).single()
+                assertEquals(DeleteConflictKind.CHANGED_DELETED_PLANT, shown.kind)
+                assertEquals(emptyList(), y.deletes.resolve(shown, DeleteChoice.KEEP))
+            }
+            y.queue.send(ACCOUNT)
         }
-        y.queue.send(ACCOUNT)
         assertEquals(emptyList(), y.deletes.forPlant(plantY), "no second pick")
 
         // Y's change after the plant is back.
@@ -315,5 +366,10 @@ class CareReviveTableTest {
         assertEquals(z.picture(), y.picture())
         assertEquals(version, y.db.syncDao().row("repotting_schedules", plantY.toString())?.serverVersion, "the version Y knows")
         assertEquals(0, y.queue.count(ACCOUNT) + z.queue.count(ACCOUNT), "nothing waits on either device")
+        if (r != null) {
+            r.pull()
+            assertEquals(z.picture(), r.picture())
+            assertEquals(0, r.queue.count(ACCOUNT), "nothing waits on R")
+        }
     }
 }
