@@ -54,10 +54,10 @@ class AccountPartitions(private val database: LeafdamDatabase) {
      * Shows the partition [state] stands for: a signed-in account (taking over guest records), the
      * account waiting to sign in again (its own records, AB-2 kept as before), or guest when signed
      * out. An account the server deleted shows guest and is removed with its photo files
-     * ([removeAccount], [deleteFile]). Loading changes nothing, so the last partition stays until
-     * the stored session is read.
+     * ([removeAccount], [deleteFile]); what storage would not delete waits for the next run. Loading
+     * changes nothing, so the last partition stays until the stored session is read.
      */
-    suspend fun follow(state: AccountState, deleteFile: suspend (photoId: String) -> Unit) {
+    suspend fun follow(state: AccountState, deleteFile: suspend (photoId: String) -> Boolean) {
         when (state) {
             AccountState.Loading -> Unit
             AccountState.SignedOut -> show(Partition.Guest)
@@ -72,14 +72,17 @@ class AccountPartitions(private val database: LeafdamDatabase) {
      * CF-6): plants, schedules, watering history, growth records, photo metadata, the changes still
      * waiting to be sent, which can therefore never bring the account back, and the server ids.
      * Guest is shown first if [userId] was. Then [deleteFile] deletes each photo file while the
-     * records still name it, and only then do the records go, in one transaction: a removal
-     * stopped part way (the app killed) leaves the records, so running it again, as the next start
-     * does while the account is still deleted, finds every file left (ACC-08). Safe to repeat.
+     * records still name it, answering false for a file storage refused to delete. Only when no
+     * file is left do the records go, in one transaction. A removal stopped part way (the app
+     * killed) or with a file left keeps the records, so running it again, as the next start and
+     * "확인" do while the account is still deleted, finds every file left (ACC-08). Returns whether
+     * the account is gone from this device. Safe to repeat.
      */
-    suspend fun removeAccount(userId: String, deleteFile: suspend (photoId: String) -> Unit) {
+    suspend fun removeAccount(userId: String, deleteFile: suspend (photoId: String) -> Boolean): Boolean {
         require(userId.isNotBlank()) { "user id must not be blank" }
         database.write { if (dao.active()?.userId == userId) dao.setActive(ActiveAccountEntity(userId = null)) }
-        dao.photoIdsOf(userId).forEach { deleteFile(it) }
+        val left = dao.photoIdsOf(userId).count { !deleteFile(it) }
+        if (left > 0) return false
         database.write {
             dao.forgetServerIdsOf(userId)
             dao.deleteChangesOf(userId)
@@ -89,6 +92,7 @@ class AccountPartitions(private val database: LeafdamDatabase) {
             dao.deleteSchedulesOf(userId)
             dao.deletePlantsOf(userId)
         }
+        return true
     }
 
     private fun ActiveAccountEntity?.toPartition(): Partition = this?.userId?.let { Partition.Account(it) } ?: Partition.Guest

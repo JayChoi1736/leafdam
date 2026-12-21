@@ -312,10 +312,10 @@ fun App(
     val deletes = remember(database) { DeleteConflicts(database) }
     val partitions = remember(database) { AccountPartitions(database) }
     // The user saw that the server deleted an account: what is left of it here goes, files included, then the app signs out.
-    val forgetDeleted: suspend (String) -> Unit = remember(partitions, photos, accounts) {
+    // While storage keeps a photo file of it, the notice stays (false), so the next try still finds the file (ACC-08).
+    val forgetDeleted: suspend (String) -> Boolean = remember(partitions, photos, accounts) {
         { userId ->
-            partitions.removeAccount(userId) { photos.delete(it) }
-            accounts?.acknowledgeDeleted()
+            partitions.removeAccount(userId) { photos.delete(it) }.also { gone -> if (gone) accounts?.acknowledgeDeleted() }
         }
     }
     val partition by remember(partitions) { partitions.activeFlow() }.collectAsState(initial = null)
@@ -395,7 +395,7 @@ private fun HomeScreen(
     notifications: NotificationUi,
     accounts: Accounts?,
     sync: SyncStatuses,
-    forgetDeleted: suspend (String) -> Unit,
+    forgetDeleted: suspend (String) -> Boolean,
 ) {
     var reload by remember { mutableIntStateOf(0) }
     var message by rememberSaveable { mutableStateOf<String?>(null) }

@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
 import android.provider.MediaStore
+import android.system.Os
 import androidx.room.Room
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
@@ -134,12 +135,34 @@ class GrowthRecordsTest {
         assertTrue(photos.keep("p-2"))
         photos.discardStaged("p-2")
         assertNotNull(photos.load("p-2"), "discarding staging never touches kept files")
-        photos.delete("p-2")
+        assertTrue(photos.delete("p-2"))
         assertNull(photos.load("p-2"))
 
         keptDir.mkdirs()
         File(keptDir, "p-3").writeText("not an image")
         assertNull(photos.load("p-3"))
+    }
+
+    /** ACC-08: a file already missing counts as deleted; one storage refused to delete does not, and it stays. */
+    @Test
+    fun deleteTellsAMissingFileFromOneStorageRefused() = runBlocking {
+        val photos = AndroidGrowthPhotos(context)
+        assertTrue(photos.delete("p-0"), "no kept folder yet: nothing is left")
+        assertTrue(photos.store("p-1", byteArrayOf(1)))
+        assertTrue(photos.delete("p-1"), "deleted now")
+        assertFalse(photos.has("p-1"))
+        assertTrue(photos.delete("p-1"), "already missing")
+
+        assertTrue(photos.store("p-2", byteArrayOf(2)))
+        Os.chmod(keptDir.path, 0b101_000_000) // r-x: files in it can be read but not deleted
+        try {
+            assertFalse(photos.delete("p-2"), "storage refused")
+        } finally {
+            Os.chmod(keptDir.path, 0b111_000_000)
+        }
+        assertTrue(photos.has("p-2"), "the refused file is still there")
+        assertTrue(photos.delete("p-2"), "deleted once storage lets go")
+        assertFalse(photos.has("p-2"))
     }
 
     @Test

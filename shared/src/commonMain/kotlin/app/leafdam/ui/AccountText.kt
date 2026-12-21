@@ -55,6 +55,10 @@ fun reauthMessage(account: ReauthAccount) =
 fun deletedMessage(account: ReauthAccount) =
     "계정이 삭제되었습니다. ${account.email ?: "이 계정"}의 기록과 사진은 서버와 이 기기에서 모두 지웠어요."
 
+/** Under the deletion notice while storage would not delete a photo file of the account (ACC-08). */
+const val MESSAGE_DELETED_FILES_LEFT =
+    "이 기기의 사진 파일을 아직 다 지우지 못했어요. 이 계정의 기록은 보이지 않게 두었다가, 확인을 다시 누르거나 앱을 다시 열면 다시 지워요."
+
 /** Above the re-authentication of "계정 탈퇴" (docs/withdrawal.md): what goes, at once and for good. */
 const val WITHDRAW_WARNING =
     "탈퇴하면 이 계정의 식물, 물주기 기록, 성장 기록과 사진이 서버와 이 기기에서 바로 지워지고 되돌릴 수 없어요. " +

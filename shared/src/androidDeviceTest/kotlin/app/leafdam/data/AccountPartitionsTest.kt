@@ -186,7 +186,7 @@ class AccountPartitionsTest {
         val db = open()
         val partitions = AccountPartitions(db)
         PlantRepository(db).add("고무나무")
-        val noFiles: suspend (String) -> Unit = { error("no account was deleted, so no file goes: $it") }
+        val noFiles: suspend (String) -> Boolean = { error("no account was deleted, so no file goes: $it") }
 
         partitions.follow(AccountState.Loading, noFiles)
         assertEquals(Partition.Guest, partitions.active())
@@ -265,10 +265,14 @@ class AccountPartitionsTest {
 
         // Each file goes while A's records still name it, so a removal stopped there can find it again.
         val files = mutableListOf<String>()
-        partitions.removeAccount("user-a") { id ->
-            assertEquals(1, db.rowsOf("user-a").getValue("photos"), "A's photo record is still there while its file goes")
-            files += id
-        }
+        assertTrue(
+            partitions.removeAccount("user-a") { id ->
+                assertEquals(1, db.rowsOf("user-a").getValue("photos"), "A's photo record is still there while its file goes")
+                files += id
+                true
+            },
+            "A is gone from this device",
+        )
         assertEquals(listOf("p-a"), files, "the photo whose file goes too")
         assertEquals(mapOf("plants" to 0, "schedules" to 0, "events" to 0, "growth" to 0, "photos" to 0, "queue" to 0), db.rowsOf("user-a"))
         assertEquals(serverIds - ofA, db.serverIds(), "A's server ids are gone, B's stay")

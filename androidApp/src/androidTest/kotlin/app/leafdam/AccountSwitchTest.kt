@@ -1,5 +1,6 @@
 package app.leafdam
 
+import android.system.Os
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertTextEquals
@@ -17,9 +18,14 @@ import app.leafdam.auth.ReauthAccount
 import app.leafdam.auth.SECRET_STORE_DIR
 import app.leafdam.auth.ServerConfig
 import app.leafdam.data.AccountPartitions
+import app.leafdam.data.AndroidGrowthPhotos
+import app.leafdam.data.GrowthPhoto
+import app.leafdam.data.GrowthRepository
+import app.leafdam.data.GrowthSaveResult
 import app.leafdam.data.LEAFDAM_DATABASE_FILE
 import app.leafdam.data.Partition
 import app.leafdam.data.UnsentChanges
+import app.leafdam.ui.MESSAGE_DELETED_FILES_LEFT
 import app.leafdam.ui.MESSAGE_SIGNED_OUT
 import app.leafdam.ui.NOTE_SIGN_OUT_ANYWAY
 import app.leafdam.ui.WITHDRAW_WARNING
@@ -39,9 +45,11 @@ import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.time.Instant
+import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -410,4 +418,74 @@ class AccountSwitchTest {
         assertHomeShows(1)
         assertEquals(listOf<String?>("Bearer ${jwt(USER_A)}"), deletions.toList())
     }
+
+    /**
+     * ACC-08: storage refuses to delete a photo file of the deleted account (the app's photo folder
+     * is read-only for a while). "확인" then keeps the notice and says the files are not all gone,
+     * on the account screen and on home after a restart, while the account's records stay out of
+     * sight. Once storage lets go, the next start deletes the file and then the records, and "확인"
+     * signs the device out.
+     */
+    @Test
+    fun aPhotoFileStorageRefusesToDeleteKeepsTheNoticeUntilTheFileIsGone() {
+        val kept = File(context.filesDir, "growth-photos")
+        if (kept.exists()) Os.chmod(kept.path, WRITABLE_DIR)
+        kept.deleteRecursively()
+        val notice = deletedMessage(ReauthAccount(USER_A, EMAIL_A))
+        launch()
+        signIn(EMAIL_A)
+        addPlant("몬스테라", 1)
+        val now = Instant.parse("2027-01-11T23:00:00Z").toEpochMilliseconds()
+        kotlinx.coroutines.runBlocking {
+            val photo = GrowthPhoto("p-a", "content://media/external/images/media/1", "image/png", 3, now)
+            val day = LocalDate.parse("2027-01-12").toEpochDays()
+            assertTrue(GrowthRepository(LeafdamEnvironment.database(context)).save("g-a", 1, day, "사진", photo, now) is GrowthSaveResult.Saved)
+            assertTrue(AndroidGrowthPhotos(context).store("p-a", byteArrayOf(1, 2, 3)))
+        }
+        try {
+            Os.chmod(kept.path, READ_ONLY_DIR)
+            assertFalse("storage refuses to delete files in the folder", File(kept, "p-a").delete())
+            tap("open-account")
+            tap("withdraw-open")
+            type("withdraw-password", "local-only-pw")
+            tap("withdraw-confirm")
+            awaitText("account-deleted", notice)
+            tap("deleted-ack")
+            awaitText("deleted-files-left", MESSAGE_DELETED_FILES_LEFT)
+            compose.onNodeWithTag("account-deleted").assertExists()
+            assertTrue("the refused file is still there", File(kept, "p-a").isFile)
+            assertEquals("A's plant stays, out of sight", 1, localRowsOf(context, USER_A).first)
+            assertEquals(1, countRows(context, "SELECT COUNT(*) FROM growth_photos"))
+            assertEquals(Partition.Guest, activePartition())
+
+            restart()
+            awaitText("account-deleted-notice", notice)
+            assertHomeShows()
+            tap("deleted-ack")
+            awaitText("deleted-files-left", MESSAGE_DELETED_FILES_LEFT)
+            assertTrue(File(kept, "p-a").isFile)
+            assertEquals(1, localRowsOf(context, USER_A).first)
+
+            // Storage lets go: the next start deletes the file and A's records; the notice waits for "확인".
+            Os.chmod(kept.path, WRITABLE_DIR)
+            restart()
+            compose.waitUntil(10_000) { !File(kept, "p-a").exists() && localRowsOf(context, USER_A) == (0 to 0) }
+            assertEquals(0, countRows(context, "SELECT COUNT(*) FROM growth_photos"))
+            awaitText("account-deleted-notice", notice)
+            tap("deleted-ack")
+            awaitText("open-account", "로그인 · 가입")
+            awaitNoTag("account-deleted-notice")
+            assertHomeShows()
+            assertEquals(listOf<String?>("Bearer ${jwt(USER_A)}"), deletions.toList())
+        } finally {
+            if (kept.exists()) Os.chmod(kept.path, WRITABLE_DIR)
+            kept.deleteRecursively()
+        }
+    }
 }
+
+/** rwx------: the app's own folder. */
+private const val WRITABLE_DIR = 0b111_000_000
+
+/** r-x------: files in it can be read but not deleted. */
+private const val READ_ONLY_DIR = 0b101_000_000

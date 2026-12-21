@@ -22,6 +22,7 @@ import app.leafdam.data.Partition
 import app.leafdam.data.UnsentChanges
 import app.leafdam.ui.ERROR_PASSWORD
 import app.leafdam.ui.MESSAGE_ACCOUNT_OFFLINE
+import app.leafdam.ui.MESSAGE_DELETED_FILES_LEFT
 import app.leafdam.ui.MESSAGE_SIGNED_OUT
 import app.leafdam.ui.MIN_PASSWORD_LENGTH
 import app.leafdam.ui.NOTE_CONTINUE_SIGNED_OUT
@@ -47,7 +48,8 @@ import kotlinx.coroutines.launch
  * (docs/account-partition.md): a sign-in shows that account's records and takes over records made
  * without an account, signing out shows those, and re-authentication keeps the waiting account's.
  * An account the server deleted is removed from this device with its photo files ([deletePhoto],
- * docs/withdrawal.md). When an account is signed in with a connection, its own waiting changes are
+ * docs/withdrawal.md); a file [deletePhoto] could not delete (false) keeps the account's records
+ * until a later run. When an account is signed in with a connection, its own waiting changes are
  * sent with its own session (CF-5: an account's changes left behind at sign-out go out when it
  * signs in again). A new state cancels whatever the last one still runs, so a slow send never holds
  * back a switch.
@@ -56,7 +58,7 @@ suspend fun followAccounts(
     state: StateFlow<AccountState>,
     partitions: AccountPartitions,
     unsent: UnsentChanges,
-    deletePhoto: suspend (String) -> Unit,
+    deletePhoto: suspend (String) -> Boolean,
 ) {
     state.collectLatest { current ->
         partitions.follow(current, deletePhoto)
@@ -72,9 +74,13 @@ suspend fun followAccounts(
     }
 }
 
-/** The account line on the home screen: sign-in entry, the signed-in address, the re-auth or deletion notice. */
+/**
+ * The account line on the home screen: sign-in entry, the signed-in address, the re-auth or deletion
+ * notice. [forgetDeleted] answers false while a photo file of the deleted account is left; the
+ * notice then stays and says so.
+ */
 @Composable
-internal fun AccountSummary(accounts: Accounts, navigator: Navigator, forgetDeleted: suspend (String) -> Unit) {
+internal fun AccountSummary(accounts: Accounts, navigator: Navigator, forgetDeleted: suspend (String) -> Boolean) {
     val state by accounts.state.collectAsState()
     val scope = rememberCoroutineScope()
     when (val current = state) {
@@ -90,8 +96,10 @@ internal fun AccountSummary(accounts: Accounts, navigator: Navigator, forgetDele
             ActionButton("다시 로그인", "open-account") { navigator.open(Screen.Account) }
         }
         is AccountState.Deleted -> {
+            var filesLeft by remember(current.account.userId) { mutableStateOf(false) }
             BasicText(deletedMessage(current.account), Modifier.testTag("account-deleted-notice"), style = ErrorStyle)
-            ActionButton("확인", "deleted-ack") { scope.launch { forgetDeleted(current.account.userId) } }
+            if (filesLeft) BasicText(MESSAGE_DELETED_FILES_LEFT, Modifier.testTag("deleted-files-left"), style = ErrorStyle)
+            ActionButton("확인", "deleted-ack") { scope.launch { filesLeft = !forgetDeleted(current.account.userId) } }
         }
     }
 }
@@ -110,7 +118,8 @@ internal fun AccountSummary(accounts: Accounts, navigator: Navigator, forgetDele
  * Deleting the account (docs/withdrawal.md): "계정 탈퇴" says what goes and that it cannot be undone,
  * then asks for the password again (or the Google account) and deletes the account on the server at
  * once. Offline or with a wrong password nothing changes. Once the server deleted it, here or on
- * another device, the screen says so and [forgetDeleted] removes what is left on this device.
+ * another device, the screen says so and [forgetDeleted] removes what is left on this device; while
+ * a photo file is left it answers false and the screen stays, saying so.
  */
 @Composable
 internal fun AccountScreen(
@@ -119,7 +128,7 @@ internal fun AccountScreen(
     navigator: Navigator,
     partitions: AccountPartitions,
     unsent: UnsentChanges,
-    forgetDeleted: suspend (String) -> Unit = {},
+    forgetDeleted: suspend (String) -> Boolean = { true },
 ) {
     if (accounts == null) {
         ScreenColumn {
@@ -263,13 +272,15 @@ internal fun AccountScreen(
                 }
             }
             is AccountState.Deleted -> {
+                var filesLeft by remember(current.account.userId) { mutableStateOf(false) }
                 Title("계정 삭제됨")
                 BasicText(deletedMessage(current.account), Modifier.testTag("account-deleted"), style = BodyStyle)
+                if (filesLeft) BasicText(MESSAGE_DELETED_FILES_LEFT, Modifier.testTag("deleted-files-left"), style = ErrorStyle)
                 ActionButton("확인", "deleted-ack", enabled = !busy, primary = true) {
                     act {
                         password = ""
-                        forgetDeleted(current.account.userId)
-                        if (navigator.current == Screen.Account) navigator.back()
+                        filesLeft = !forgetDeleted(current.account.userId)
+                        if (!filesLeft && navigator.current == Screen.Account) navigator.back()
                         null
                     }
                 }
