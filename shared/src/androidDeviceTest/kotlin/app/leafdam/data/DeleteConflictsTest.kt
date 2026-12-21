@@ -577,6 +577,86 @@ class DeleteConflictsTest {
 
     private fun liveServerPhotos() = server.rowsOf("growth_photos").filter { it.live() }
 
+    /** How many writes of photo [id] (its server id) reached the server. */
+    private fun photoWrites(id: String) = server.received.count { (_, request) ->
+        request.text("table_name") == "growth_photos" && request.getValue("row_data").jsonObject.text("id") == id
+    }
+
+    /**
+     * Device one saves note g-1 with photo p-1; the file goes up but the metadata gets a 503, so the
+     * request stays as sent, to go again. Then [putOtherPhoto] puts another photo of the account on
+     * the note (the note's server id) before device one sends again. Returns device one, its plant
+     * and p-1's server id.
+     */
+    private suspend fun photoToGoAgain(putOtherPhoto: suspend (note: String) -> Unit): Triple<Device, Plant, String> {
+        val jpeg = ByteArray(2_000) { (it % 251).toByte() }
+        val one = Device(1)
+        one.signIn(A)
+        val plant = one.plants.add("몬스테라", "거실")
+        one.photoFiles.files["p-1"] = jpeg
+        val photo = GrowthPhoto("p-1", "content://media/picker/0/p-1", "image/jpeg", jpeg.size.toLong(), now)
+        assertIs<GrowthSaveResult.Saved>(one.growth.save("g-1", plant.id, due, "새 잎", photo, now))
+        server.failPhotoWritesWith = 503
+        assertEquals(1, one.queue.send(A))
+        server.failPhotoWritesWith = null
+        val photoId = one.serverIdOf("growth_photos", "p-1")
+        assertTrue("$A/$photoId" in server.objects, "the file went up")
+        assertEquals(SyncState.FAILED, one.statuses().photo("p-1")?.state)
+        assertEquals(0, photoWrites(photoId))
+        putOtherPhoto(one.serverIdOf("growth_records", "g-1"))
+        return Triple(one, plant, photoId)
+    }
+
+    @Test
+    fun aPhotoSentAgainAfterThePlantIsDeletedThatLosesToAnotherDevicesPhotoLetsTheUserPickTheDeletion() = runBlocking {
+        val jpeg = ByteArray(2_000) { (it % 251).toByte() }
+        val two = Device(2)
+        val (one, plant, photoId) = photoToGoAgain {
+            // Device two puts its own photo on the note, which changes the note.
+            two.signIn(A)
+            two.pull()
+            val note = two.growth.recordsFor(two.plant().id).single()
+            two.photoFiles.files["p-9"] = jpeg
+            val other = GrowthPhoto("p-9", "content://media/picker/0/p-9", "image/jpeg", jpeg.size.toLong(), now)
+            assertIs<GrowthSaveResult.Saved>(two.growth.save(note.id, two.plant().id, due, note.memo, other, now))
+            assertEquals(0, two.queue.send(A))
+        }
+
+        // Device one deletes the plant before its photo goes again; the photo then gets 409.
+        assertIs<PlantDeleteResult.Deleted>(one.plants.delete(plant.id))
+        assertEquals(1, one.queue.send(A))
+        assertEquals(1, photoWrites(photoId), "the photo went again")
+        assertNull(one.statuses().photo("p-1"), "the photo does not wait for a pick no screen offers")
+        // The plant's deletion went and is held: device two changed the note. Device one picks on its home screen.
+        val held = one.deletes.deletedPlants().single()
+        assertEquals(DeleteConflictKind.DELETED_CHANGED_PLANT, held.kind)
+        assertEquals(1, liveRows("plants").size)
+        assertEquals(emptyList(), one.deletes.resolve(held, DeleteChoice.DELETE))
+        assertEquals(0, one.queue.send(A))
+        assertEquals(emptyList(), liveRows("plants") + liveRows("growth_records") + liveServerPhotos())
+        assertEquals(NOTHING.copy(removed = 1, droppedPhotoIds = listOf("p-9")), two.pull())
+        assertNull(one.db.syncDao().row("growth_photos", "p-1"))
+        assertEquals(0, one.queue.count(A) + two.queue.count(A))
+    }
+
+    @Test
+    fun aPhotoSentAgainAfterThePlantIsDeletedThatLosesToAnotherDevicesPhotoLetsTheDeletionApply() = runBlocking {
+        val other = "c0ffee00-0000-4000-8000-000000000009"
+        val (one, plant, photoId) = photoToGoAgain { note ->
+            // Another device's photo goes on the note with no change of the note (its metadata alone).
+            server.photoFromBefore(A, other, note, "$A/$other", ByteArray(1_000))
+        }
+        assertIs<PlantDeleteResult.Deleted>(one.plants.delete(plant.id))
+        assertEquals(0, one.queue.send(A))
+        assertEquals(1, photoWrites(photoId), "the photo went again")
+        // The server deleted the plant with its note and the other device's photo; nothing waits here.
+        assertEquals(emptyList(), liveRows("plants") + liveRows("growth_records") + liveServerPhotos())
+        assertTrue(!server("growth_photos", other).live())
+        assertEquals(emptyList(), one.deletes.deletedPlants())
+        assertEquals(emptyList(), one.db.syncDao().itemsUnder(plant.id))
+        assertNull(one.db.syncDao().row("growth_photos", "p-1"))
+    }
+
     @Test
     fun aPlantWithARecordWaitingOnAConflictIsNotDeleted() = runBlocking {
         val (one, two) = twoDevices()

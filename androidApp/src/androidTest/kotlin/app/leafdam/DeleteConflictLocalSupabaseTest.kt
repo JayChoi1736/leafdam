@@ -1,6 +1,13 @@
 package app.leafdam
 
+import android.app.Activity
+import android.app.Instrumentation
+import android.content.ContentValues
+import android.content.Intent
+import android.graphics.Bitmap
 import android.net.ConnectivityManager
+import android.net.Uri
+import android.provider.MediaStore
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
@@ -35,10 +42,21 @@ import app.leafdam.data.WateringEvent
 import app.leafdam.data.WateringEventKind
 import app.leafdam.data.WateringRepository
 import app.leafdam.data.buildLeafdamDatabase
+import io.ktor.client.engine.okhttp.OkHttp
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.runBlocking
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -62,7 +80,9 @@ private const val DAY = 86_400_000L
  * while X records E9 in real airplane mode; "식물 삭제 유지" leaves no trace of P1 or E9 anywhere,
  * "식물 되살리기" brings P1 back with E1, E2, E9 and the same ids. SYNC-07 on the plant: X's
  * offline rename of the deleted plant is part of the same pick. SYNC-08 on the plant: X deletes
- * the plant offline while Y waters it; X is asked from the home screen. Needs server settings in
+ * the plant offline while Y waters it; X is asked from the home screen. A photo X sends again
+ * after deleting its plant offline (its metadata got a 503 before) loses to Y's photo on the note
+ * with a real 409 and does not hold the deletion back. Needs server settings in
  * the build; scripts/e2e_local.sh provides them and fails on a skip.
  */
 class DeleteConflictLocalSupabaseTest {
@@ -77,6 +97,45 @@ class DeleteConflictLocalSupabaseTest {
     private val savedEngine = LeafdamEnvironment.httpEngine
     private val deviceFile = context.getDatabasePath("delete-conflict-e2e-device-y.db")
     private var device: Device? = null
+    private val insertedImages = mutableListOf<Uri>()
+
+    /** While true, the app's photo metadata writes (rpc/sync_write of growth_photos) get a 503 and never reach the server. */
+    @Volatile
+    private var failPhotoWrites = false
+
+    /** The HTTP status of each of the app's photo metadata writes, in order: 503 for the failed ones, else the server's. */
+    private val photoWriteStatuses = CopyOnWriteArrayList<Int>()
+
+    private val engine = OkHttp.create {
+        addInterceptor(
+            Interceptor { chain ->
+                val request = chain.request()
+                val photoWrite = request.url.encodedPath == "/rest/v1/rpc/sync_write" &&
+                    Regex("\"table_name\"\\s*:\\s*\"growth_photos\"").containsMatchIn(Buffer().also { request.body?.writeTo(it) }.readUtf8())
+                if (photoWrite && failPhotoWrites) {
+                    photoWriteStatuses += 503
+                    return@Interceptor Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(503).message("Service Unavailable")
+                        .body("""{"code":"PGRST000","details":null,"hint":null,"message":"unavailable"}""".toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+                chain.proceed(request).also { if (photoWrite) photoWriteStatuses += it.code }
+            },
+        )
+    }
+
+    /** Stands in for the system photo picker, as in PhotoLocalSupabaseTest. */
+    private class PickerStub : Instrumentation.ActivityMonitor() {
+        @Volatile
+        var answer: Instrumentation.ActivityResult? = null
+
+        override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
+            val pickerActions = setOf(MediaStore.ACTION_PICK_IMAGES, Intent.ACTION_OPEN_DOCUMENT, Intent.ACTION_GET_CONTENT)
+            if (intent.action !in pickerActions) return null
+            return checkNotNull(answer) { "No picker answer set" }
+        }
+    }
+
+    private val picker = PickerStub()
 
     private class MemorySecrets : SecretStore {
         private val values = ConcurrentHashMap<String, String>()
@@ -120,6 +179,7 @@ class DeleteConflictLocalSupabaseTest {
         instrumentation.uiAutomation.grantRuntimePermission(context.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
         airplaneMode(false)
         wipe()
+        instrumentation.addMonitor(picker)
         LeafdamEnvironment.serverConfig = ServerConfig(LocalSupabase.api, LocalSupabase.anonKey)
         LeafdamEnvironment.httpEngine = null
     }
@@ -127,8 +187,10 @@ class DeleteConflictLocalSupabaseTest {
     @After
     fun cleanUp() {
         airplaneMode(false)
+        instrumentation.removeMonitor(picker)
         scenario?.close()
         device?.close()
+        insertedImages.forEach { context.contentResolver.delete(it, null, null) }
         wipe()
         LeafdamEnvironment.serverConfig = savedConfig
         LeafdamEnvironment.httpEngine = savedEngine
@@ -140,6 +202,8 @@ class DeleteConflictLocalSupabaseTest {
         context.deleteDatabase(LEAFDAM_DATABASE_FILE)
         context.deleteDatabase(deviceFile.absolutePath)
         File(context.filesDir, SECRET_STORE_DIR).deleteRecursively()
+        File(context.filesDir, "growth-photos").deleteRecursively()
+        File(context.cacheDir, "growth-photo-staging").deleteRecursively()
     }
 
     private fun shell(command: String): String =
@@ -414,5 +478,115 @@ class DeleteConflictLocalSupabaseTest {
             assertEquals(emptyList<Any>(), y.plants.getAll())
             assertEquals(0, y.queue.count(userId))
         }
+    }
+
+    private fun png(): ByteArray = ByteArrayOutputStream().also { out ->
+        Bitmap.createBitmap(64, 48, Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.GREEN) }.compress(Bitmap.CompressFormat.PNG, 100, out)
+    }.toByteArray()
+
+    private fun insertImage(): Uri {
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, "leafdam-e2e-${System.nanoTime()}.png")
+            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+        }
+        val uri = checkNotNull(context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values))
+        insertedImages += uri
+        checkNotNull(context.contentResolver.openOutputStream(uri)).use { it.write(png()) }
+        return uri
+    }
+
+    /** An upsert of [row] into [table] on version [base], sent by another device of [token]'s account; it must apply. */
+    private fun writeElsewhere(token: String, table: String, base: Long?, row: JSONObject) {
+        val request = JSONObject().put("request_id", UUID.randomUUID().toString()).put("table_name", table).put("op", "upsert")
+            .put("base_version", base ?: JSONObject.NULL).put("row_data", row)
+        val (status, answer) = LocalSupabase.http("POST", "${LocalSupabase.api}/rest/v1/rpc/sync_write", request.toString(), bearer = token)
+        assertEquals(answer, 200, status)
+        assertEquals(answer, "applied", JSONObject(answer).getString("status"))
+    }
+
+    /** Another device of [userId]'s account puts its own photo on growth record [recordId]: the object, then its metadata. Returns the photo's id. */
+    private fun photoElsewhere(token: String, userId: String, recordId: String): String {
+        val id = UUID.randomUUID().toString()
+        val path = "$userId/$id"
+        val bytes = png()
+        val connection = URL("${LocalSupabase.api}/storage/v1/object/growth-photos/$path").openConnection() as HttpURLConnection
+        connection.requestMethod = "POST"
+        connection.doOutput = true
+        connection.setRequestProperty("apikey", LocalSupabase.anonKey)
+        connection.setRequestProperty("Authorization", "Bearer $token")
+        connection.setRequestProperty("Content-Type", "image/png")
+        connection.setRequestProperty("x-upsert", "false")
+        connection.outputStream.use { it.write(bytes) }
+        val status = connection.responseCode
+        connection.disconnect()
+        assertEquals(200, status)
+        val row = JSONObject().put("id", id).put("user_id", userId).put("record_id", recordId).put("mime_type", "image/png")
+            .put("byte_size", bytes.size).put("client_added_at", java.time.Instant.now().toString()).put("upload_state", "uploaded").put("object_path", path)
+        writeElsewhere(token, "growth_photos", null, row)
+        return id
+    }
+
+    @Test
+    fun aPhotoSentAgainAfterThePlantIsDeletedThatLosesToAnotherDevicesPhotoDoesNotHoldBackTheDeletion() {
+        val email = "delete-photo-${UUID.randomUUID().toString().take(8)}@leafdam.test"
+        LocalSupabase.signUpConfirmed(email, password)
+        val token = LocalSupabase.accessToken(email, password)
+        val userId = userIdOf(token)
+        LeafdamEnvironment.httpEngine = engine
+
+        // X saves a note with a photo: the note and the photo's file go up, the photo's metadata gets a 503.
+        failPhotoWrites = true
+        scenario = ActivityScenario.launch(MainActivity::class.java)
+        tap("open-account")
+        type("account-email-input", email)
+        type("account-password", password)
+        tap("sign-in")
+        awaitText("account-summary", "로그인: $email")
+        compose.waitUntil(20_000) { runBlocking { AccountPartitions(LeafdamEnvironment.database(context)).active() } == Partition.Account(userId) }
+        tap("add-plant")
+        type("plant-name", "몬스테라")
+        tap("save")
+        tap("plant-item-1")
+        awaitNoTag("sync-detail-plant", 60_000)
+        tap("add-growth")
+        type("growth-memo", "새 잎")
+        picker.answer = Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().setData(insertImage()))
+        tap("pick-photo")
+        awaitTag("growth-form-photo")
+        tap("save")
+        awaitTag("growth-photo-0")
+        awaitNoTag("sync-growth-0", 60_000)
+        compose.waitUntil(60_000) { 503 in photoWriteStatuses }
+        awaitText("photo-sync-0", "업로드 실패", timeout = 60_000)
+        val note = live(token, "growth_records").single()
+        assertEquals(emptyList<JSONObject>(), rows(token, "growth_photos"))
+
+        // Y puts its own photo on the note first and changes the note with it, as the app does.
+        val other = photoElsewhere(token, userId, note.getString("id"))
+        writeElsewhere(token, "growth_records", note.getLong("server_version"), JSONObject().put("id", note.getString("id")).put("user_id", userId).put("memo", "새 잎 (다른 기기)"))
+
+        // X deletes the plant offline before its photo goes again; back online, the photo gets 409.
+        airplaneMode(true)
+        tap("delete-plant")
+        tap("confirm-delete-plant")
+        awaitTag("plants-empty")
+        val before = photoWriteStatuses.size
+        failPhotoWrites = false
+        airplaneMode(false)
+
+        // The photo does not hold the deletion back: it reaches the server, which holds it for the
+        // changed note, and X is asked on its home screen; deleting anyway deletes it everywhere.
+        afterReconnect { has("held-delete-1") }
+        assertEquals(listOf(409), photoWriteStatuses.drop(before))
+        assertEquals(listOf(other), ids(live(token, "growth_photos")))
+        assertEquals(1, live(token, "plants").size)
+        tap("held-delete-1")
+        awaitText("deletion-0", "다른 기기의 식물: 몬스테라")
+        tap("deletion-delete-0")
+        awaitNoTag("held-delete-1", 60_000)
+        awaitTag("plants-empty")
+        compose.waitUntil(60_000) { live(token, "plants").isEmpty() }
+        assertEquals(emptyList<JSONObject>(), live(token, "growth_records") + live(token, "growth_photos"))
+        assertEquals("X's photo never reached the server's metadata", listOf(other), ids(rows(token, "growth_photos")))
     }
 }
