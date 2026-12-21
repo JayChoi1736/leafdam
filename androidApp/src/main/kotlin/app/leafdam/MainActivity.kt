@@ -30,6 +30,7 @@ import app.leafdam.auth.GoogleIdTokens
 import app.leafdam.auth.KeystoreSecretStore
 import app.leafdam.auth.ServerConfig
 import app.leafdam.data.AccountPartitions
+import app.leafdam.data.AndroidAccountExports
 import app.leafdam.data.AndroidGrowthPhotos
 import app.leafdam.data.ChangeQueue
 import app.leafdam.data.LeafdamDatabase
@@ -182,6 +183,8 @@ class MainActivity : ComponentActivity() {
                 todayUpdates(clock, timeChanges(this@MainActivity)).collect { today.value = it }
             }
         }
+        // Saving the signed-in account's records as a ZIP (docs/export-format.md) needs an account.
+        val exports = if (accounts != null) AndroidAccountExports(this, database, photos) { clock.nowMillis() } else null
         setContent {
             val navigator = rememberSaveable(saver = Navigator.Saver) { Navigator() }
             BackHandler(enabled = navigator.canGoBack) { navigator.back() }
@@ -204,6 +207,7 @@ class MainActivity : ComponentActivity() {
                 accounts,
                 google,
                 unsent,
+                exports,
             )
         }
     }

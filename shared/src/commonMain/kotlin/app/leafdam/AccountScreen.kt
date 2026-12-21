@@ -17,6 +17,7 @@ import app.leafdam.auth.AccountState
 import app.leafdam.auth.Accounts
 import app.leafdam.auth.AuthOutcome
 import app.leafdam.auth.GoogleIdTokens
+import app.leafdam.data.AccountExports
 import app.leafdam.data.AccountPartitions
 import app.leafdam.data.Partition
 import app.leafdam.data.UnsentChanges
@@ -26,6 +27,7 @@ import app.leafdam.ui.MESSAGE_DELETED_FILES_LEFT
 import app.leafdam.ui.MESSAGE_SIGNED_OUT
 import app.leafdam.ui.MIN_PASSWORD_LENGTH
 import app.leafdam.ui.NOTE_CONTINUE_SIGNED_OUT
+import app.leafdam.ui.NOTE_EXPORT
 import app.leafdam.ui.NOTE_SIGN_OUT_ANYWAY
 import app.leafdam.ui.WITHDRAW_REAUTH
 import app.leafdam.ui.WITHDRAW_REAUTH_GOOGLE
@@ -33,6 +35,7 @@ import app.leafdam.ui.WITHDRAW_WARNING
 import app.leafdam.ui.authProblemMessage
 import app.leafdam.ui.confirmationSentMessage
 import app.leafdam.ui.deletedMessage
+import app.leafdam.ui.exportMessage
 import app.leafdam.ui.parseCredentials
 import app.leafdam.ui.reauthMessage
 import app.leafdam.ui.unsentLeftMessage
@@ -120,6 +123,10 @@ internal fun AccountSummary(accounts: Accounts, navigator: Navigator, forgetDele
  * once. Offline or with a wrong password nothing changes. Once the server deleted it, here or on
  * another device, the screen says so and [forgetDeleted] removes what is left on this device; while
  * a photo file is left it answers false and the screen stays, saying so.
+ *
+ * Exporting (docs/export-format.md): with [exports] set, a signed-in account gets "기록 내보내기",
+ * which opens the system "save as" picker with [exportName] and writes only that account's records
+ * and photos to the picked file. Canceling the picker writes nothing; nothing is sent anywhere.
  */
 @Composable
 internal fun AccountScreen(
@@ -129,6 +136,8 @@ internal fun AccountScreen(
     partitions: AccountPartitions,
     unsent: UnsentChanges,
     forgetDeleted: suspend (String) -> Boolean = { true },
+    exports: AccountExports? = null,
+    exportName: String = "",
 ) {
     if (accounts == null) {
         ScreenColumn {
@@ -191,6 +200,13 @@ internal fun AccountScreen(
         run(action) { call(checked, password) }
     }
 
+    // The account is read when the picker answers: whoever is signed in then is the one exported.
+    val save = exports?.rememberSaver { uri ->
+        val target = uri ?: return@rememberSaver
+        val account = accounts.state.value as? AccountState.SignedIn ?: return@rememberSaver
+        act { exportMessage(exports.write(account.userId, target)) }
+    }
+
     /** Hides the account's records first, then ends the session. */
     suspend fun signOut(): String {
         partitions.show(Partition.Guest)
@@ -244,6 +260,10 @@ internal fun AccountScreen(
                                 null
                             }
                         }
+                    }
+                    if (save != null) {
+                        ActionButton("기록 내보내기", "export", enabled = !busy) { save(exportName) }
+                        BasicText(NOTE_EXPORT, Modifier.testTag("export-note"), style = SecondaryStyle)
                     }
                     ActionButton("계정 탈퇴", "withdraw-open", enabled = !busy) {
                         withdrawing = true
