@@ -185,23 +185,24 @@ class AccountPartitionsTest {
         val db = open()
         val partitions = AccountPartitions(db)
         PlantRepository(db).add("고무나무")
+        val noFiles: suspend (String) -> Unit = { error("no account was deleted, so no file goes: $it") }
 
-        partitions.follow(AccountState.Loading)
+        partitions.follow(AccountState.Loading, noFiles)
         assertEquals(Partition.Guest, partitions.active())
 
         // Waiting for A to sign in again shows A's records and takes over nothing.
-        partitions.follow(AccountState.ReauthRequired(ReauthAccount("user-a", "a@example.com")))
+        partitions.follow(AccountState.ReauthRequired(ReauthAccount("user-a", "a@example.com")), noFiles)
         assertEquals(Partition.Account("user-a"), partitions.active())
         assertEquals(emptyList(), PlantRepository(db).getAll())
 
-        partitions.follow(AccountState.SignedIn("user-a", "a@example.com"))
+        partitions.follow(AccountState.SignedIn("user-a", "a@example.com"), noFiles)
         assertEquals(listOf("고무나무"), PlantRepository(db).getAll().map { it.name })
         assertEquals(Partition.Account("user-a"), partitions.activeFlow().first())
 
-        partitions.follow(AccountState.Loading)
+        partitions.follow(AccountState.Loading, noFiles)
         assertEquals(Partition.Account("user-a"), partitions.active(), "loading keeps the last partition")
 
-        partitions.follow(AccountState.SignedOut)
+        partitions.follow(AccountState.SignedOut, noFiles)
         assertEquals(Partition.Guest, partitions.activeFlow().first())
         assertEquals(emptyList(), PlantRepository(db).getAll())
         db.close()
@@ -261,19 +262,25 @@ class AccountPartitionsTest {
         assertTrue(serverIds.containsAll(ofA), "A's rows have server ids: $serverIds")
         val bRows = db.rowsOf("user-b")
 
-        assertEquals(listOf("p-a"), partitions.removeAccount("user-a"), "the photo whose file goes too")
+        // Each file goes while A's records still name it, so a removal stopped there can find it again.
+        val files = mutableListOf<String>()
+        partitions.removeAccount("user-a") { id ->
+            assertEquals(1, db.rowsOf("user-a").getValue("photos"), "A's photo record is still there while its file goes")
+            files += id
+        }
+        assertEquals(listOf("p-a"), files, "the photo whose file goes too")
         assertEquals(mapOf("plants" to 0, "schedules" to 0, "events" to 0, "growth" to 0, "photos" to 0, "queue" to 0), db.rowsOf("user-a"))
         assertEquals(serverIds - ofA, db.serverIds(), "A's server ids are gone, B's stay")
         assertEquals(0, db.count("SELECT COUNT(*) FROM growth_photos"), "no photo metadata is left")
         assertEquals(bRows, db.rowsOf("user-b"))
         assertEquals(Partition.Guest, partitions.active())
         assertEquals(listOf("게스트 화분"), PlantRepository(db).getAll().map { it.name }, "guest records stay")
-        assertEquals(emptyList(), partitions.removeAccount("user-a"), "removing again finds nothing")
+        partitions.removeAccount("user-a") { error("removing again finds no file: $it") }
         partitions.show(Partition.Account("user-b"))
         assertEquals(seenByB, seen(db, monstera.id))
 
         // The account state does the same while B is shown: B leaves too, and guest is shown.
-        assertEquals(emptyList(), partitions.follow(AccountState.Deleted(ReauthAccount("user-b", "b@example.com"))))
+        partitions.follow(AccountState.Deleted(ReauthAccount("user-b", "b@example.com"))) { error("B has no photo: $it") }
         assertEquals(Partition.Guest, partitions.active())
         assertEquals(listOf("게스트 화분"), PlantRepository(db).getAll().map { it.name })
         assertEquals(1, db.count("SELECT COUNT(*) FROM plants"))

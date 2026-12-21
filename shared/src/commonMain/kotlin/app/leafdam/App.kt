@@ -314,7 +314,7 @@ fun App(
     // The user saw that the server deleted an account: what is left of it here goes, files included, then the app signs out.
     val forgetDeleted: suspend (String) -> Unit = remember(partitions, photos, accounts) {
         { userId ->
-            partitions.removeAccount(userId).forEach { photos.delete(it) }
+            partitions.removeAccount(userId) { photos.delete(it) }
             accounts?.acknowledgeDeleted()
         }
     }

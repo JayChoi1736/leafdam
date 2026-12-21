@@ -45,7 +45,8 @@ Supabase는 access token을 만료(1시간)까지 받아 준다. 세션이 끝�
 | 계정 화면 "계정 탈퇴" | 지워지는 것(식물·물주기·성장 기록·사진, 서버와 이 기기 모두)과 되돌릴 수 없음을 먼저 보여 준다. 비밀번호를 다시 입력하거나(이메일 계정), Google 계정을 다시 고른다(`Accounts.withdraw`). 다른 계정으로 확인하면 거부하고 그 세션을 바로 끝낸다 |
 | 틀린 비밀번호, 연결 없음, 서버 오류 | 아무것도 지우지 않는다. 기기와 서버 모두 그대로다(ACC-07: 온라인 전용) |
 | 응답을 잃음 | 요청한 세션 id로 `session_withdrawn`을 물어 탈퇴됐으면 탈퇴로 처리한다 |
-| 탈퇴 확정(200·202) | 세션을 이 기기에서만 지우고 `AccountState.Deleted`가 된다. 그 계정의 식물·일정·이력·성장 기록·사진 메타데이터·사진 파일·미전송 변경·서버 id를 한 번에 지운다(`AccountPartitions.removeAccount`). 화면은 "계정이 삭제되었습니다"를 보여 주고, 확인을 누르면 로그아웃 상태가 된다. 확인 전에는 재시작해도 안내가 남는다 |
+| 탈퇴 확정(200·202) | 세션을 이 기기에서만 지우고 `AccountState.Deleted`가 된다. 그 계정의 식물·일정·이력·성장 기록·사진 메타데이터·사진 파일·미전송 변경·서버 id를 지운다(`AccountPartitions.removeAccount`). 화면은 "계정이 삭제되었습니다"를 보여 주고, 확인을 누르면 로그아웃 상태가 된다. 확인 전에는 재시작해도 안내가 남는다 |
+| 기기에서 지우는 순서 | 로그인 전 구획을 먼저 보여 준 뒤, 레코드가 아직 가리키는 사진 파일을 지우고, 마지막에 레코드를 한 트랜잭션으로 지운다. 중간에 앱이 멈추면 레코드와 탈퇴 표식이 남아 다음 시작에 다시 실행되고 남은 파일을 찾아 지운다(ACC-08) |
 | 다른 기기에서 탈퇴됨 (TW-2, CF-6) | 다음 요청이 401이면 곧바로 토큰을 갱신해 본다(`Accounts.sessionRefused`). 갱신이 거부되면 끝난 세션 id로 `session_withdrawn`을 묻고, 참이면 위와 같이 안내하고 지운다. 거짓(다른 기기의 전체 로그아웃 등)이면 기존처럼 다시 로그인을 기다린다. 답이 없으면 다음 실행에서 다시 묻는다 |
 | 미전송 변경 (TW-3) | 서버가 401로 거부하므로 탈퇴한 계정을 되살리지 못한다. 큐는 401에서 그 회차를 멈추고, 탈퇴가 확인되면 변경을 모두 버린다 |
 
@@ -58,7 +59,7 @@ Supabase는 access token을 만료(1시간)까지 받아 준다. 세션이 끝�
 | 세션 거부 구조(모든 테이블·사진 정책), 재인증, 탈퇴 표시·세션 종료·로그인 금지, TW-1 모든 경로 거부, TW-3, TW-4 순서(객체가 남으면 레코드 삭제 거부), `session_withdrawn` | `supabase/tests/database/withdrawal.test.sql` (56개) | `supabase test db` |
 | 실제 HTTP: 재인증 없는 탈퇴 거부, **사진 삭제 실패를 주입한 상태에서** 다른 기기 Y의 기존 토큰이 읽기·쓰기·테이블·사진 받기/올리기/삭제/서명 URL·Auth에서 거부되고 갱신·새 로그인도 거부됨, 사진·레코드·사용자가 모두 남아 있음, 장애가 풀린 뒤 서비스 키 재시도로 모두 삭제, B는 그대로, 장애 없는 탈퇴는 한 번에 200, 같은 주소 재가입은 빈 새 계정 | `scripts/supabase_withdrawal_e2e.py` | `SUPABASE_WORKDIR=<스택> python3 scripts/supabase_withdrawal_e2e.py` (마지막 줄 ALL PASS) |
 | `Accounts.withdraw`, 탈퇴 표식 유지, 갱신 거부 뒤 `session_withdrawn` 판정, 401 직후 갱신 | `AccountDeletionTest` (host) | `./gradlew :shared:testAndroidHostTest` |
-| 계정 구획 삭제(다른 계정·로그인 전 기록 유지), 401에서 큐 회차 멈춤 | `AccountPartitionsTest`, `ChangeQueueTest` (기기) | `:shared:api34AndroidDeviceTest` |
+| 계정 구획 삭제(다른 계정·로그인 전 기록 유지, 파일을 지우는 동안 레코드 유지), 사진 파일 삭제 중 앱이 멈춘 뒤 재시작하면 남은 파일까지 삭제, 401에서 큐 회차 멈춤 | `AccountPartitionsTest`, `ChangeQueueTest` (기기) | `:shared:api34AndroidDeviceTest` |
 | 탈퇴 화면(가짜 서버): 틀린 비밀번호, 취소, 탈퇴 뒤 그 계정만 삭제, 재시작 뒤 안내 유지 | `AccountSwitchTest` (앱) | `:androidApp:api34DebugAndroidTest` |
 | 앱 + 로컬 Supabase: 다른 기기 탈퇴 뒤 오프라인 미전송 식물이 서버에 닿지 않고 앱이 안내·삭제, 앱에서 탈퇴하면 다른 기기 첫 요청 거부 | `WithdrawalLocalSupabaseTest` | `scripts/e2e_local.sh WithdrawalLocalSupabaseTest` |
 

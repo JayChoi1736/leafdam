@@ -56,10 +56,10 @@ suspend fun followAccounts(
     state: StateFlow<AccountState>,
     partitions: AccountPartitions,
     unsent: UnsentChanges,
-    deletePhoto: suspend (String) -> Unit = {},
+    deletePhoto: suspend (String) -> Unit,
 ) {
     state.collectLatest { current ->
-        partitions.follow(current).forEach { deletePhoto(it) }
+        partitions.follow(current, deletePhoto)
         if (current is AccountState.SignedIn && !current.offline && current.userId.isNotBlank()) {
             try {
                 unsent.send(current.userId)
