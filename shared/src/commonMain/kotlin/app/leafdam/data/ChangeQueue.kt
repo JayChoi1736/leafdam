@@ -14,6 +14,7 @@ import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -54,6 +55,12 @@ enum class SyncState(internal val stored: String) {
     CONFLICT("conflict"),
 }
 
+/** What a queued change asks of the server (rpc/sync_write `op`): write the row as it is, or delete it (V11). */
+internal enum class SyncOp(val stored: String) {
+    UPSERT("upsert"),
+    DELETE("delete"),
+}
+
 /**
  * The server id of a local row and the `server_version` the server last confirmed for it (V10).
  * [localId] is the row's local key as text (a plant's number). A schedule shares its plant's server
@@ -76,7 +83,9 @@ internal data class SyncRowEntity(
  * changed and is the only account whose session sends it (I-2). [requestId] is the sync_write
  * idempotency key. [request] stays null until the first send, then holds the request exactly as
  * sent, so every resend is the same request (SYNC-03, SYNC-04); a later change of the row becomes a
- * new item, sent after this one. [answer] is the server's conflict answer, kept for the conflict screen.
+ * new item, sent after this one. [answer] is the server's conflict answer, kept for the conflict
+ * screen. [op] (V11) is [SyncOp.UPSERT] for a write of the row as it is when sent, or
+ * [SyncOp.DELETE] for a row this device deleted.
  */
 @Entity(tableName = "sync_queue", indices = [Index("user_id"), Index(value = ["table_name", "local_id"])])
 internal data class SyncQueueEntity(
@@ -91,6 +100,7 @@ internal data class SyncQueueEntity(
     val attempts: Int = 0,
     @ColumnInfo(name = "next_attempt_at_epoch_ms") val nextAttemptAtEpochMillis: Long = 0,
     val answer: String? = null,
+    @ColumnInfo(name = "op", defaultValue = "'upsert'") val op: String = SyncOp.UPSERT.stored,
 )
 
 internal data class LocalRef(
@@ -114,14 +124,42 @@ internal interface SyncDao {
     @Query("SELECT * FROM sync_rows WHERE table_name = :table AND local_id = :localId")
     suspend fun row(table: String, localId: String): SyncRowEntity?
 
+    /** The server ids of plant [plantId]'s watering records (CF-4 order). */
+    @Query(
+        "SELECT * FROM sync_rows WHERE table_name = 'care_events' " +
+            "AND local_id IN (SELECT id FROM watering_events WHERE plant_id = :plantId)",
+    )
+    suspend fun rowsOfEvents(plantId: Long): List<SyncRowEntity>
+
     @Insert
     suspend fun insertRow(row: SyncRowEntity)
 
     @Query("UPDATE sync_rows SET server_version = :version WHERE table_name = :table AND local_id = :localId")
     suspend fun confirm(table: String, localId: String, version: Long)
 
-    @Query("SELECT EXISTS(SELECT 1 FROM sync_queue WHERE table_name = :table AND local_id = :localId AND request IS NULL)")
+    @Query("DELETE FROM sync_rows WHERE table_name = :table AND local_id = :localId")
+    suspend fun forgetRow(table: String, localId: String)
+
+    @Query(
+        "SELECT EXISTS(SELECT 1 FROM sync_queue WHERE table_name = :table AND local_id = :localId AND request IS NULL AND op = 'upsert')",
+    )
     suspend fun hasUnsent(table: String, localId: String): Boolean
+
+    @Query("SELECT * FROM sync_queue WHERE table_name = :table AND local_id = :localId ORDER BY seq")
+    suspend fun itemsOf(table: String, localId: String): List<SyncQueueEntity>
+
+    @Query("DELETE FROM sync_queue WHERE table_name = :table AND local_id = :localId")
+    suspend fun deleteItemsOf(table: String, localId: String)
+
+    @Query("DELETE FROM sync_queue WHERE table_name = :table AND local_id = :localId AND request IS NULL")
+    suspend fun deleteUnsentOf(table: String, localId: String)
+
+    /** Changes of plant [plantId] of the active partition that the server answered with a conflict, oldest first. */
+    @Query(
+        "SELECT * FROM sync_queue WHERE state = 'conflict' AND plant_id = :plantId " +
+            "AND plant_id IN ($VISIBLE_PLANT_IDS) ORDER BY seq",
+    )
+    suspend fun conflictsOf(plantId: Long): List<SyncQueueEntity>
 
     @Insert
     suspend fun insert(item: SyncQueueEntity)
@@ -225,6 +263,29 @@ internal suspend fun LeafdamDatabase.queueChange(table: SyncTable, plantId: Long
 }
 
 /**
+ * Queues the deletion of local row [localId] of [table], a row of plant [plantId], which the caller
+ * just deleted in its write transaction (CF-4). A change of the row not sent yet is dropped: the row
+ * it would send is gone. When the server never got the row and nothing of it is on the way, the
+ * row is forgotten and nothing is sent; otherwise the delete goes after what was already sent, on
+ * the server version that answer brings.
+ */
+internal suspend fun LeafdamDatabase.queueDelete(table: SyncTable, plantId: Long, localId: String) {
+    val dao = syncDao()
+    val owner = dao.plantOwner(plantId) ?: return
+    dao.deleteUnsentOf(table.stored, localId)
+    val known = dao.row(table.stored, localId) ?: return
+    if (known.serverVersion == null && dao.itemsOf(table.stored, localId).isEmpty()) {
+        dao.forgetRow(table.stored, localId)
+        return
+    }
+    dao.insert(
+        SyncQueueEntity(
+            userId = owner, table = table.stored, localId = localId, plantId = plantId, requestId = newUuid(), op = SyncOp.DELETE.stored,
+        ),
+    )
+}
+
+/**
  * Queues every row of [userId] that never went into the queue: records made without an account
  * that [userId] just took over (AB-1), and records saved before the queue existed (V9). Plants go
  * first, so the server has each parent before its children. Repeating it queues nothing new.
@@ -296,6 +357,10 @@ const val SYNC_RETRY_FIRST_MILLIS = 10_000L
 /** Longest wait between tries. */
 const val SYNC_RETRY_MAX_MILLIS = 30 * 60_000L
 
+/** How long a sync waits, when the app comes back, for the client to read its stored session again. */
+internal const val SESSION_WAIT_MILLIS = 10_000L
+private const val SESSION_POLL_MILLIS = 100L
+
 /** How long to wait before try [attempt] + 1 after [attempt] tries failed: 10 s, doubling, at most 30 min. */
 fun syncRetryDelayMillis(attempt: Int): Long {
     require(attempt >= 1) { "attempt counts from 1" }
@@ -361,6 +426,9 @@ class ChangeQueue(
 
     override suspend fun count(userId: String): Int = dao.countRows(userId)
 
+    /** The account whose session the client holds now, if any. */
+    internal fun sessionUserId(): String? = server.sessionUserId()
+
     /** Sends [userId]'s changes now, failed ones too, without waiting for their retry time. */
     override suspend fun send(userId: String): Int = send(userId, early = true)
 
@@ -384,13 +452,11 @@ class ChangeQueue(
             if (server.sessionUserId() != userId) break
             val request = frozenRequest(item) ?: continue
             when (val outcome = server.write(item.requestId, request)) {
-                is WriteOutcome.Answered -> if (outcome.applied) {
-                    database.write {
-                        dao.confirm(item.table, item.localId, checkNotNull(outcome.serverVersion))
-                        dao.delete(item.seq)
-                    }
-                } else {
-                    dao.conflict(item.seq, outcome.answer)
+                is WriteOutcome.Answered -> when {
+                    outcome.applied -> settled(item, checkNotNull(outcome.serverVersion))
+                    // Nothing to choose: the server already has what this change asked for (SYNC-05).
+                    outcome.serverVersion != null && alreadyOnServer(request, outcome.answer) -> settled(item, outcome.serverVersion)
+                    else -> dao.conflict(item.seq, outcome.answer)
                 }
                 is WriteOutcome.Refused -> failed(item)
                 WriteOutcome.Unreachable -> {
@@ -400,6 +466,12 @@ class ChangeQueue(
             }
         }
         dao.countRows(userId)
+    }
+
+    /** [item] is on the server at [version]: the row is confirmed there, or forgotten once deleted there. */
+    private suspend fun settled(item: SyncQueueEntity, version: Long) = database.write {
+        dao.delete(item.seq)
+        if (item.op == SyncOp.DELETE.stored) dao.forgetRow(item.table, item.localId) else dao.confirm(item.table, item.localId, version)
     }
 
     /** When the first failed change of [userId] may be tried again, or null if none failed. */
@@ -446,21 +518,29 @@ class ChangeQueue(
 
     /**
      * The request [item] sends: the one sent before, or, on its first send, the row as it is now
-     * with the server version this device last saw, saved before it leaves. Null (and the item is
-     * dropped) when the row is gone or no longer [item]'s account's.
+     * (or its deletion) with the server version this device last saw, saved before it leaves. Null
+     * (and the item is dropped) when the row is gone or no longer [item]'s account's, or when a
+     * deleted row never reached the server.
      */
     private suspend fun frozenRequest(item: SyncQueueEntity): JsonObject? = database.write {
         val current = dao.item(item.seq) ?: return@write null
         current.request?.let { return@write Json.parseToJsonElement(it).jsonObject }
         val known = checkNotNull(dao.row(current.table, current.localId))
-        val rowData = rowData(current, known)
+        val rowData = if (current.op == SyncOp.DELETE.stored) {
+            known.serverVersion?.let { buildJsonObject { put("id", known.serverId); put("user_id", current.userId) } }
+        } else {
+            rowData(current, known)
+        }
         if (rowData == null) {
             dao.delete(current.seq)
+            if (current.op == SyncOp.DELETE.stored && dao.itemsOf(current.table, current.localId).isEmpty()) {
+                dao.forgetRow(current.table, current.localId)
+            }
             return@write null
         }
         val request = buildJsonObject {
             put("table_name", current.table)
-            put("op", "upsert")
+            put("op", current.op)
             put("base_version", known.serverVersion)
             put("row_data", rowData)
         }
@@ -502,6 +582,13 @@ suspend fun syncWhileOnline(
         (state as? AccountState.SignedIn)?.takeIf { connected && !it.offline && it.userId.isNotBlank() }?.userId
     }.distinctUntilChanged().collectLatest { userId ->
         if (userId == null) return@collectLatest
+        // supabase-kt drops the client's session when the app leaves the screen and reads it back from
+        // storage when it returns, while Accounts keeps showing the account. Reading or sending before
+        // that would find no session and wait for the next entry, so wait for it here (bounded).
+        // ponytail: a session flow from Accounts would replace this poll.
+        withTimeoutOrNull(SESSION_WAIT_MILLIS) {
+            while (queue.sessionUserId() != userId) delay(SESSION_POLL_MILLIS)
+        }
         try {
             queue.keepSending(userId) {
                 try {

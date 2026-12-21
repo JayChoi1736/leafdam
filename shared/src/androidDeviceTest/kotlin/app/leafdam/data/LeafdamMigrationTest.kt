@@ -23,7 +23,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** The schema version every migration path ends at (LeafdamDatabase.version). */
-private const val LATEST_VERSION = 10L
+private const val LATEST_VERSION = 11L
 
 /*
  * Starts from the file an installed V1, V2, V3 or V4 app left behind: the createSql and setupQueries
@@ -1019,5 +1019,124 @@ class LeafdamMigrationTest {
 
         assertEquals(9L, userVersion(), "still the V9 file")
         v9Tables.forEach { assertEquals(v9.getValue(it), rowsRaw(it), it) }
+    }
+
+    private val v10Tables = v9Tables + "sync_rows" + "sync_queue"
+
+    private val plantServerId = "aaaaaaaa-0000-4000-8000-000000000001"
+    private val noteServerId = "dddddddd-0000-4000-8000-000000000004"
+    private val noteDate = kotlinx.datetime.LocalDate.fromEpochDays(20830).toString()
+
+    /** g-1 as the server kept it when the V10 app's change of it met another device's (CF-1). */
+    private fun noteOnServer(memo: String, version: Int) =
+        """{"id": "$noteServerId", "user_id": "user-a", "plant_id": "$plantServerId", "record_date": "$noteDate", "memo": "$memo", """ +
+            """"client_created_at": "2027-01-11T23:00:00+00:00", "client_updated_at": null, "server_version": $version, "deleted_at": null}"""
+
+    /**
+     * A V10 file as the change queue left it: user-a's plant 1 waiting to be sent for the first time,
+     * and its growth record g-1 known at version 1 with a change the server answered with a conflict.
+     * SQL from schemas/.../10.json.
+     */
+    private fun seedV10(): Map<String, List<List<String?>>> {
+        seedV9()
+        withRawConnection { connection ->
+            connection.execSQL(
+                "CREATE TABLE IF NOT EXISTS `sync_rows` (`table_name` TEXT NOT NULL, `local_id` TEXT NOT NULL, " +
+                    "`server_id` TEXT NOT NULL, `server_version` INTEGER, PRIMARY KEY(`table_name`, `local_id`))",
+            )
+            connection.execSQL(
+                "CREATE UNIQUE INDEX IF NOT EXISTS `index_sync_rows_table_name_server_id` ON `sync_rows` (`table_name`, `server_id`)",
+            )
+            connection.execSQL(
+                "CREATE TABLE IF NOT EXISTS `sync_queue` (`seq` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                    "`user_id` TEXT NOT NULL, `table_name` TEXT NOT NULL, `local_id` TEXT NOT NULL, `plant_id` INTEGER NOT NULL, " +
+                    "`request_id` TEXT NOT NULL, `request` TEXT, `state` TEXT NOT NULL, `attempts` INTEGER NOT NULL, " +
+                    "`next_attempt_at_epoch_ms` INTEGER NOT NULL, `answer` TEXT)",
+            )
+            connection.execSQL("CREATE INDEX IF NOT EXISTS `index_sync_queue_user_id` ON `sync_queue` (`user_id`)")
+            connection.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_sync_queue_table_name_local_id` ON `sync_queue` (`table_name`, `local_id`)",
+            )
+            connection.execSQL(
+                "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'f82e85fbd9c8d6659dd1d25227605bee')",
+            )
+            connection.execSQL("INSERT INTO sync_rows VALUES ('plants', '1', '$plantServerId', NULL)")
+            connection.execSQL("INSERT INTO sync_rows VALUES ('growth_records', 'g-1', '$noteServerId', 1)")
+            connection.execSQL(
+                "INSERT INTO sync_queue VALUES (1, 'user-a', 'plants', '1', 1, 'bbbbbbbb-0000-4000-8000-000000000001', " +
+                    "NULL, 'waiting', 0, 0, NULL)",
+            )
+            val request = """{"table_name": "growth_records", "op": "upsert", "base_version": 1, "row_data": ${noteOnServer("새 잎 2장", 1)}}"""
+            val answer = """{"status": "conflict", "server_version": 2, "row": ${noteOnServer("새 잎 3장", 2)}}"""
+            connection.execSQL(
+                "INSERT INTO sync_queue VALUES (2, 'user-a', 'growth_records', 'g-1', 1, 'bbbbbbbb-0000-4000-8000-000000000002', " +
+                    "'$request', 'conflict', 1, 0, '$answer')",
+            )
+            connection.execSQL("PRAGMA user_version = 10")
+        }
+        return v10Tables.associateWith(::rowsRaw)
+    }
+
+    @Test
+    fun v10QueueIsKeptAsWritesAndItsConflictCanBePickedAfterMigratingToV11() = runBlocking {
+        val v10 = seedV10()
+        assertEquals(2, v10.getValue("sync_queue").size)
+
+        val v11 = openLatest()
+        val server = FakeSyncServer(session = "user-a")
+        val queue = ChangeQueue(v11, server) { 1799708400000 }
+        assertEquals(2, queue.count("user-a"), "both changes still wait")
+
+        // The change waiting from V10 goes out as the write it was; the conflict stays for the user.
+        assertEquals(1, queue.send("user-a"))
+        assertEquals(listOf("plants" to "upsert"), server.received.map { (_, request) ->
+            request.getValue("table_name").toString().trim('"') to request.getValue("op").toString().trim('"')
+        })
+        val conflict = SyncConflicts(v11).forPlant(1).single()
+        assertEquals(RecordValues.GrowthValues(20830, "새 잎 2장"), conflict.mine)
+        assertEquals(RecordValues.GrowthValues(20830, "새 잎 3장"), conflict.theirs)
+        assertTrue(SyncConflicts(v11).resolve(conflict, ConflictChoice.THEIRS))
+        assertEquals("새 잎 3장", GrowthRepository(v11).recordsFor(1).single { it.id == "g-1" }.memo)
+        assertEquals(0, queue.count("user-a"))
+        v11.close()
+
+        // On disk the records are those of V10 but the one note the user replaced; the queue gained only op.
+        assertEquals(LATEST_VERSION, userVersion())
+        (v8Tables - "growth_records").forEach { assertEquals(v10.getValue(it), rowsRaw(it), it) }
+        assertEquals(
+            v10.getValue("growth_records").map { if (it[0] == "g-1") it.toMutableList().also { row -> row[3] = "새 잎 3장" } else it },
+            rowsRaw("growth_records"),
+        )
+    }
+
+    @Test
+    fun v10QueueRowsOnlyGainTheirOpAfterMigratingToV11() = runBlocking {
+        val v10 = seedV10()
+        val v11 = openLatest()
+        assertEquals(Partition.Account("user-a"), AccountPartitions(v11).active())
+        v11.close()
+        assertEquals(LATEST_VERSION, userVersion())
+        v10Tables.forEach { table ->
+            val expected = if (table == "sync_queue") v10.getValue(table).map { it + "upsert" } else v10.getValue(table)
+            assertEquals(expected, rowsRaw(table), table)
+        }
+    }
+
+    @Test
+    fun missingV10ToV11MigrationFailsWithoutTouchingV10Records() = runBlocking {
+        val v10 = seedV10()
+
+        val withoutMigration = Room.databaseBuilder<LeafdamDatabase>(context, dbFile.absolutePath)
+            .setDriver(BundledSQLiteDriver())
+            .addMigrations(
+                MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9,
+                MIGRATION_9_10,
+            )
+            .build()
+        assertFailsWith<IllegalStateException> { PlantRepository(withoutMigration).getAll() }
+        withoutMigration.close()
+
+        assertEquals(10L, userVersion(), "still the V10 file")
+        v10Tables.forEach { assertEquals(v10.getValue(it), rowsRaw(it), it) }
     }
 }

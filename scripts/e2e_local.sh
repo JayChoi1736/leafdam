@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The app on an emulator against the running local Supabase: every class named on the command line,
 # or by default every *LocalSupabaseTest class (AuthLocalSupabaseTest: docs/auth-client.md,
-# docs/account-partition.md; SyncLocalSupabaseTest: docs/sync-push.md; PullLocalSupabaseTest: docs/sync-pull.md).
+# docs/account-partition.md; SyncLocalSupabaseTest: docs/sync-push.md; PullLocalSupabaseTest: docs/sync-pull.md;
+# ConflictLocalSupabaseTest: docs/sync-conflicts.md).
 #
 # Needs `supabase start` first, JDK 17+ and an Android SDK (ANDROID_HOME). The stack's URL and public
 # anon key go to the build through environment variables only; nothing is written to the repository.
