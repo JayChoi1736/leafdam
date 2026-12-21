@@ -109,6 +109,10 @@ class FakeSyncServer(session: String?) : SyncServer {
     @Volatile
     var failPlantWritesWith: Int? = null
 
+    /** Runs once, right after the server next writes a plant: another device acting the moment a plant is back. */
+    @Volatile
+    var afterNextPlantWrite: (() -> Unit)? = null
+
     /** A broken server: reads answer with every account's rows, not only the session's. */
     @Volatile
     var readsLeakOtherAccounts = false
@@ -196,6 +200,12 @@ class FakeSyncServer(session: String?) : SyncServer {
         if (request["table_name"]?.jsonPrimitive?.content == "plants") failPlantWritesWith?.let { return WriteOutcome.Refused(it) }
         received += requestId to request
         val answer = judge(session, requestId, request) ?: return WriteOutcome.Refused(lastRefusal)
+        if (request["table_name"]?.jsonPrimitive?.content == "plants") {
+            afterNextPlantWrite?.let {
+                afterNextPlantWrite = null
+                it()
+            }
+        }
         if (loseNextAnswer) {
             loseNextAnswer = false
             return WriteOutcome.Unreachable
@@ -220,9 +230,16 @@ class FakeSyncServer(session: String?) : SyncServer {
 
     /** Another device of the same account changes a row: its version goes up by one. */
     @Synchronized
-    fun changeElsewhere(table: String, id: String, column: String, value: String) {
+    fun changeElsewhere(table: String, id: String, column: String, value: String) = changeElsewhere(table, id, column, JsonPrimitive(value))
+
+    /** Another device of the same account changes a number of a row: its version goes up by one. */
+    @Synchronized
+    fun changeElsewhere(table: String, id: String, column: String, value: Int) = changeElsewhere(table, id, column, JsonPrimitive(value))
+
+    @Synchronized
+    private fun changeElsewhere(table: String, id: String, column: String, value: JsonPrimitive) {
         val row = rows.getValue(table to id)
-        rows[table to id] = JsonObject(row + (column to JsonPrimitive(value)) + ("server_version" to JsonPrimitive(row.version() + 1)))
+        rows[table to id] = JsonObject(row + (column to value) + ("server_version" to JsonPrimitive(row.version() + 1)))
     }
 
     /** Another device deletes a row (sync_write op delete): a tombstone with the next version. */
