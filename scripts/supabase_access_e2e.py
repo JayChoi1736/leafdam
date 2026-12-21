@@ -586,7 +586,10 @@ def psql_session(script):
                             stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
 
-claims = json.dumps({"sub": a_id, "role": "authenticated"})
+payload = a.split(".")[1]
+# The claims of A's real token, with its session: an ended session is refused (*_withdrawal.sql).
+a_session = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))["session_id"]
+claims = json.dumps({"sub": a_id, "role": "authenticated", "session_id": a_session})
 write = (f"begin;\nset local role authenticated;\nset local \"request.jwt.claims\" = '{claims}';\n"
          f"select public.sync_write('{new_id()}', 'plants', 'upsert', 3, "
          f"'{json.dumps({'id': plant, 'user_id': a_id, 'name': '열린 요청'}, ensure_ascii=False)}'::jsonb);\n")
