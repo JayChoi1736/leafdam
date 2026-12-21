@@ -6,7 +6,7 @@
 
 - Docker가 실행 중이어야 한다.
 - Supabase CLI 3.7.0. 에이전트 환경은 `~/.local/bin/supabase`다. CLI 3.1 이상은 `config.jsonc`를 기본으로 만들지만 이 저장소는 이전 CLI도 읽는 `config.toml`을 쓴다.
-- CI는 Docker가 필요한 이 검사를 실행하지 않는다. DB를 바꾸는 PR은 로컬에서 아래 세 명령과 `scripts/supabase_access_e2e.py`(아래 "테스트")를 돌려 결과를 PR에 적는다.
+- CI는 Docker가 필요한 이 검사를 실행하지 않는다. DB를 바꾸는 PR은 로컬에서 아래 세 명령과 `scripts/supabase_access_e2e.py`(아래 "테스트")를 돌려 결과를 PR에 적는다. 기존 데이터가 있는 DB에 올라가는지도 본다(사진 마이그레이션은 `scripts/supabase_photo_upgrade_e2e.py`).
 
 ## 실행
 
@@ -128,7 +128,7 @@ supabase stop       # 컨테이너를 내린다
 
 ## 테스트
 
-pgTAP 세 파일. AC 사례 번호는 [account-data-boundary.md](account-data-boundary.md) 5장, SYNC 사례는 [sync-acceptance-scenarios.md](sync-acceptance-scenarios.md)다. 사진 저장 규칙의 `photo_storage.test.sql`(22개)은 [photo-storage.md](photo-storage.md)에 있다.
+pgTAP 세 파일. AC 사례 번호는 [account-data-boundary.md](account-data-boundary.md) 5장, SYNC 사례는 [sync-acceptance-scenarios.md](sync-acceptance-scenarios.md)다. 사진 저장 규칙의 `photo_storage.test.sql`(29개)은 [photo-storage.md](photo-storage.md)에 있다.
 
 `supabase/tests/database/owner_access.test.sql`(73개):
 
@@ -157,4 +157,10 @@ HTTP 경로는 `scripts/supabase_access_e2e.py`가 실제 Auth·REST·Storage로
 
 ```sh
 python3 scripts/supabase_access_e2e.py   # 마지막 줄 ALL PASS, 실패가 있으면 exit 1
+```
+
+마이그레이션이 이미 있는 데이터를 바꾸거나 막으면 새 DB의 `db reset`만으로는 드러나지 않는다. 사진 마이그레이션은 `scripts/supabase_photo_upgrade_e2e.py`가 직전 버전 DB에 이전 규칙의 사진(`<user_id>/<사진 id>.jpg`)과 메모를 실제 API로 넣고 `supabase migration up`으로 올린 뒤 보존·다운로드를 확인한다([photo-storage.md](photo-storage.md) "테스트"). `db reset`으로 스택 데이터를 지우므로 자기 스택에서만 돌린다.
+
+```sh
+SUPABASE_WORKDIR=<내 스택> python3 scripts/supabase_photo_upgrade_e2e.py   # 마지막 줄 ALL PASS
 ```
