@@ -208,6 +208,9 @@ sealed interface Screen {
     /** Pick one of the two values of each record of the plant that conflicts with another device's change (CF-1). */
     data class Conflicts(val plantId: Long) : Screen
 
+    /** Rule-based cycle suggestions for the plant's watering, fertilizing and repotting schedules. */
+    data class Suggestions(val plantId: Long) : Screen
+
     /** Sign in, sign up, sign out or sign in again after the session ended. */
     data object Account : Screen
 }
@@ -253,6 +256,7 @@ class Navigator(initial: List<Screen> = listOf(Screen.Home)) {
             is Screen.EditEvent -> "event:${screen.plantId}"
             is Screen.EditGrowth -> "growth:${screen.plantId}" + (screen.recordId?.let { ":$it" } ?: "")
             is Screen.Conflicts -> "conflicts:${screen.plantId}"
+            is Screen.Suggestions -> "suggest:${screen.plantId}"
             Screen.Account -> "account"
         }
 
@@ -277,6 +281,7 @@ class Navigator(initial: List<Screen> = listOf(Screen.Home)) {
                 value.startsWith("schedule:") && id != null -> Screen.EditSchedule(id)
                 value.startsWith("event:") && id != null -> Screen.EditEvent(id)
                 value.startsWith("conflicts:") && id != null -> Screen.Conflicts(id)
+                value.startsWith("suggest:") && id != null -> Screen.Suggestions(id)
                 else -> Screen.Home
             }
         }
@@ -421,6 +426,7 @@ fun App(
                 is Screen.EditEvent -> EditEventScreen(screen.plantId, plants, schedules, watering, clock, today, navigator)
                 is Screen.EditGrowth -> GrowthForm(screen.plantId, screen.recordId, plants, growth, photos, clock, navigator)
                 is Screen.Conflicts -> ConflictScreen(screen.plantId, plants, conflicts, deletes, photos, today, navigator)
+                is Screen.Suggestions -> SuggestionScreen(screen.plantId, plants, schedules, watering, care, refreshKey, today, navigator)
                 Screen.Account -> Unit
             }
         }
@@ -892,6 +898,8 @@ private fun CareSections(
             navigator.open(Screen.EditCareSchedule(plantId, type))
         }
     }
+    Section("관리 주기 제안")
+    ActionButton("관리 주기 제안 받기", "open-suggestions") { navigator.open(Screen.Suggestions(plantId)) }
     Section("비료·분갈이 이력")
     if (data.careHistory.isEmpty()) {
         BasicText("아직 기록이 없어요.", Modifier.testTag("care-history-empty"), style = SecondaryStyle)
