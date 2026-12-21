@@ -1,10 +1,10 @@
 -- Photo storage rules of docs/photo-storage.md: the private bucket's limits, one object per photo
 -- (<user_id>/<photo id>), and photo metadata that says 'uploaded' only while that object exists.
--- A and B are two signed-in accounts; "signed out" is a request without a session (anon).
--- Everything runs in one transaction and is rolled back.
+-- A, B and C are signed-in accounts; "signed out" is a request without a session (anon). C has a
+-- photo from before these rules. Everything runs in one transaction and is rolled back.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(22);
+select plan(29);
 
 create schema tests;
 grant usage on schema tests to anon, authenticated, service_role;
@@ -62,13 +62,94 @@ select results_eq(
   $$ values (false, 20971520::bigint, array['image/*']) $$,
   'growth-photos is private, takes at most 20 MiB per object and only image types');
 
-select has_trigger('public', 'growth_photos', 'require_photo_object',
-  'photo metadata writes check that the object exists');
+select has_trigger('public', 'growth_photos', 'check_photo_object',
+  'photo metadata writes check the object path and that the object exists');
 
 select is(
-  has_function_privilege('anon', 'private.require_photo_object()', 'execute')
-    or has_function_privilege('authenticated', 'private.require_photo_object()', 'execute'),
+  has_function_privilege('anon', 'private.check_photo_object()', 'execute')
+    or has_function_privilege('authenticated', 'private.check_photo_object()', 'execute'),
   false, 'clients cannot call the object check themselves');
+
+-- ---------------------------------------------------------------------------------------------
+-- C's photo from before the photo storage migration: its object is <user_id>/<photo id>.jpg, a
+-- name the earlier rule allowed. Written with the photo check off, as it was before the check
+-- existed (scripts/supabase_photo_upgrade_e2e.py runs the real upgrade).
+-- ---------------------------------------------------------------------------------------------
+
+insert into auth.users (id, email, aud, role) values
+  ('00000000-0000-4000-8000-00000000000c', 'c@leafdam.test', 'authenticated', 'authenticated');
+insert into public.plants (id, user_id, name) values
+  ('61000000-0000-4000-8000-0000000000c0', '00000000-0000-4000-8000-00000000000c', '고무나무');
+insert into public.growth_records (id, user_id, plant_id, record_date, memo, client_created_at) values
+  ('62000000-0000-4000-8000-0000000000c0', '00000000-0000-4000-8000-00000000000c',
+   '61000000-0000-4000-8000-0000000000c0', '2026-12-20', '예전 메모', '2026-12-20 09:00+09');
+insert into storage.objects (bucket_id, name, owner_id) values
+  ('growth-photos', '00000000-0000-4000-8000-00000000000c/63000000-0000-4000-8000-0000000000c1.jpg',
+   '00000000-0000-4000-8000-00000000000c'),
+  ('growth-photos', '00000000-0000-4000-8000-00000000000c/63000000-0000-4000-8000-0000000000c1.png',
+   '00000000-0000-4000-8000-00000000000c'),
+  ('growth-photos', '00000000-0000-4000-8000-00000000000c/63000000-0000-4000-8000-0000000000c2.jpg',
+   '00000000-0000-4000-8000-00000000000c');
+alter table public.growth_photos disable trigger check_photo_object;
+insert into public.growth_photos (id, user_id, record_id, mime_type, byte_size, upload_state, object_path,
+                                  client_added_at) values
+  ('63000000-0000-4000-8000-0000000000c1', '00000000-0000-4000-8000-00000000000c',
+   '62000000-0000-4000-8000-0000000000c0', 'image/jpeg', 4, 'uploaded',
+   '00000000-0000-4000-8000-00000000000c/63000000-0000-4000-8000-0000000000c1.jpg', '2026-12-20 09:00+09');
+alter table public.growth_photos enable trigger check_photo_object;
+
+select tests.act_as('00000000-0000-4000-8000-00000000000c');
+
+select results_eq(
+  $$ select e->>'id', e->>'upload_state', e->>'object_path', e->>'server_version'
+       from jsonb_array_elements(public.read_own_rows() -> 'growth_photos') e $$,
+  $$ values ('63000000-0000-4000-8000-0000000000c1', 'uploaded',
+             '00000000-0000-4000-8000-00000000000c/63000000-0000-4000-8000-0000000000c1.jpg', '1') $$,
+  'an old photo keeps its .jpg path in the metadata C reads');
+
+select results_eq(
+  $$ select count(*)::int from storage.objects
+      where bucket_id = 'growth-photos'
+        and name = '00000000-0000-4000-8000-00000000000c/63000000-0000-4000-8000-0000000000c1.jpg' $$,
+  $$ values (1) $$,
+  'C reads the old photo''s object at that path, so Storage signs it for C');
+
+select tests.act_as('00000000-0000-4000-8000-00000000000b');
+
+select is_empty(
+  $$ select 1 from storage.objects where bucket_id = 'growth-photos'
+       and name like '00000000-0000-4000-8000-00000000000c/%' $$,
+  'AC-04 B cannot read C''s old object either');
+
+select tests.act_as('00000000-0000-4000-8000-00000000000c');
+
+select is(
+  tests.write(20, 'growth_photos', 'upsert', 1,
+              tests.uploaded_photo('63000000-0000-4000-8000-0000000000c1', '00000000-0000-4000-8000-00000000000c',
+                                   '62000000-0000-4000-8000-0000000000c0',
+                                   '00000000-0000-4000-8000-00000000000c/63000000-0000-4000-8000-0000000000c1.jpg')),
+  'applied', 'the old photo''s metadata is still written with its own path');
+
+select throws_ok(
+  $$ select tests.write(21, 'growth_photos', 'upsert', 2,
+                        tests.uploaded_photo('63000000-0000-4000-8000-0000000000c1', '00000000-0000-4000-8000-00000000000c',
+                                             '62000000-0000-4000-8000-0000000000c0',
+                                             '00000000-0000-4000-8000-00000000000c/63000000-0000-4000-8000-0000000000c1.png')) $$,
+  '23514', 'photo object path must be <user_id>/<photo id>',
+  'P-2 the old photo cannot be pointed at another name, even an existing object');
+
+select is(
+  tests.write(22, 'growth_photos', 'delete', 2,
+              '{"id": "63000000-0000-4000-8000-0000000000c1", "user_id": "00000000-0000-4000-8000-00000000000c"}'),
+  'applied', 'C tombstones the old photo');
+
+select throws_ok(
+  $$ select tests.write(23, 'growth_photos', 'upsert', null,
+                        tests.uploaded_photo('63000000-0000-4000-8000-0000000000c2', '00000000-0000-4000-8000-00000000000c',
+                                             '62000000-0000-4000-8000-0000000000c0',
+                                             '00000000-0000-4000-8000-00000000000c/63000000-0000-4000-8000-0000000000c2.jpg')) $$,
+  '23514', 'photo object path must be <user_id>/<photo id>',
+  'P-2 a new photo cannot use a .jpg name, even with its object there');
 
 -- ---------------------------------------------------------------------------------------------
 -- A's photo: the object first, then the metadata.

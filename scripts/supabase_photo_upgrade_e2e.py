@@ -19,6 +19,7 @@ DESTRUCTIVE: `supabase db reset` wipes the stack's data. Run it on a stack of yo
 (SUPABASE_WORKDIR points at one started from another directory). Prints one line per check and
 exits 1 if any check failed.
 """
+import base64
 import json
 import os
 import pathlib
@@ -28,6 +29,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -131,6 +133,14 @@ def signed_url(token, path):
     return f"{STORAGE}{json.loads(text)['signedURL']}" if status == 200 else None
 
 
+def link_seconds(url):
+    """How long a signed URL's token is valid (exp - iat), read from its JWT payload."""
+    token = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)["token"][0]
+    payload = token.split(".")[1]
+    claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+    return claims["exp"] - claims["iat"]
+
+
 a_id, a = sign_up("a")
 b_id, b = sign_up("b")
 stamp = "2026-12-20T09:00:00+09:00"
@@ -165,8 +175,9 @@ check("before: A records a plant, two growth records and their photos", written 
 code, out = cli("migration", "up")
 check("supabase migration up applies the photo storage migration over the old photos",
       code == 0 and PHOTO_MIGRATION in out, out[-600:], fatal=True)
-code, out = cli("migration", "list", "--local")
-check("every migration is applied", code == 0 and all(out.count(v) >= 2 for v in versions), out[-600:])
+code, out = cli("migration", "list")
+listed = json.loads(out[out.index("{"):]).get("migrations", []) if code == 0 and "{" in out else []
+check("every migration is applied", [(m["local"], m["remote"]) for m in listed] == [(v, v) for v in versions], out[-600:])
 
 # --- After the upgrade --------------------------------------------------------------------------
 rows = own_rows(a)
@@ -177,7 +188,7 @@ check("after: both photos keep state, path and version",
       photos == {kept: ("uploaded", kept_path, 1, None), gone: ("uploaded", gone_path, 1, None)}, str(photos))
 
 url = signed_url(a, kept_path)
-check("after: A gets a 5-minute link at the path the metadata names", url is not None and "token=" in url)
+check("after: A gets a 5-minute link at the path the metadata names", url is not None and link_seconds(url) == 300)
 status, body = call("GET", url) if url else (None, b"")
 check("after: the link serves the old photo byte for byte", (status, body) == (200, kept_bytes), f"HTTP {status}")
 check("after: B gets no link for A's old photo, as for a missing key",
