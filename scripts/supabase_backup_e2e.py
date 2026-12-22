@@ -13,8 +13,8 @@ with its own project id and ports and no account yet (a fresh `supabase start` o
   waits 8 days. They are A's (user_id, object folder) and stay in the backup.
 * `backup --local` writes a backup outside the repository with directories 700 and files 600,
   and removes an expired backup that was lying there. A directory inside the repository is refused.
-  No file of the backup holds the address or the photo bytes of the three deleted accounts, or
-  their id anywhere but in A's rows that share it.
+  No file of the backup holds the address or the photo bytes of the three deleted accounts. Their
+  id shows only in lines that also hold A's id: A's rows, the path of A's photo and its checksum.
 * `restore-local` loads it into the restore stack: every table has the rows the source had with A
   and B alone, plus the session ids of the deleted accounts (private.withdrawn_sessions, which name
   no account). A and B sign in with their passwords and read the same records, every photo object

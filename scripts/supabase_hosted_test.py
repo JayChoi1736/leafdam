@@ -13,15 +13,17 @@ the credentials it was given, and a made-up credentials file stands in for the r
   on the project, and refuses a report it cannot read or a write to any other setting.
 * The installed CLI itself runs `config diff` and `config push` against a stand-in for the
   Management API on 127.0.0.1 that serves an example of a new project's settings: the only write
-  is the storage setting, and a second run writes nothing. The CLI cannot reach another host.
+  is the storage setting, and a second run writes nothing. HTTPS requests of the CLI to other
+  hosts are sent to the stand-in as a proxy, which refuses them.
 * The backup leaves out a withdrawn account by ownership and foreign keys, and keeps another
   account's rows and photo that carry the withdrawn account's id.
 * Every flag the steps pass exists in the installed CLI (its --help), and the CLI loads the
   generated settings file.
 * A Python without CA certificates is refused by preflight and by smoke on the hosted URL.
 * With SUPABASE_WORKDIR set to a running local stack, the smoke step runs for real against it,
-  with the service role's SELECT on the tables revoked as on a hosted project: rows are counted
-  through `db query --read-only`, and 0 rows, rows left and an unreadable count each show.
+  with the service role's SELECT on the tables revoked as on a hosted project: the rows of the
+  test account are counted through `db query --read-only`. Rows left and a count that cannot be
+  read are answers of the stub.
 
 Prints one line per check and exits 1 if any check failed. Needs the Supabase CLI 3.
 """
@@ -82,10 +84,10 @@ command = " ".join(words[:2])
 pushed = pathlib.Path(os.environ["STUB_LOG"] + ".pushed")
 real = {k: v for k, v in os.environ.items() if not k.startswith(("STUB_", "SUPABASE_"))}
 if words[0] == "config" and os.environ.get("STUB_API"):
-    # The installed CLI, told to use the stand-in API; any other host goes to that same port as a proxy and fails.
     api = os.environ["STUB_API"]
-    real |= {"SUPABASE_PROFILE": os.environ["STUB_PROFILE"], "SUPABASE_ACCESS_TOKEN": "sbp_" + "0" * 40,
-             "HTTPS_PROXY": api, "HTTP_PROXY": api, "NO_PROXY": "127.0.0.1,localhost", "DO_NOT_TRACK": "1"}
+    refuse_other_https_hosts = {"HTTPS_PROXY": api, "HTTP_PROXY": api, "NO_PROXY": "127.0.0.1,localhost"}
+    real |= refuse_other_https_hosts | {"SUPABASE_PROFILE": os.environ["STUB_PROFILE"], "SUPABASE_ACCESS_TOKEN": "sbp_" + "0" * 40,
+                                        "DO_NOT_TRACK": "1"}
     sys.exit(subprocess.run([os.environ["STUB_REAL_CLI"], *args], env=real).returncode)
 rows = os.environ.get("STUB_ROWS")
 if command == "projects api-keys":
@@ -102,20 +104,22 @@ elif command == "db query" and "LEAFDAM_ROWS" in " ".join(args) and rows == "den
                                                  "message": "failed to execute query: error: permission denied for table plants"}}))
     sys.exit(1)
 elif command == "db query" and "LEAFDAM_ROWS" in " ".join(args):
-    print(json.dumps({"rows": [{"rows": f"LEAFDAM_ROWS public.{table} 1"} for table in ("plants", "growth_records", "growth_photos")]
-                              + [{"rows": "LEAFDAM_ROWS public.care_events 0"}]}))
+    tables = 10 if rows == "partial" else 4
+    print(json.dumps({"rows": [{"rows": f"LEAFDAM_ROWS public.{table} 1 of {tables}"} for table in ("plants", "growth_records", "growth_photos")]
+                              + [{"rows": f"LEAFDAM_ROWS public.care_events 0 of {tables}"}]}))
 elif command == "db query" and "LEAFDAM_FK" in " ".join(args):
-    if os.environ.get("STUB_NO_FOREIGN_KEYS") != "1":
-        print(json.dumps({"rows": [{"fk": "LEAFDAM_FK " + fk} for fk in (
-            "private.withdrawals user_id auth.users id", "auth.sessions user_id auth.users id",
+    keys = ["private.withdrawals user_id auth.users id", "auth.sessions user_id auth.users id",
             "auth.mfa_amr_claims session_id auth.sessions id", "public.plants user_id auth.users id",
-            "public.growth_records user_id,plant_id public.plants user_id,id")]}))
+            "public.growth_records user_id,plant_id public.plants user_id,id"]
+    answered = {"none": 0, "partial": 3}.get(os.environ.get("STUB_FOREIGN_KEYS"), len(keys))
+    print(json.dumps({"rows": [{"fk": f"LEAFDAM_FK {key} of {len(keys)}"} for key in keys[:answered]]}))
 elif command == "db query" and "--read-only" in args:
     print(json.dumps({"rows": [{"sweep": os.environ.get("STUB_SWEEP", "SWEEP_OK 200 {\"finished\":0,\"pending\":0}")}]}))
 elif command == "db query" and "sweep_withdrawals(true)" in " ".join(args):
     print(json.dumps({"rows": [{"request": os.environ.get("STUB_REQUEST", "SWEEP_REQUEST 41")}]}))
 elif command == "db dump" and "--data-only" in args:
-    # u1 is an account; w2 withdrew and waits. u1 owns a plant, a record and a photo object whose ids are "w2".
+    # u1 is an account; w2 withdrew and waits. u1 owns a plant and a record with the id w2 and the photo object u1/w2.
+    # w2 owns the object u1/px in u1's folder, an unfinished upload under its own folder and one in another bucket.
     print('COPY "auth"."users" ("id", "email") FROM stdin;\nu1\ta@leafdam.test\nw2\tb@leafdam.test\n\\.')
     print('COPY "auth"."sessions" ("id", "user_id") FROM stdin;\ns1\tu1\ns2\tw2\n\\.')
     print('COPY "auth"."mfa_amr_claims" ("session_id", "id") FROM stdin;\ns1\tc1\ns2\tc2\n\\.')
@@ -123,13 +127,15 @@ elif command == "db dump" and "--data-only" in args:
         print('COPY "private"."withdrawals" ("user_id", "started_at") FROM stdin;\nw2\t2026-12-01\n\\.')
     print('COPY "public"."plants" ("id", "user_id", "name") FROM stdin;\nw2\tu1\tmonstera\np9\tw2\tstuckyi\n\\.')
     print('COPY "public"."growth_records" ("id", "user_id", "plant_id") FROM stdin;\nw2\tu1\tw2\nr9\tw2\tp9\n\\.')
-    print('COPY "storage"."objects" ("id", "bucket_id", "name") FROM stdin;\n'
-          'o1\tgrowth-photos\tu1/p1\no2\tgrowth-photos\tw2/p1\no3\tgrowth-photos\tu1/w2\n\\.')
+    print('COPY "storage"."objects" ("id", "bucket_id", "name", "owner_id") FROM stdin;\n'
+          'o1\tgrowth-photos\tu1/p1\tu1\no2\tgrowth-photos\tw2/p1\tw2\no3\tgrowth-photos\tu1/w2\t\\N\no4\tgrowth-photos\tu1/px\tw2\n\\.')
+    print('COPY "storage"."s3_multipart_uploads" ("id", "bucket_id", "key", "owner_id") FROM stdin;\n'
+          'm1\tgrowth-photos\tu1/p5\t\\N\nm2\tgrowth-photos\tw2/p6\t\\N\nm3\tother-bucket\tx/y\tw2\n\\.')
 elif command == "db dump":
     pathlib.Path(args[args.index("--file") + 1]).write_text("-- schema\n")
 elif command == "storage cp" and os.environ.get("STUB_NO_PHOTOS") != "1":
     account = words[2].rstrip("/").rsplit("/", 1)[1]
-    for name in {"u1": ("p1", "w2"), "w2": ("p1",)}[account]:
+    for name in {"u1": ("p1", "w2", "px"), "w2": ("p1",)}[account]:
         photo = pathlib.Path(words[3]) / account / name
         photo.parent.mkdir(parents=True, exist_ok=True)
         photo.write_bytes(b"photo of " + account.encode())
@@ -304,10 +310,19 @@ checks.check("config --apply: a project that already has the settings is not pus
 code, output, calls = hosted("config", "--apply", STUB_DIFF_AFTER_PUSH=report(S3_DIFFERS))
 checks.check("config --apply: a setting that still differs after the push fails the step",
              code == 1 and "still differs in: storage.s3_protocol.enabled" in output, f"exit {code} {output[:200]}")
+code, output, calls = hosted("config", "--apply", STUB_DIFF_AFTER_PUSH="not the report")
+checks.check("config --apply: a report that cannot be read after the push fails the step and does not say that nothing was pushed",
+             code == 1 and without_workdir(calls) == [DIFF, PUSH, DIFF] and "the push ran" in output and "nothing is pushed" not in output,
+             f"exit {code} {output[:200]}")
+S3_UNDECLARED = setting("storage.s3_protocol.enabled", False, True, declared=False)
+twice = json.loads(report(setting("auth.site_url", "http://127.0.0.1:3000", "https://leafdam.example"), SITE_URL_UNDECLARED))
 for name, difference, saying in (
         ("a write of a local address to a setting outside the allow-list",
          report(S3_DIFFERS, setting("auth.site_url", "http://127.0.0.1:3000", "https://leafdam.example")), "would also write auth.site_url"),
         ("a write to any other setting", report(setting("auth.email.max_frequency", "1s", "1m0s")), "would also write auth.email.max_frequency"),
+        ("an allow-listed setting that the CLI would not write", report(S3_UNDECLARED), "does not see storage.s3_protocol.enabled as declared"),
+        ("a setting reported twice, as written and as left alone", json.dumps(twice), "did not give the report"),
+        ("a report whose changes are not a list", json.dumps(twice | {"changes": {}}), "did not give the report"),
         ("a difference that is not the JSON report", "storage.s3_protocol.enabled [update]\n  local:  false\n  remote: true\n", "did not give the report"),
         ("a report of another schema version", report(S3_DIFFERS, version=2), "did not give the report"),
         ("a report in which auth was not compared", report(S3_DIFFERS, compared=("api", "storage")), "did not give the report")):
@@ -318,7 +333,7 @@ for name, difference, saying in (
 
 class ManagementApi(http.server.BaseHTTPRequestHandler):
     """Stands in for the Supabase Management API on 127.0.0.1: serves `settings` as the project's
-    configuration, applies a storage settings write to it and records every request."""
+    configuration, applies a write of storage's S3 protocol setting to it and records every request."""
     settings, requests = {}, []
 
     def answer(self):
@@ -346,8 +361,8 @@ class ManagementApi(http.server.BaseHTTPRequestHandler):
 
 
 def new_project_settings():
-    """An example of what GET /v2/projects/<ref>/config answers for a new project, made up from
-    Supabase's documented defaults. No value comes from a real project."""
+    """An example of the `attributes` in the answer to GET /v2/projects/<ref>/config for a new
+    project, made up from Supabase's documented defaults. No value comes from a real project."""
     return {
         "database": {"major_version": 17, "ssl_enforced": False, "postgres_settings": {},
                      "network_restrictions": {"entitlement": "allowed", "status": "applied",
@@ -456,26 +471,28 @@ checks.check("backup: schema dump, data dump without the auth audit log, the for
                  f"storage cp --recursive ss:///growth-photos/u1/ <path> --experimental --remote={REF}"], f"exit {code} {without_workdir(calls)} {output[:200]}")
 photos = {path.relative_to(made[0] / "storage" / "growth-photos").as_posix() for path in made[0].rglob("*") if path.is_file()
           and "storage" in path.parts} if made else set()
-checks.check("backup: one finished backup with the account's photos, directories 700 and files 600",
+checks.check("backup: one finished backup with the photos of the account's rows and no other file of its folder, directories 700 and files 600",
              len(made) == 1 and photos == {"u1/p1", "u1/w2"}
              and {stat.S_IMODE(p.stat().st_mode) for p in [backups, made[0], *made[0].rglob("*")] if p.is_dir()} == {0o700}
              and {stat.S_IMODE(p.stat().st_mode) for p in made[0].rglob("*") if p.is_file()} == {0o600}, f"{made} {photos}")
 rows = [line for line in (made[0] / "data.sql").read_text().split("\n") if "\t" in line] if made else []
-checks.check("backup: the withdrawn account's user, session, plant, record and photo row are left out, and the claim of its session",
-             not {"w2\tb@leafdam.test", "s2\tw2", "s2\tc2", "p9\tw2\tstuckyi", "r9\tw2\tp9", "o2\tgrowth-photos\tw2/p1"} & set(rows)
+checks.check("backup: the withdrawn account's user, session, plant, record, photo rows and uploads are left out, and the claim of its session",
+             not {"w2\tb@leafdam.test", "s2\tw2", "s2\tc2", "p9\tw2\tstuckyi", "r9\tw2\tp9", "o2\tgrowth-photos\tw2/p1\tw2",
+                  "o4\tgrowth-photos\tu1/px\tw2", "m2\tgrowth-photos\tw2/p6\t\\N", "m3\tother-bucket\tx/y\tw2"} & set(rows)
              and "left out 1 accounts" in output, f"{rows} {output[:200]}")
-checks.check("backup: the other account keeps every row, also its plant, record and photo whose ids are the withdrawn account's id",
+checks.check("backup: the other account keeps every row, also its plant, record and photo that carry the withdrawn account's id",
              rows == ["u1\ta@leafdam.test", "s1\tu1", "s1\tc1", "w2\tu1\tmonstera", "w2\tu1\tw2",
-                      "o1\tgrowth-photos\tu1/p1", "o3\tgrowth-photos\tu1/w2"], str(rows))
+                      "o1\tgrowth-photos\tu1/p1\tu1", "o3\tgrowth-photos\tu1/w2\t\\N", "m1\tgrowth-photos\tu1/p5\t\\N"], str(rows))
 code, output, calls = run("supabase_backup.py", "backup", LEAFDAM_BACKUP_DIR=str(tmp / "backups-incomplete"), STUB_NO_PHOTOS="1")
 checks.check("backup: a photo of the dump that was not downloaded fails and leaves no backup",
              code == 1 and list((tmp / "backups-incomplete").iterdir()) == [], f"exit {code} {output[:200]}")
 code, output, calls = run("supabase_backup.py", "backup", LEAFDAM_BACKUP_DIR=str(tmp / "backups-unknown"), STUB_NO_WITHDRAWALS="1")
 checks.check("backup: a dump without private.withdrawals fails and leaves no backup",
              code == 1 and list((tmp / "backups-unknown").iterdir()) == [] and "private" in output, f"exit {code} {output[:200]}")
-code, output, calls = run("supabase_backup.py", "backup", LEAFDAM_BACKUP_DIR=str(tmp / "backups-no-keys"), STUB_NO_FOREIGN_KEYS="1")
-checks.check("backup: foreign keys that could not be read fail and leave no backup",
-             code == 1 and list((tmp / "backups-no-keys").iterdir()) == [] and "foreign keys" in output, f"exit {code} {output[:200]}")
+for answer in ("none", "partial"):
+    code, output, calls = run("supabase_backup.py", "backup", LEAFDAM_BACKUP_DIR=str(tmp / f"backups-keys-{answer}"), STUB_FOREIGN_KEYS=answer)
+    checks.check(f"backup: foreign keys that could not be read ({answer} of them answered) fail and leave no backup",
+                 code == 1 and list((tmp / f"backups-keys-{answer}").iterdir()) == [] and "foreign keys" in output, f"exit {code} {output[:200]}")
 
 used = {}
 for step in ("link", "migrations", "function", "config", "secrets", "sweep-check"):
@@ -517,8 +534,8 @@ if os.environ.get("SUPABASE_WORKDIR"):
                                 {"name": "default", "type": "secret", "api_key": stack.env["SECRET_KEY"]}]})
     API_KEYS, ROWS = f"projects api-keys --remote={REF} --reveal --output-format json", f"db query <sql> --remote={REF} --read-only"
 
-    def smoke(rows):
-        code, output, calls = hosted("smoke", "--apply", "--expect-empty", STUB_API_KEYS=keys, STUB_ROWS=rows, STUB_STACK=str(stack.workdir),
+    def smoke(rows, *flags):
+        code, output, calls = hosted("smoke", "--apply", *flags, STUB_API_KEYS=keys, STUB_ROWS=rows, STUB_STACK=str(stack.workdir),
                                      LEAFDAM_SMOKE_LOCAL_STACK_URL=stack.env["API_URL"])
         return code, output, [re.sub(r"db query .* --remote", "db query <sql> --remote", call, flags=re.S) for call in without_workdir(calls)]
 
@@ -528,17 +545,19 @@ if os.environ.get("SUPABASE_WORKDIR"):
     table_select("revoke")
     try:
         code, output, calls = smoke("local")
-        checks.check("smoke --apply, the service role may not SELECT from the tables: the rows are counted with read-only SQL and it passes",
-                     code == 0 and "ALL PASS" in output and "26/26" in output and calls == [API_KEYS, ROWS, ROWS, ROWS]
+        checks.check("smoke --apply, the service role may not SELECT from the tables: the stack's rows are counted with read-only SQL and it passes",
+                     code == 0 and "ALL PASS" in output and "PASS no row of A is left in any table" in output and calls == [API_KEYS, ROWS, ROWS]
                      and stack.env["SECRET_KEY"] not in output and stack.env["PUBLISHABLE_KEY"] not in output, f"exit {code} {calls} {output[-400:]}")
-        code, output, calls = smoke("denied")
-        unread = [line for line in output.splitlines() if "not verified, the rows could not be read" in line and "permission denied" in line]
-        checks.check("smoke --apply, a count that cannot be read: the three row checks fail as not verified, with the reason",
-                     code == 1 and len(unread) == 3 and "3 FAILED" in output and "rows left" not in output, f"exit {code} {output[-600:]}")
-        code, output, calls = smoke("left")
-        left = [line for line in output.splitlines() if "rows left: {'public.plants': 1, 'public.growth_records': 1, 'public.growth_photos': 1}" in line]
-        checks.check("smoke --apply, rows that are left: the two empty checks fail and name the tables",
-                     code == 1 and len(left) == 2 and "2 FAILED" in output and "not verified" not in output, f"exit {code} {output[-600:]}")
+        for answer, reason in (("denied", "permission denied"), ("partial", "is not complete")):
+            code, output, calls = smoke(answer, "--expect-empty")
+            unread = [line for line in output.splitlines() if line.startswith("FAIL") and "not verified, the rows could not be read" in line and reason in line]
+            checks.check(f"smoke --apply, a count that cannot be read ({answer}): the three row checks fail as not verified, with the reason",
+                         code == 1 and len(unread) == 3 and "rows left" not in output, f"exit {code} {output[-600:]}")
+        code, output, calls = smoke("left", "--expect-empty")
+        left = [line for line in output.splitlines()
+                if line.startswith("FAIL") and "rows left: {'public.plants': 1, 'public.growth_records': 1, 'public.growth_photos': 1}" in line]
+        checks.check("smoke --apply, rows that are left: the two row checks fail and name the tables",
+                     code == 1 and len(left) == 2 and "not verified" not in output, f"exit {code} {output[-600:]}")
     finally:
         table_select("grant")
 else:

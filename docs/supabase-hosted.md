@@ -1,12 +1,13 @@
 # 호스팅 Supabase: 배포, 탈퇴 정리, 백업
 
-잎담 서버를 Supabase Cloud 무료 플랜(서울, `ap-northeast-2`)에 올리는 절차다. 스크립트는 로컬 Supabase와 가짜 CLI로만 검증했다([테스트](#테스트)). 호스팅 프로젝트 생성과 실제 배포는 이 문서의 단계를 따라 따로 한다.
+잎담 서버를 Supabase Cloud 무료 플랜(서울, `ap-northeast-2`)에 올리는 절차다. 스크립트는 로컬 Supabase, 가짜 CLI, `127.0.0.1`의 가짜 Management API로만 검증했다([테스트](#테스트)). 호스팅 프로젝트 생성과 실제 배포는 이 문서의 단계를 따라 따로 한다.
 
 범위 밖: 도메인, 외부 SMTP, Google OAuth 클라이언트, 유료 플랜과 부가 기능, Play 출시. 로컬 개발은 [supabase-local.md](supabase-local.md)다.
 
 ## 준비
 
 - Supabase CLI 3(검증한 버전 3.7.0), Python 3.11 이상, Docker.
+- Python이 HTTPS 인증서를 검증할 수 있어야 한다. `smoke`가 프로젝트를 Python으로 호출한다. python.org 설치본처럼 CA 인증서가 없는 Python이면 `preflight`와 `smoke`가 거부한다. 그때는 `SSL_CERT_FILE=/etc/ssl/cert.pem`(macOS)처럼 CA 묶음 파일을 지정하거나 다른 Python으로 실행한다.
 - 자격 증명 파일 `.env-leafdam-supabase`. 저장소 주 체크아웃의 상위 디렉터리에 둔다(`<상위>/leafdam`과 `<상위>/.env-leafdam-supabase`). worktree에서 실행해도 같은 파일을 읽는다. `LEAFDAM_HOSTED_ENV_FILE`로 다른 경로를 줄 수 있다.
 
 ```sh
@@ -26,18 +27,27 @@ SUPABASE_DB_PASSWORD=    # 프로젝트 DB 비밀번호
 
 | 단계 | `--apply` 없이 | `--apply` |
 | --- | --- | --- |
-| `preflight` | CLI 버전, 자격 증명 파일, 마이그레이션, 함수, 올릴 설정을 확인한다. 프로젝트에 접속하지 않는다 | 같음 |
+| `preflight` | CLI 버전, Python의 CA 인증서, 자격 증명 파일, 마이그레이션, 함수, 올릴 설정을 확인한다. 프로젝트에 접속하지 않는다 | 같음 |
 | `link` | `supabase link <ref>`. 이 체크아웃의 기본 대상을 정한다 | 같음 |
 | `migrations` | `db push --dry-run`으로 적용될 마이그레이션을 보여 준다 | dry run을 다시 보여 준 뒤 `db push`, 이어서 `migration list` |
 | `function` | 배포할 함수 이름을 보여 준다 | `functions deploy delete-account --no-verify-jwt` |
-| `config` | `config diff`로 프로젝트 설정과의 차이를 보여 준다 | 차이를 다시 본 뒤 `config push` |
+| `config` | `config diff`로 [올리는 설정](#올리는-설정) 가운데 프로젝트와 다른 것을 보여 준다 | 다른 설정이 있으면 `config push`를 하고, `config diff`로 같아졌는지 확인한다 |
 | `secrets` | 설정할 이름을 보여 준다 | 함수 비밀값과 Vault에 새 정리 비밀값을 넣고 정리 작업을 예약한다 |
 | `sweep-check` | 할 일을 보여 준다 | DB가 함수를 한 번 부르게 하고 응답이 200인지 본다 |
-| `smoke` | 할 일을 보여 준다 | `scripts/supabase_smoke.py`를 프로젝트에 실행한다. 첫 배포에는 `--expect-empty`를 붙인다 |
+| `smoke` | 할 일을 보여 준다 | `scripts/supabase_smoke.py`의 검사를 프로젝트에 실행한다. 첫 배포에는 `--expect-empty`를 붙인다 |
 
 - 모든 CLI 호출은 `--remote=<ref>`로 대상을 명시한다. 스크립트가 실행하는 CLI 명령은 정해져 있다. `db reset`, 프로젝트·함수·비밀값·객체 삭제, `--prune`, 이력 수정(`migration repair`)은 단계 이름으로도 CLI 명령으로도 거부한다.
 - `function`: `delete-account`는 플랫폼의 JWT 검사 없이 배포한다(`supabase/config.toml`의 `verify_jwt = false`). 정리 비밀값이 JWT가 아니기 때문이다. 함수는 호출자를 직접 확인한다. 계정의 세션은 PostgREST가 검증하고, 그 밖에는 정리 비밀값이나 서비스 키와 같은 bearer만 받는다.
 - `smoke`: 메일을 보내지 않는다. Auth admin API로 확인된 계정 두 개를 만들고, 동기화, 사진, 다른 계정 차단, 서명 URL 만료, 탈퇴를 확인한 뒤 계정과 객체를 지운다. 탈퇴한 시험 계정의 세션 id는 `private.withdrawn_sessions`에 남는다([withdrawal.md](withdrawal.md)).
+- `smoke`의 행 수 확인: 배포한 프로젝트에서 서비스 역할로 Data API의 표를 읽으면 403(`42501`)이었다(2026-12-22 운영 기록). 서비스 역할에 표 SELECT 권한이 없기 때문이다. 그래서 `supabase db query --read-only`로 센다. `user_id` 열이 있는 `public`, `private`의 표가 대상이다. 권한은 넓히지 않는다. 결과는 셋으로 갈린다.
+
+| 결과 | 출력 |
+| --- | --- |
+| 0행 | `PASS` |
+| 행이 남음 | `FAIL ... [rows left: {'public.plants': 1}]` |
+| 셀 수 없음(권한 오류, CLI 실패, 표가 빠진 답) | `FAIL ... [not verified, the rows could not be read: <이유>]` |
+
+"셀 수 없음"은 빈 상태를 확인하지 못한 것이다. 이유를 고친 뒤 `smoke`를 다시 실행한다. 탈퇴 전에는 시험 계정의 식물, 기록, 사진 행이 1개씩 세어지는지도 확인한다. 같은 경로가 행을 볼 수 있다는 근거다.
 
 ### 올리는 설정
 
@@ -53,7 +63,24 @@ SUPABASE_DB_PASSWORD=    # 프로젝트 DB 비밀번호
 | `auth.email.enable_confirmations` | `true` | 메일 확인 뒤 로그인 |
 | `storage.s3_protocol.enabled` | `false` | S3 경로는 남의 키와 없는 키를 다르게 답한다([supabase-local.md](supabase-local.md)) |
 
-올리지 않는 값: `site_url`과 리디렉션 주소(`127.0.0.1`), 메일 빈도와 한도(로컬 시험값), Mailpit, 포트, Google 로그인 자리. 차이 출력에 로컬 주소가 보이면 `config --apply`가 올리지 않고 멈춘다.
+올리지 않는 값: `site_url`과 리디렉션 주소(`127.0.0.1`), 메일 빈도와 한도(로컬 시험값), Mailpit, 포트, Google 로그인 자리.
+
+`config`는 `supabase config diff --output-format json`의 보고서를 읽는다. 보고서의 항목은 두 가지다.
+
+- 파일이 선언한 설정(`declared: true`). `config push`가 프로젝트에 쓰는 것은 이 항목뿐이다. 위 표의 설정이면 프로젝트의 값과 올릴 값을 출력하고, `--apply`일 때 올린다.
+- 파일이 선언하지 않은 설정(`remote_only`). 프로젝트의 값이 CLI 기본값과 다르다는 표시일 뿐이고 쓰지 않는다. 새 프로젝트의 `site_url`(`http://localhost:3000`)이 여기에 나온다. 이름만 출력하고 넘어간다.
+
+다음 경우에는 아무것도 올리지 않고 종료 코드 2로 멈춘다.
+
+- 위 표에 없는 설정을 쓰게 되는 보고서. 로컬 주소가 프로젝트에 올라가는 경우가 여기에 든다.
+- 위 표의 설정이 다른데 CLI가 선언하지 않은 것으로 본 보고서. 올려도 그 값은 바뀌지 않는다.
+- 읽을 수 없는 보고서. JSON이 아니거나, `schema_version`이 1이 아니거나, auth나 storage를 비교하지 못했거나, 같은 설정이 두 번 나오는 보고서다. CLI 버전이 달라졌을 때 생긴다.
+
+멈췄을 때는 `config push`를 손으로 실행하지 않는다. `preflight`가 출력하는 값을 대시보드에서 직접 맞춘다. Auth 값은 Authentication 설정에, S3 프로토콜은 Storage 설정에 있다. 맞춘 뒤 `config`를 다시 실행해 "the project already has the settings"가 나오는지 본다.
+
+올린 뒤의 확인이 실패하면 종료 코드 1이다. "still differs in"은 올렸는데도 값이 다르다는 뜻이고, "the push ran, but the difference could not be read afterwards"는 올린 결과를 읽지 못했다는 뜻이다. 두 경우 모두 `config`를 `--apply` 없이 다시 실행해 남은 차이를 본다.
+
+이 절의 보고서 구조는 CLI 3.7.0을 `127.0.0.1`의 가짜 Management API에 붙여 확인했다(2026-12-22). 실제 프로젝트의 응답으로는 확인하지 않았다. 새 프로젝트를 흉내 낸 예에서 CLI가 보낸 쓰기는 `PATCH /v1/projects/<ref>/config/storage` 한 건이고 본문은 `{"features":{"s3Protocol":{"enabled":false}}}`다.
 
 `site_url`은 프로젝트 기본값으로 남는다. 가입 확인 링크는 확인을 마친 뒤 `site_url`로 이동하는데, 그 주소에 잎담 페이지가 없다. 확인 뒤에는 앱으로 돌아가 로그인한다. 이 동작은 호스팅 프로젝트에서 아직 확인하지 않았다. 도메인이 정해지면 `site_url`을 설정한다.
 
@@ -63,7 +90,7 @@ Supabase는 2027년 초에 `anon`·`service_role` 키를 폐기한다([API keys]
 
 - 앱에는 publishable 키(`sb_publishable_...`)를 넣는다([설치용 APK](#설치용-apk)).
 - `delete-account`는 플랫폼이 주는 `SUPABASE_PUBLISHABLE_KEYS`, `SUPABASE_SECRET_KEYS`의 `default` 키를 쓰고, 없으면 이전 키(`SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`)를 쓴다.
-- `smoke`는 `supabase projects api-keys --reveal`의 출력을 화면에 내지 않고 시험 스크립트에 넘긴다.
+- `smoke`는 `supabase projects api-keys --reveal`의 출력을 화면에 내지 않고 검사에 쓴다.
 
 ## 탈퇴 정리 주기 실행
 
@@ -103,6 +130,12 @@ SUPABASE_WORKDIR=<빈 로컬 스택> scripts/supabase_backup.py restore-local <�
 - **대상:** 자격 증명 파일의 프로젝트에서 읽기만 한다. `--local`을 붙이면 로컬 스택을 백업한다.
 - **백업은 7일을 넘기지 않는다:** `backup`과 `prune`은 이름의 UTC 날짜가 6일 이상 지난 백업을 지운다. 다음 날 실행 전에 7일을 넘길 백업이다. 그래서 하루에 한 번 실행하면 7일보다 오래된 백업이 없고, 최근 6일치 백업이 남는다. 끝나지 않은 백업(`.partial`)도 같은 규칙으로 지운다. 백업 이름이 아닌 항목은 건드리지 않는다.
 - **탈퇴한 계정:** 탈퇴가 확정된 계정은 그 뒤에 만드는 백업에 들어가지 않는다. `delete-account`가 202로 답해 서버가 행과 사진을 아직 지우지 못한 계정도 같다. `backup`은 `private.withdrawals`에 있는 계정의 행을 덤프에서 뺀 다음 파일로 쓰고, 그 계정의 사진은 받지 않는다. 뺀 계정 수를 출력한다. 탈퇴 확정 전에 만든 백업은 7일 안에 지워진다. 그래서 `backup`이나 `prune`을 하루에 한 번 실행하면 탈퇴한 계정의 데이터는 탈퇴 확정부터 7일 안에 백업에서 사라진다. 서버의 정리가 그보다 오래 실패해도, 손으로 만든 백업이 있어도 같다. 실행을 거르면 그만큼 늦어진다.
+- **어느 행이 탈퇴한 계정의 것인가:** 행에 그 계정의 id가 보이는지로 정하지 않는다. 다른 계정의 식물 id가 우연히 같아도 그 행은 남는다. 빼는 행은 네 가지다.
+  1. `auth.users`에서 `id`가 그 계정인 행.
+  2. `user_id` 열이 그 계정인 행. 표마다 같다.
+  3. `storage` 스키마의 행 가운데 소유자(`owner`, `owner_id`)가 그 계정이거나, `growth-photos` 버킷에서 경로가 `<계정 id>/`로 시작하는 행. 서버가 탈퇴 때 지우는 사진 객체(`public.withdrawal_objects`)와 끝나지 않은 업로드가 여기에 든다. 사진 파일은 행이 남은 것만 백업에 둔다. 남은 계정의 폴더에 탈퇴한 계정 소유의 파일이 있으면 받은 뒤 지운다.
+  4. 위 행을 외래 키로 가리키는 행. `backup`이 `supabase db query --read-only`로 DB의 외래 키를 읽어 따라간다. 세션의 `auth.mfa_amr_claims`처럼 `user_id` 열이 없는 표가 여기에 든다. 값이 비어 있는(null) 키는 따라가지 않는다.
+- **판단할 수 없으면 백업을 남기지 않는다:** 외래 키 목록을 전부 읽지 못했을 때, 덤프에 `auth.users`나 `private.withdrawals`가 없을 때, 덤프의 표가 가리키는 표가 덤프에 없을 때 `backup`은 종료 코드 1로 끝나고 만들던 백업을 지운다. 마지막 경우는 로컬 스택에서는 생기지 않았다. 실제 프로젝트에서는 확인하지 않았다.
 - **예약:** 이 저장소는 예약을 설치하지 않는다. 배포 뒤 운영 쪽에서 `backup`을 하루 한 번 실행하도록 건다.
 
 ### 로컬 복원
@@ -159,10 +192,10 @@ shasum -a 256 androidApp/build/outputs/apk/debug/androidApp-debug.apk
 
 | 무엇 | 어디서 | 실행 |
 | --- | --- | --- |
-| 자격 증명 없음·권한·빠진 값·잘못된 ref 거부, 이 문서의 자격 증명 예시(비운 채로는 거부, 채우면 주석을 빼고 읽음), 위험한 단계와 CLI 명령 거부, 환경 변수 무시, 단계별 CLI 명령과 `--apply` 없는 실행, 올리는 설정, 비밀값 파일 권한과 출력, 호스팅 백업 명령과 탈퇴 계정 제외, 설치된 CLI에 있는 명령·플래그인지 | `scripts/supabase_hosted_test.py` (가짜 CLI) | `python3 scripts/supabase_hosted_test.py`. `SUPABASE_WORKDIR=<스택>`을 주면 `smoke` 단계를 로컬 스택에 실제로 돌린다 |
-| 서버 smoke(새 키와 이전 키) | `scripts/supabase_smoke.py` | `SUPABASE_WORKDIR=<스택> python3 scripts/supabase_smoke.py --local` |
+| 자격 증명 없음·권한·빠진 값·잘못된 ref 거부, 이 문서의 자격 증명 예시(비운 채로는 거부, 채우면 주석을 빼고 읽음), 위험한 단계와 CLI 명령 거부, 환경 변수 무시, 단계별 CLI 명령과 `--apply` 없는 실행, 올리는 설정, `config`가 보고서를 읽고 올리거나 거부하는 경우, 설치된 CLI가 가짜 Management API에 보내는 쓰기, CA 인증서 없는 Python 거부, 비밀값 파일 권한과 출력, 호스팅 백업 명령과 탈퇴 계정 제외(외래 키, id가 같은 다른 계정의 행 보존), 설치된 CLI에 있는 명령·플래그인지 | `scripts/supabase_hosted_test.py` (가짜 CLI, `config`는 설치된 CLI도) | `python3 scripts/supabase_hosted_test.py`. `SUPABASE_WORKDIR=<스택>`을 주면 `smoke` 단계를 로컬 스택에 실제로 돌린다. 이때 서비스 역할의 표 SELECT 권한을 잠시 빼서 호스팅과 같게 하고, 행 수 확인의 세 결과(0행, 행이 남음, 셀 수 없음)를 본다 |
+| 서버 smoke(새 키와 이전 키) | `scripts/supabase_smoke.py` | `SUPABASE_WORKDIR=<스택> python3 scripts/supabase_smoke.py --local`. 이전 키는 `--legacy-keys`를 붙인다 |
 | 설정 전에는 요청 없음, 202로 남은 탈퇴를 예약 작업만으로 마무리, 이후 실행은 요청 없음, 다시 설정해도 작업·Vault 항목 하나씩, 틀린 비밀값 거부 | `scripts/supabase_sweep_e2e.py` | 스택의 `supabase/functions/.env`에 `WITHDRAWAL_SWEEP_SECRET=<32자 이상>`을 넣고 스택을 시작한 뒤 `SUPABASE_WORKDIR=<스택> python3 scripts/supabase_sweep_e2e.py` |
 | 정리 함수의 권한, 설정 전 무동작, 설정 덮어쓰기, 요청에 API 키가 없는지 | `supabase/tests/database/withdrawal_sweep.test.sql` (19개) | `supabase test db` |
-| 백업 권한과 내용, 탈퇴한 계정 셋(삭제 대기, 8일째 삭제 대기, 삭제 완료)의 id·주소·사진이 백업에 없음, 다른 스택으로 복원한 뒤 모든 표의 행과 사진 바이트 비교, 복원한 계정 로그인, 손상된 백업과 두 번째 복원 거부, 6일 이상 지난 백업 삭제 | `scripts/supabase_backup_e2e.py` | `SUPABASE_WORKDIR=<원본 스택> RESTORE_WORKDIR=<빈 스택> python3 scripts/supabase_backup_e2e.py` |
+| 백업 권한과 내용, 탈퇴한 계정 셋(삭제 대기, 8일째 삭제 대기, 삭제 완료)의 주소·사진·행이 백업에 없음, 탈퇴한 계정의 id와 같은 id를 가진 다른 계정의 식물·기록·사진이 백업과 복원에 남음, 다른 스택으로 복원한 뒤 모든 표의 행과 사진 바이트 비교, 복원한 계정 로그인, 손상된 백업과 두 번째 복원 거부, 6일 이상 지난 백업 삭제 | `scripts/supabase_backup_e2e.py` | `SUPABASE_WORKDIR=<원본 스택> RESTORE_WORKDIR=<빈 스택> python3 scripts/supabase_backup_e2e.py` |
 
 모든 스크립트는 마지막 줄이 `ALL PASS`이고, 실패가 있으면 exit 1이다.

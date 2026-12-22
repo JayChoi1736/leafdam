@@ -5,7 +5,7 @@
   link         makes the project this checkout's default target
   migrations   lists what a push would apply (dry run); with --apply also pushes it
   function     deploys the delete-account function (with --apply)
-  config       shows how the project's settings differ from the ones the app relies on; with --apply pushes them
+  config       shows which of the settings the app relies on differ on the project; with --apply pushes those
   secrets      gives the function and the database a new sweep secret and schedules the sweep (with --apply)
   sweep-check  has the database call the function once and reports the answer (with --apply)
   smoke        scripts/supabase_smoke.py against the project, with throwaway accounts (with --apply)
@@ -23,17 +23,21 @@ Needs Python 3.11 or later and the Supabase CLI 3 (SUPABASE_BIN, else `supabase`
 ~/.local/bin/supabase).
 """
 import argparse
+import json
 import os
 import pathlib
 import re
 import secrets
 import shutil
+import ssl
 import stat
 import subprocess
 import sys
 import tempfile
 import time
 import tomllib
+
+import supabase_smoke
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 NAMES = ("SUPABASE_ACCESS_TOKEN", "SUPABASE_PROJECT_REF", "SUPABASE_DB_PASSWORD")
@@ -130,12 +134,16 @@ class Hosted:
         if not quiet:
             print(self.redact(done.stdout + done.stderr), end="", flush=True)
         if done.returncode != 0:
-            detail = f": {self.redact(done.stderr).strip()[-300:]}" if quiet else ""
+            said = done.stderr + (done.stdout if words[:2] == ("db", "query") else "")
+            detail = f": {self.redact(said).strip()[-300:]}" if quiet else ""
             raise RuntimeError(f"supabase {' '.join(words[:2])} failed (exit {done.returncode}){detail}")
         return done.stdout
 
     def remote(self):
         return f"--remote={self.ref}"
+
+    def read_sql(self, statement):
+        return self.cli("db", "query", statement, self.remote(), "--read-only", quiet=True)
 
 
 def hosted_config():
@@ -164,10 +172,19 @@ def private_file(directory, name, content):
     return path
 
 
+def has_ca_certificates():
+    paths = ssl.get_default_verify_paths()
+    directory = paths.capath if paths.capath and os.path.isdir(paths.capath) else None
+    return ssl.create_default_context().cert_store_stats()["x509_ca"] > 0 or bool(directory and os.listdir(directory))
+
+
 def preflight(hosted, apply):
     version = subprocess.run([supabase_bin(), "--version"], capture_output=True, text=True).stdout.strip()
     if not version.startswith("3."):
         raise Refusal(f"Supabase CLI 3 is required (found {version or 'none'}): the steps use --remote")
+    if not has_ca_certificates():
+        raise Refusal(f"{sys.executable} has no CA certificates, so the smoke step cannot verify the project's HTTPS "
+                      "certificate; set SSL_CERT_FILE to a CA bundle (macOS: /etc/ssl/cert.pem) or use another Python")
     migrations = sorted(path.name for path in (ROOT / "supabase" / "migrations").glob("*.sql"))
     config = tomllib.loads((ROOT / "supabase" / "config.toml").read_text())
     if not (ROOT / "supabase" / "functions" / FUNCTION / "index.ts").is_file():
@@ -198,15 +215,60 @@ def function(hosted, apply):
         hosted.cli("functions", "deploy", FUNCTION, hosted.remote(), "--no-verify-jwt", "--yes")
 
 
+def settings_to_push(report):
+    """What `config push` would write, from the JSON of `config diff`: {setting: (project's value,
+    this checkout's value)}. The CLI marks a setting the generated file does not declare as
+    remote_only: it is not written and is only listed. Refuses a report it cannot read, a write
+    outside HOSTED_SETTINGS and a setting of HOSTED_SETTINGS that the CLI sees as not declared."""
+    allowed = {f"{section}.{name}" for section, names in HOSTED_SETTINGS.items() for name in names}
+    try:
+        difference = json.loads(report)
+        compared = set(difference["scope"]["present"])
+        changes = {".".join(change["path"]): change for change in difference["changes"]}
+        pushed = {setting: (change.get("remote"), change["local"]) for setting, change in changes.items()
+                  if not (change["class"] == "remote_only" and change["declared"] is False)}
+        if (difference["schema_version"] != 1 or not {"auth", "storage"} <= compared
+                or not isinstance(difference["changes"], list) or len(changes) != len(difference["changes"])):
+            raise ValueError
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise Refusal("`supabase config diff` did not give the report this script reads (schema_version 1, with auth "
+                      "and storage compared); nothing is pushed. Set the values 'preflight' lists in the dashboard instead "
+                      "(docs/supabase-hosted.md)") from None
+    unmanaged = sorted(set(pushed) - allowed)
+    if unmanaged:
+        raise Refusal(f"a push would also write {', '.join(unmanaged)}, which this script does not manage; nothing is pushed")
+    left_alone = sorted(set(changes) - set(pushed))
+    if allowed & set(left_alone):
+        raise Refusal(f"the CLI does not see {', '.join(sorted(allowed & set(left_alone)))} as declared and would not write it; "
+                      "nothing is pushed. Set the values 'preflight' lists in the dashboard instead (docs/supabase-hosted.md)")
+    if left_alone:
+        print(f"{len(left_alone)} settings this script does not manage differ from the CLI's defaults and stay as they are: "
+              + ", ".join(left_alone))
+    return pushed
+
+
 def config(hosted, apply):
     with tempfile.TemporaryDirectory() as directory:
         (pathlib.Path(directory) / "supabase").mkdir()
         (pathlib.Path(directory) / "supabase" / "config.toml").write_text(hosted_config())
-        difference = hosted.cli("config", "diff", hosted.remote(), workdir=directory)
-        if LOCAL_ONLY.search(difference):
-            raise Refusal("the difference names a local-only value; nothing is pushed")
-        if apply:
+
+        def differing():
+            return settings_to_push(hosted.cli("config", "diff", hosted.remote(), "--output-format", "json",
+                                               workdir=directory, quiet=True))
+
+        pushed = differing()
+        for setting, (remote, local) in sorted(pushed.items()):
+            print(f"{setting}: {json.dumps(remote)} on the project, {json.dumps(local)} here")
+        if not pushed:
+            print("the project already has the settings the app relies on")
+        elif apply:
             hosted.cli("config", "push", hosted.remote(), "--yes", workdir=directory)
+            try:
+                still = differing()
+            except Refusal:
+                raise RuntimeError("the push ran, but the difference could not be read afterwards; run 'config' again") from None
+            if still:
+                raise RuntimeError(f"after the push the project still differs in: {', '.join(sorted(still))}")
 
 
 def set_secrets(hosted, apply):
@@ -254,17 +316,15 @@ def smoke(hosted, apply, expect_empty=False):
     local_stack = os.environ.get("LEAFDAM_SMOKE_LOCAL_STACK_URL")
     if local_stack and not re.match(r"http://(127\.0\.0\.1|localhost)(:\d+)?/?$", local_stack):
         raise Refusal("LEAFDAM_SMOKE_LOCAL_STACK_URL may only name a local stack; the project's keys go nowhere else")
+    if not local_stack and not has_ca_certificates():
+        raise Refusal(f"{sys.executable} has no CA certificates; set SSL_CERT_FILE to a CA bundle or use another Python")
     keys = hosted.cli("projects", "api-keys", hosted.remote(), "--reveal", "--output-format", "json", quiet=True)
-    env = {name: value for name, value in os.environ.items() if not name.startswith("SUPABASE_")}
-    env["LEAFDAM_API_URL"] = local_stack or f"https://{hosted.ref}.supabase.co"
-    command = [sys.executable, str(ROOT / "scripts" / "supabase_smoke.py"), "--keys-from-stdin"]
-    with subprocess.Popen(command + (["--expect-empty"] if expect_empty else []), env=env, text=True,
-                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as run:
-        run.stdin.write(keys)
-        run.stdin.close()
-        for line in run.stdout:
-            print(hosted.redact(line), end="", flush=True)
-    if run.returncode != 0:
+    client_key, service_key = supabase_smoke.client_and_service_keys(keys)
+    if not client_key or not service_key:
+        raise RuntimeError("the project's publishable and secret keys could not be read")
+    hosted.secrets += [client_key, service_key]
+    server = supabase_smoke.Server(local_stack or f"https://{hosted.ref}.supabase.co", client_key, service_key, hosted.read_sql)
+    if supabase_smoke.smoke(server, expect_empty, emit=lambda line: print(hosted.redact(line), flush=True)):
         raise RuntimeError("the smoke test failed")
 
 

@@ -6,14 +6,16 @@ mail is sent. Account A signs in on two devices and syncs a plant, a growth reco
 account B cannot read any of it; a signed photo URL opens and then expires; A deletes its account,
 the other device is refused on its next request, and A's rows, photo object and auth user are gone.
 Both accounts and their objects are removed at the end, also after a failure. With --expect-empty
-every table, the bucket and the user list must then be empty (a server without real users).
+every account table, the bucket and the user list must then be empty (a server without real users).
 
-Reads LEAFDAM_API_URL, LEAFDAM_PUBLISHABLE_KEY and LEAFDAM_SECRET_KEY (or the legacy anon and
-service_role keys) from the environment. With --keys-from-stdin the two keys come from the JSON of
-`supabase projects api-keys --reveal` on standard input instead. With --local the URL and keys are
-those of the local stack (`supabase status`; SUPABASE_WORKDIR names a stack configured in another
-directory). Never prints a key, password or token. One line per check; exit 1 when a check failed.
-Python standard library only.
+Rows are counted as read-only SQL, not through the Data API: on a hosted project the service
+role may have no SELECT on the tables. A count that cannot be read fails its check as
+"not verified", apart from "rows left".
+
+--local tests the local stack with its URL and keys (`supabase status`; SUPABASE_WORKDIR names a
+stack configured in another directory); --legacy-keys uses its anon and service_role keys. The
+hosted project is tested by `scripts/supabase_hosted.py smoke`. Never prints a key, password or
+token. One line per check; exit 1 when a check failed. Python standard library only.
 """
 import argparse
 import base64
@@ -37,23 +39,32 @@ STAMP = "2026-12-21T09:00:00+09:00"
 
 
 class Checks:
-    def __init__(self):
+    def __init__(self, emit=print):
         self.total = self.failed = 0
+        self.emit = emit
 
     def check(self, name, ok, detail=""):
         """Records one check and returns ok. The detail (never a credential) shows on failure."""
         self.total += 1
         self.failed += not ok
-        print(("PASS " if ok else "FAIL ") + name + (f"  [{detail}]" if detail and not ok else ""))
+        self.emit(("PASS " if ok else "FAIL ") + name + (f"  [{detail}]" if detail and not ok else ""))
         return bool(ok)
 
     def need(self, name, ok, detail=""):
         if not self.check(name, ok, detail):
             raise SystemExit(1)
 
+    def no_rows(self, name, read_counts):
+        try:
+            counts = read_counts()
+        except RuntimeError as error:
+            return self.check(name, False, f"not verified, the rows could not be read: {error}")
+        left = {table: count for table, count in counts.items() if count}
+        return self.check(name, not left, f"rows left: {left}")
+
     def finish(self):
-        print(f"{self.total - self.failed}/{self.total} checks passed")
-        print("ALL PASS" if self.failed == 0 else f"{self.failed} FAILED")
+        self.emit(f"{self.total - self.failed}/{self.total} checks passed")
+        self.emit("ALL PASS" if self.failed == 0 else f"{self.failed} FAILED")
         return 1 if self.failed else 0
 
 
@@ -85,10 +96,12 @@ def message(text):
 
 
 class Server:
-    def __init__(self, api, client_key, service_key, email_domain="leafdam.test"):
+    def __init__(self, api, client_key, service_key, read_sql):
+        """read_sql(statement) returns the output of a read-only SQL statement run on the server's
+        database, or raises RuntimeError."""
         self.api, self.client_key, self.service_key = api.rstrip("/"), client_key, service_key
         self.rest, self.storage = f"{self.api}/rest/v1", f"{self.api}/storage/v1"
-        self.email_domain = email_domain
+        self.read_sql = read_sql
         self.password = secrets.token_urlsafe(18)
         self.created_user_ids = []
 
@@ -108,11 +121,13 @@ class Server:
                 return response.status, response.read()
         except urllib.error.HTTPError as error:
             return error.code, error.read()
+        except OSError as error:
+            raise RuntimeError(f"the server cannot be reached: {getattr(error, 'reason', error)}") from None
 
     def create_account(self, who, user_id=None):
         """A confirmed account through the admin API (no mail), with the given id if any.
         Returns (email, user id)."""
-        email = f"smoke-{who}-{uuid.uuid4().hex[:10]}@{self.email_domain}"
+        email = f"smoke-{who}-{uuid.uuid4().hex[:10]}@leafdam.test"
         status, text = self.call("POST", f"{self.api}/auth/v1/admin/users", service=True,
                                  body={"email": email, "password": self.password, "email_confirm": True}
                                  | ({"id": user_id} if user_id else {}))
@@ -169,24 +184,28 @@ class Server:
                                  body={"prefix": f"{user_id}/", "limit": 1000})
         return [f"{user_id}/{entry['name']}" for entry in json.loads(text)] if status == 200 else None
 
-    def tables(self):
-        status, text = self.call("GET", f"{self.rest}/", service=True)
-        return sorted(json.loads(text).get("definitions", {})) if status == 200 else []
-
-    def row_count(self, table, user_id=None):
-        query = "select=user_id" + (f"&user_id=eq.{user_id}" if user_id else "")
-        request = urllib.request.Request(
-            f"{self.rest}/{table}?{query}", method="HEAD",
-            headers={"apikey": self.service_key, "Authorization": f"Bearer {self.service_key}",
-                     "Prefer": "count=exact", "Range": "0-0"})
-        try:
-            with urllib.request.urlopen(request, timeout=60) as response:
-                return int(response.headers["Content-Range"].rsplit("/", 1)[1])
-        except (urllib.error.HTTPError, KeyError, ValueError, IndexError):
-            return None
+    def row_counts(self, user_id=None):
+        """{schema.table: rows} for every public and private table with a user_id column: the
+        rows of one account, or all rows. Raises RuntimeError when they cannot be read, also
+        when the answer does not hold every table."""
+        count = "select count(*) as n from %I.%I" + (f" where user_id = '{uuid.UUID(user_id)}'" if user_id else "")
+        output = self.read_sql(
+            "select 'LEAFDAM_ROWS ' || n.nspname || '.' || r.relname || ' ' || (xpath('/row/n/text()', "
+            f"query_to_xml(format($count${count}$count$, n.nspname, r.relname), false, true, '')))[1]::text "
+            "|| ' of ' || count(*) over () as rows "
+            "from pg_attribute a join pg_class r on r.oid = a.attrelid join pg_namespace n on n.oid = r.relnamespace "
+            "where a.attname = 'user_id' and not a.attisdropped and r.relkind = 'r' and n.nspname in ('public', 'private')")
+        answers = re.findall(r"LEAFDAM_ROWS (\S+) (\d+) of (\d+)", output)
+        counts = {table: int(rows) for table, rows, _ in answers}
+        if not counts or {int(tables) for _, _, tables in answers} != {len(counts)}:
+            raise RuntimeError(f"the answer holds {len(counts)} tables and is not complete")
+        return counts
 
     def user_exists(self, user_id):
-        return self.call("GET", f"{self.api}/auth/v1/admin/users/{user_id}", service=True)[0] == 200
+        status = self.call("GET", f"{self.api}/auth/v1/admin/users/{user_id}", service=True)[0]
+        if status not in (200, 404):
+            raise RuntimeError(f"the auth user could not be read (HTTP {status})")
+        return status == 200
 
     def remove_accounts(self):
         clean = True
@@ -209,9 +228,11 @@ class LocalStack:
         self.env = {k: v.strip().strip('"') for k, v in (line.split("=", 1) for line in status.splitlines() if "=" in line)}
         self.project = re.search(r'^project_id = "([^"]+)"', (self.workdir / "supabase" / "config.toml").read_text(), re.M).group(1)
 
-    def server(self):
+    def server(self, legacy_keys=False):
         env = self.env
-        return Server(env["API_URL"], env.get("PUBLISHABLE_KEY") or env["ANON_KEY"], env.get("SECRET_KEY") or env["SERVICE_ROLE_KEY"])
+        new_keys = not legacy_keys and env.get("PUBLISHABLE_KEY") and env.get("SECRET_KEY")
+        client_key, service_key = (env["PUBLISHABLE_KEY"], env["SECRET_KEY"]) if new_keys else (env["ANON_KEY"], env["SERVICE_ROLE_KEY"])
+        return Server(env["API_URL"], client_key, service_key, self.sql)
 
     def sql(self, statement, user="postgres"):
         out = subprocess.run(["docker", "exec", "-i", f"supabase_db_{self.project}", "psql", "-U", user, "-d", "postgres",
@@ -264,6 +285,13 @@ def run(server, checks, expect_empty):
     status, own = server.read_own(y["access_token"])
     checks.check("A syncs a plant, a growth record and a photo and reads them back",
                  status == 200 and len(own["plants"]) == 1 and len(own["growth_photos"]) == 1, f"HTTP {status}")
+    try:
+        counted = server.row_counts(a_id)
+    except RuntimeError as error:
+        counted = f"not verified, the rows could not be read: {error}"
+    checks.check("read-only SQL counts A's plant, growth record and photo rows",
+                 isinstance(counted, dict) and [counted.get(f"public.{table}") for table in ("plants", "growth_records", "growth_photos")] == [1, 1, 1],
+                 str(counted))
     status, text = server.call("GET", f"{server.storage}/object/authenticated/{BUCKET}/{path}", x["access_token"])
     checks.check("A's other device downloads the same photo bytes", status == 200 and text == photo, f"HTTP {status}")
 
@@ -299,50 +327,48 @@ def run(server, checks, expect_empty):
     checks.check("A's other device is refused on its next request (401 account_deleted)",
                  status == 401 and message(text) == "account_deleted", f"HTTP {status}")
     checks.check("A cannot sign in again", server.sign_in(a_email) is None)
-    left = {table: server.row_count(table, a_id) for table in server.tables()}
-    checks.check("no row of A is left in any table", left != {} and all(count == 0 for count in left.values()), str(left))
+    checks.no_rows("no row of A is left in any table", lambda: server.row_counts(a_id))
     checks.check("no photo object of A is left", server.objects(a_id) == [], str(server.objects(a_id)))
     checks.check("A's auth user is gone", not server.user_exists(a_id))
     checks.check("B is untouched", only_bs_plant())
 
     checks.check("the test accounts and their objects are removed", server.remove_accounts())
     if expect_empty:
-        counts = {table: server.row_count(table) for table in server.tables()}
-        checks.check("every table is empty", counts != {} and all(count == 0 for count in counts.values()), str(counts))
+        checks.no_rows("every account table is empty", server.row_counts)
         status, text = server.call("POST", f"{server.storage}/object/list/{BUCKET}", service=True, body={"prefix": "", "limit": 10})
         checks.check("the photo bucket is empty", status == 200 and json.loads(text) == [], f"HTTP {status}")
         status, text = server.call("GET", f"{server.api}/auth/v1/admin/users?per_page=1", service=True)
         checks.check("no auth user is left", status == 200 and json.loads(text).get("users") == [], f"HTTP {status}")
 
 
+def smoke(server, expect_empty, emit=print):
+    """Runs the checks until one that the rest depend on fails, removes the test accounts and
+    returns 1 when a check failed, else 0."""
+    checks = Checks(emit)
+    try:
+        run(server, checks, expect_empty)
+    except SystemExit:
+        pass
+    except Exception as error:
+        checks.check("the run finishes", False, f"{type(error).__name__}: {error}")
+    try:
+        removed = not server.created_user_ids or server.remove_accounts()
+    except Exception:
+        removed = False
+    if not removed:
+        checks.check("the test accounts and their objects are removed after a failure", False)
+    return checks.finish()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--keys-from-stdin", action="store_true",
-                        help="read the keys from `supabase projects api-keys --reveal` JSON on standard input")
-    parser.add_argument("--expect-empty", action="store_true", help="afterwards every table, the bucket and the user list must be empty")
     parser.add_argument("--local", action="store_true", help="test the local stack (SUPABASE_WORKDIR, else this checkout)")
+    parser.add_argument("--legacy-keys", action="store_true", help="use the local stack's anon and service_role keys")
+    parser.add_argument("--expect-empty", action="store_true", help="afterwards every account table, the bucket and the user list must be empty")
     args = parser.parse_args()
-    if args.local:
-        server = LocalStack().server()
-    else:
-        api = os.environ.get("LEAFDAM_API_URL", "")
-        if args.keys_from_stdin:
-            client_key, service_key = client_and_service_keys(sys.stdin.read())
-        else:
-            client_key, service_key = os.environ.get("LEAFDAM_PUBLISHABLE_KEY"), os.environ.get("LEAFDAM_SECRET_KEY")
-        if not api or not client_key or not service_key:
-            sys.exit("smoke: the server URL (LEAFDAM_API_URL) and both keys are required")
-        server = Server(api, client_key, service_key, os.environ.get("LEAFDAM_SMOKE_EMAIL_DOMAIN", "leafdam.test"))
-
-    checks = Checks()
-    try:
-        run(server, checks, args.expect_empty)
-    except RuntimeError as error:
-        checks.check("the run finishes", False, str(error))
-    finally:
-        if server.created_user_ids and not server.remove_accounts():
-            checks.check("the test accounts and their objects are removed after a failure", False)
-    sys.exit(checks.finish())
+    if not args.local:
+        sys.exit("smoke: pass --local for the local stack; the hosted project is tested by scripts/supabase_hosted.py smoke")
+    sys.exit(smoke(LocalStack().server(args.legacy_keys), args.expect_empty))
 
 
 if __name__ == "__main__":
