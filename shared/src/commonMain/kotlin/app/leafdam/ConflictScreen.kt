@@ -1,6 +1,5 @@
 package app.leafdam
 
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -11,7 +10,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import app.leafdam.data.ConflictChoice
 import app.leafdam.data.DeleteChoice
 import app.leafdam.data.DeleteConflict
@@ -84,32 +82,35 @@ internal fun ConflictScreen(
 
     ScreenColumn {
         Title(CONFLICT_SCREEN_TITLE)
-        (plant?.name ?: deletions?.firstOrNull()?.plantName)?.let { BasicText(it, style = BodyStyle.copy(fontWeight = FontWeight.Bold)) }
-        if (!list.isNullOrEmpty()) BasicText(CONFLICT_SCREEN_INTRO, style = SecondaryStyle)
-        message?.let { BasicText(it, Modifier.testTag("conflict-message"), style = ErrorStyle) }
+        (plant?.name ?: deletions?.firstOrNull()?.plantName)?.let { AppText(it, role = TextRole.Strong) }
+        if (!list.isNullOrEmpty()) AppText(CONFLICT_SCREEN_INTRO, role = TextRole.Supporting)
+        message?.let {
+            AppText(it, Modifier.testTag("conflict-message"), if (it == MESSAGE_SAVE_FAILED) TextRole.Error else TextRole.Supporting)
+        }
         if (list != null && deletions != null) {
-            if (list.isEmpty() && deletions.isEmpty()) BasicText(CONFLICTS_NONE, Modifier.testTag("conflicts-none"), style = SecondaryStyle)
+            if (list.isEmpty() && deletions.isEmpty()) AppText(CONFLICTS_NONE, Modifier.testTag("conflicts-none"), TextRole.Supporting)
             list.forEachIndexed { index, conflict ->
                 Section(conflictRecordLabel(conflict.mine))
-                BasicText(
-                    "이 기기 값: ${conflictValueText(conflict.mine, today.zone)}",
-                    Modifier.testTag("conflict-mine-$index"),
-                    style = BodyStyle,
-                )
-                BasicText(
-                    "다른 기기 값: ${conflictValueText(conflict.theirs, today.zone)}",
-                    Modifier.testTag("conflict-theirs-$index"),
-                    style = BodyStyle,
-                )
-                ActionButton("이 기기 값 사용", "keep-mine-$index", enabled = !busy) { pick { conflicts.resolve(conflict, ConflictChoice.MINE) } }
-                ActionButton("다른 기기 값 사용", "take-theirs-$index", enabled = !busy) { pick { conflicts.resolve(conflict, ConflictChoice.THEIRS) } }
+                ComparedValue("이 기기: ${conflictValueText(conflict.mine, today.zone)}", "conflict-mine-$index")
+                ComparedValue("다른 기기: ${conflictValueText(conflict.theirs, today.zone)}", "conflict-theirs-$index")
+                ActionButton("이 기기 값 남기기", "keep-mine-$index", enabled = !busy, style = ButtonStyle.Outlined) {
+                    pick { conflicts.resolve(conflict, ConflictChoice.MINE) }
+                }
+                ActionButton("다른 기기 값 남기기", "take-theirs-$index", enabled = !busy, style = ButtonStyle.Outlined) {
+                    pick { conflicts.resolve(conflict, ConflictChoice.THEIRS) }
+                }
             }
             deletions.forEachIndexed { index, conflict ->
                 Section(deleteConflictTitle(conflict.kind))
-                BasicText(deleteConflictText(conflict, today.zone), Modifier.testTag("deletion-$index"), style = BodyStyle)
-                BasicText(deleteConflictHint(conflict.kind), style = SecondaryStyle)
+                AppText(deleteConflictText(conflict, today.zone), Modifier.testTag("deletion-$index"))
+                AppText(deleteConflictHint(conflict.kind), role = TextRole.Supporting)
                 for ((choice, tag) in listOf(DeleteChoice.KEEP to "deletion-keep-$index", DeleteChoice.DELETE to "deletion-delete-$index")) {
-                    ActionButton(deleteChoiceLabel(conflict.kind, choice), tag, enabled = !busy) {
+                    val style = when {
+                        choice == DeleteChoice.DELETE -> ButtonStyle.Destructive
+                        index == 0 -> ButtonStyle.Filled
+                        else -> ButtonStyle.Outlined
+                    }
+                    ActionButton(deleteChoiceLabel(conflict.kind, choice), tag, enabled = !busy, style = style) {
                         pick {
                             deletes.resolve(conflict, choice)?.also { dropped -> dropped.forEach { photos.delete(it) } } != null
                         }
@@ -117,6 +118,7 @@ internal fun ConflictScreen(
                 }
             }
         }
-        ActionButton("돌아가기", "dismiss") { navigator.back() }
+        val nothingToPick = list == null || deletions == null || (list.isEmpty() && deletions.isEmpty())
+        ActionButton("돌아가기", "dismiss", style = if (nothingToPick) ButtonStyle.Filled else ButtonStyle.Text) { navigator.back() }
     }
 }

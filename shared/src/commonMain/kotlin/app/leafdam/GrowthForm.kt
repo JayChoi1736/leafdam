@@ -1,7 +1,5 @@
 package app.leafdam
 
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -64,7 +62,7 @@ internal fun GrowthForm(
     if (data.plant == null || (recordId != null && saved == null)) {
         ScreenColumn {
             Title("성장 기록을 찾을 수 없어요")
-            ActionButton("돌아가기", "dismiss") { navigator.back() }
+            ActionButton("돌아가기", "dismiss", style = ButtonStyle.Filled) { navigator.back() }
         }
         return
     }
@@ -101,7 +99,7 @@ internal fun GrowthForm(
 
     ScreenColumn {
         Title(if (saved == null) "성장 기록 쓰기" else "성장 기록 수정")
-        BasicText(data.plant.name, Modifier.testTag("growth-plant"), style = BodyStyle)
+        AppText(data.plant.name, Modifier.testTag("growth-plant"))
         LabeledField("날짜 (연-월-일)", date, "growth-date", dateError) {
             date = it
             dateError = null
@@ -112,11 +110,11 @@ internal fun GrowthForm(
         }
         Section("사진")
         if (photo == null) {
-            BasicText("사진 없음", Modifier.testTag("growth-no-photo"), style = SecondaryStyle)
+            AppText("사진 없음", Modifier.testTag("growth-no-photo"), TextRole.Supporting)
         } else {
             PhotoView(photos, photo.id, "고른 사진", "growth-form-photo")
         }
-        message?.let { BasicText(it, Modifier.testTag("growth-message"), style = ErrorStyle) }
+        message?.let { AppText(it, Modifier.testTag("growth-message"), TextRole.Error) }
         ActionButton(if (photo == null) "사진 고르기" else "사진 바꾸기", "pick-photo", enabled = !busy) {
             if (busy) return@ActionButton
             message = null
@@ -130,7 +128,7 @@ internal fun GrowthForm(
                 scope.launch { discardIfUnsaved(photo) }
             }
         }
-        ActionButton("저장", "save", enabled = !busy, primary = true) {
+        ActionButton("저장", "save", enabled = !busy, style = ButtonStyle.Filled) {
             if (busy) return@ActionButton // a second tap before recomposition must not save twice
             val result = parseGrowthInput(date, memo, hasPhoto = photo != null, todayEpochDay = clock.todayEpochDay())
             dateError = result.dateError

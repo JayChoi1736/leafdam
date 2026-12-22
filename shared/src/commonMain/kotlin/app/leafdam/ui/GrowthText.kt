@@ -10,11 +10,11 @@ const val ERROR_GROWTH_FUTURE = "오늘 이후 날짜는 기록할 수 없어요
 const val ERROR_GROWTH_EMPTY = "메모를 쓰거나 사진을 골라 주세요."
 const val ERROR_GROWTH_MEMO_LONG = "메모는 ${MAX_GROWTH_MEMO_LENGTH}자까지 쓸 수 있어요."
 const val MESSAGE_PHOTO_DENIED = "사진에 접근할 수 없어요. 메모는 그대로 저장할 수 있어요."
-const val MESSAGE_PHOTO_UNREADABLE = "사진을 읽지 못했어요. 다른 사진을 고르거나 메모만 저장할 수 있어요."
-const val MESSAGE_PHOTO_TOO_LARGE = "사진이 너무 커요(최대 20MB). 다른 사진을 고르거나 메모만 저장할 수 있어요."
+const val MESSAGE_PHOTO_UNREADABLE = "사진을 읽지 못했어요. 다른 사진을 고르거나 메모만 저장해 주세요."
+const val MESSAGE_PHOTO_TOO_LARGE = "사진이 너무 커요(최대 20MB). 다른 사진을 고르거나 메모만 저장해 주세요."
 const val MESSAGE_PHOTO_LOST = "고른 사진을 더 이상 찾을 수 없어요. 사진을 다시 고르거나 빼고 저장해 주세요."
 const val MESSAGE_PHOTO_MISSING = "사진 파일을 열 수 없어요. 기록은 그대로예요."
-const val MESSAGE_PHOTO_NOT_FETCHED = "다른 기기의 사진을 아직 받지 못했어요. 연결되면 받아요. 기록은 그대로예요."
+const val MESSAGE_PHOTO_NOT_FETCHED = "연결되면 다른 기기의 사진을 받아요. 기록은 그대로예요."
 
 /** A valid growth form: the chosen date and the trimmed memo. */
 data class GrowthInput(val epochDay: Long, val memo: String)

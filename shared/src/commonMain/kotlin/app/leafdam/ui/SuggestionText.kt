@@ -8,9 +8,9 @@ import app.leafdam.schedule.SuggestionBasis
 
 // Texts of docs/care-suggestions.md.
 
-const val SUGGESTION_INTRO = "지금 흙 상태를 골라 주세요. 계절과 최근 완료 간격을 함께 보고 주기 변경을 제안해요. 승인하기 전에는 일정이 바뀌지 않아요."
-const val SUGGESTIONS_NONE = "지금 상태로는 바꿀 주기가 없어요."
-const val SUGGESTIONS_NO_SCHEDULE = "일정이 있어야 제안할 수 있어요. 식물 상세에서 물주기·비료·분갈이 일정을 먼저 설정해 주세요."
+const val SUGGESTION_INTRO = "흙 상태를 골라 주세요. 계절과 최근 관리 간격을 함께 살펴 주기를 제안해요. 승인하기 전에는 일정이 바뀌지 않아요."
+const val SUGGESTIONS_NONE = "바꿀 주기가 없어요."
+const val SUGGESTIONS_NO_SCHEDULE = "식물 상세에서 물주기·비료·분갈이 일정을 먼저 설정해 주세요."
 
 /** What the screens call the schedule [kind] changes. */
 fun scheduleKindLabel(kind: ScheduleKind): String = when (kind) {

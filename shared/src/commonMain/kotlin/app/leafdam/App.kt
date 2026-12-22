@@ -5,8 +5,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -19,7 +19,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import app.leafdam.auth.Accounts
 import app.leafdam.auth.GoogleIdTokens
@@ -67,7 +66,7 @@ class AppClock(val nowMillis: () -> Long, val zone: () -> TimeZone) {
     }
 }
 
-const val MESSAGE_NOTIFICATIONS_BLOCKED = "알림이 꺼져 있어 물주기 알림을 보낼 수 없어요. 오늘 할 일은 앱에서 계속 확인할 수 있어요."
+const val MESSAGE_NOTIFICATIONS_BLOCKED = "물주기 알림이 꺼져 있어요. 오늘 할 일은 앱에서 확인할 수 있어요."
 
 /**
  * Watering reminders as the screens see them (NP-1); the activity owns the Android side.
@@ -246,74 +245,76 @@ fun App(
         }
         shownPartition = now
     }
-    Box(
-        modifier = Modifier.fillMaxSize().background(Color.White).windowInsetsPadding(WindowInsets.safeDrawing)
-            .testTag(APP_ROOT_TAG),
-    ) {
-        val screen = navigator.current
-        if (screen == Screen.Account) {
-            AccountScreen(
-                accounts, google, navigator, partitions, unsent, forgetDeleted,
-                exports, exportFileName(LocalDate.fromEpochDays(today.epochDay)),
-            )
-            return@Box
-        }
-        // A switch reached the screen: nothing of the last partition's screens is drawn again.
-        if (partition != null && shownPartition != null && partition != shownPartition) return@Box
-        key(switches) {
-            when (screen) {
-                Screen.Home -> HomeScreen(
-                    plants, schedules, watering, care, deletes, clock, refreshKey, today, navigator, notifications, accounts, sync, forgetDeleted,
+    LeafdamTheme {
+        Box(
+            modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).windowInsetsPadding(WindowInsets.safeDrawing)
+                .testTag(APP_ROOT_TAG),
+        ) {
+            val screen = navigator.current
+            if (screen == Screen.Account) {
+                AccountScreen(
+                    accounts, google, navigator, partitions, unsent, forgetDeleted,
+                    exports, exportFileName(LocalDate.fromEpochDays(today.epochDay)),
                 )
-                Screen.AddPlant -> PlantForm(
-                    title = "식물 추가",
-                    initial = null,
-                    onSave = { plants.add(it.name, it.location) },
-                    navigator = navigator,
-                )
-                is Screen.PlantDetail -> PlantDetailScreen(
-                    screen.plantId, plants, schedules, watering, care, growth, conflicts, deletes, photos, refreshKey, today, navigator, sync,
-                    unsent, clock,
-                )
-                is Screen.EditPlant -> {
-                    val plant = produceState<Plant?>(null, screen.plantId) { value = plants.get(screen.plantId) }.value
-                    if (plant != null) {
-                        PlantForm(
-                            title = "이름·장소 수정",
-                            initial = plant,
-                            onSave = { plants.update(plant.copy(name = it.name, location = it.location)) },
-                            navigator = navigator,
-                        )
+                return@Box
+            }
+            // A switch reached the screen: nothing of the last partition's screens is drawn again.
+            if (partition != null && shownPartition != null && partition != shownPartition) return@Box
+            key(switches) {
+                when (screen) {
+                    Screen.Home -> HomeScreen(
+                        plants, schedules, watering, care, deletes, clock, refreshKey, today, navigator, notifications, accounts, sync, forgetDeleted,
+                    )
+                    Screen.AddPlant -> PlantForm(
+                        title = "식물 추가",
+                        initial = null,
+                        onSave = { plants.add(it.name, it.location) },
+                        navigator = navigator,
+                    )
+                    is Screen.PlantDetail -> PlantDetailScreen(
+                        screen.plantId, plants, schedules, watering, care, growth, conflicts, deletes, photos, refreshKey, today, navigator, sync,
+                        unsent, clock,
+                    )
+                    is Screen.EditPlant -> {
+                        val plant = produceState<Plant?>(null, screen.plantId) { value = plants.get(screen.plantId) }.value
+                        if (plant != null) {
+                            PlantForm(
+                                title = "이름·장소 수정",
+                                initial = plant,
+                                onSave = { plants.update(plant.copy(name = it.name, location = it.location)) },
+                                navigator = navigator,
+                            )
+                        }
                     }
+                    is Screen.EditSchedule -> ScheduleForm(
+                        screen.plantId,
+                        label = "물주기",
+                        maxDays = MAX_SCHEDULE_DAYS,
+                        load = {
+                            val saved = schedules.scheduleFor(screen.plantId)
+                            ScheduleFormData(plants.get(screen.plantId), saved?.intervalDays, saved?.nextDueEpochDay)
+                        },
+                        save = { interval, nextDue -> schedules.save(WateringSchedule(screen.plantId, interval, nextDue)) },
+                        clock, today, navigator, notifications.onScheduleSaved,
+                    )
+                    // No reminders for these yet: today's list shows them (docs/care-schedules.md).
+                    is Screen.EditCareSchedule -> ScheduleForm(
+                        screen.plantId,
+                        label = careLabel(screen.type),
+                        maxDays = screen.type.maxIntervalDays,
+                        load = {
+                            val saved = care.scheduleFor(screen.plantId, screen.type)
+                            ScheduleFormData(plants.get(screen.plantId), saved?.intervalDays, saved?.nextDueEpochDay)
+                        },
+                        save = { interval, nextDue -> care.saveSchedule(CareSchedule(screen.plantId, screen.type, interval, nextDue)) },
+                        clock, today, navigator, onSaved = {},
+                    )
+                    is Screen.EditEvent -> EditEventScreen(screen.plantId, plants, schedules, watering, clock, today, navigator)
+                    is Screen.EditGrowth -> GrowthForm(screen.plantId, screen.recordId, plants, growth, photos, clock, navigator)
+                    is Screen.Conflicts -> ConflictScreen(screen.plantId, plants, conflicts, deletes, photos, today, navigator)
+                    is Screen.Suggestions -> SuggestionScreen(screen.plantId, plants, schedules, watering, care, refreshKey, today, navigator)
+                    Screen.Account -> Unit
                 }
-                is Screen.EditSchedule -> ScheduleForm(
-                    screen.plantId,
-                    label = "물주기",
-                    maxDays = MAX_SCHEDULE_DAYS,
-                    load = {
-                        val saved = schedules.scheduleFor(screen.plantId)
-                        ScheduleFormData(plants.get(screen.plantId), saved?.intervalDays, saved?.nextDueEpochDay)
-                    },
-                    save = { interval, nextDue -> schedules.save(WateringSchedule(screen.plantId, interval, nextDue)) },
-                    clock, today, navigator, notifications.onScheduleSaved,
-                )
-                // No reminders for these yet: today's list shows them (docs/care-schedules.md).
-                is Screen.EditCareSchedule -> ScheduleForm(
-                    screen.plantId,
-                    label = careLabel(screen.type),
-                    maxDays = screen.type.maxIntervalDays,
-                    load = {
-                        val saved = care.scheduleFor(screen.plantId, screen.type)
-                        ScheduleFormData(plants.get(screen.plantId), saved?.intervalDays, saved?.nextDueEpochDay)
-                    },
-                    save = { interval, nextDue -> care.saveSchedule(CareSchedule(screen.plantId, screen.type, interval, nextDue)) },
-                    clock, today, navigator, onSaved = {},
-                )
-                is Screen.EditEvent -> EditEventScreen(screen.plantId, plants, schedules, watering, clock, today, navigator)
-                is Screen.EditGrowth -> GrowthForm(screen.plantId, screen.recordId, plants, growth, photos, clock, navigator)
-                is Screen.Conflicts -> ConflictScreen(screen.plantId, plants, conflicts, deletes, photos, today, navigator)
-                is Screen.Suggestions -> SuggestionScreen(screen.plantId, plants, schedules, watering, care, refreshKey, today, navigator)
-                Screen.Account -> Unit
             }
         }
     }

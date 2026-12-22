@@ -1,15 +1,10 @@
 package app.leafdam
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -19,8 +14,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
 import app.leafdam.auth.AccountState
 import app.leafdam.auth.Accounts
 import app.leafdam.data.CareRepository
@@ -60,6 +53,9 @@ import kotlinx.coroutines.launch
 
 private data class HomeData(val plants: List<Plant>, val schedules: List<WateringSchedule>, val careSchedules: List<CareSchedule>)
 
+/** Which action gets the screen's one filled button; the first that applies, in this order. */
+private enum class HomeEmphasis { REAUTH, WATERING, CARE, ADD_PLANT }
+
 @Composable
 internal fun HomeScreen(
     plants: PlantRepository,
@@ -86,6 +82,7 @@ internal fun HomeScreen(
     // Plants deleted here whose deletion met another device's change: they are gone from the list,
     // so they are reached from here (CF-2). Read again whenever the queue changes.
     val heldDeletes = produceState(emptyList<DeleteConflict>(), refreshKey, reload, sync) { value = deletes.deletedPlants() }.value
+    val accountState = accounts?.state?.collectAsState()?.value
 
     fun close(task: TodayTask, kind: WateringEventKind) {
         if (busy) return // a second tap before the first write finishes is dropped here; the store drops the rest
@@ -129,95 +126,111 @@ internal fun HomeScreen(
     }
 
     ScreenColumn {
-        Title(APP_NAME)
+        Brand(heading = true)
         accounts?.let { AccountSummary(it, navigator, forgetDeleted) }
         if (data == null) return@ScreenColumn
         // WD-7: recomputed from the loaded rows as soon as today changes, with no reload.
         val tasks = todayTasks(data.plants, data.schedules, today.epochDay)
         val careTasks = todayCareTasks(data.plants, data.careSchedules, today.epochDay)
         val scheduleOf = data.schedules.associateBy { it.plantId }
-        message?.let { BasicText(it, Modifier.testTag("action-message"), style = BodyStyle) }
+        val emphasis = when {
+            accountState is AccountState.ReauthRequired -> HomeEmphasis.REAUTH
+            tasks.isNotEmpty() -> HomeEmphasis.WATERING
+            careTasks.isNotEmpty() -> HomeEmphasis.CARE
+            else -> HomeEmphasis.ADD_PLANT
+        }
+        message?.let { AppText(it, Modifier.testTag("action-message")) }
         // N-1: the notice sits above today's list and never replaces it.
         if (notifications.blocked && data.schedules.isNotEmpty()) {
-            BasicText(MESSAGE_NOTIFICATIONS_BLOCKED, Modifier.testTag("notifications-blocked"), style = ErrorStyle)
+            AppText(MESSAGE_NOTIFICATIONS_BLOCKED, Modifier.testTag("notifications-blocked"), TextRole.Supporting)
             ActionButton("알림 설정 열기", "notification-settings", onClick = notifications.onOpenSettings)
         }
-        Section("오늘 할 일 · ${formatEpochDay(today.epochDay)}")
+        Section("오늘 할 일", detail = formatEpochDay(today.epochDay))
         if (tasks.isEmpty()) {
-            BasicText("오늘 물 줄 식물이 없어요.", Modifier.testTag("today-empty"), style = SecondaryStyle)
+            AppText("오늘 물 줄 식물이 없어요.", Modifier.testTag("today-empty"), TextRole.Supporting)
         }
-        tasks.forEach { task ->
+        tasks.forEachIndexed { index, task ->
             val due = task.schedule.nextDueEpochDay
             val overdue = task.status == DueStatus.OVERDUE
-            Card("today-item-${task.plant.id}", onClick = { navigator.open(Screen.PlantDetail(task.plant.id)) }) {
-                BasicText(task.plant.name, style = BodyStyle.copy(fontWeight = FontWeight.Bold))
-                BasicText(
-                    "물주기 ${if (overdue) "연체" else "오늘"} · ${formatEpochDay(due)} (${relativeDueLabel(due, today.epochDay)})",
-                    style = if (overdue) ErrorStyle else BodyStyle,
-                )
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for ((kind, tag) in listOf(COMPLETED to "done", SNOOZED to "snooze", SKIPPED to "skip")) {
-                    ActionButton(
-                        kindLabel(kind),
-                        "$tag-${task.plant.id}",
-                        enabled = !busy,
-                        primary = kind == COMPLETED,
-                        modifier = Modifier.weight(1f),
-                        description = "${task.plant.name} ${kindLabel(kind)}",
-                    ) { close(task, kind) }
+            ListRow("today-item-${task.plant.id}", onClick = { navigator.open(Screen.PlantDetail(task.plant.id)) }) {
+                AppText(task.plant.name, role = TextRole.Strong)
+                if (overdue) {
+                    AppText("물주기 · 예정일 ${formatEpochDay(due)}, ${relativeDueLabel(due, today.epochDay)}", role = TextRole.Supporting)
+                } else {
+                    AppText("오늘 물주기")
                 }
             }
+            ActionRow(
+                listOf(COMPLETED to "done", SNOOZED to "snooze", SKIPPED to "skip").map { (kind, tag) ->
+                    val filled = kind == COMPLETED && emphasis == HomeEmphasis.WATERING && index == 0
+                    Action(
+                        kindLabel(kind),
+                        "$tag-${task.plant.id}",
+                        style = if (filled) ButtonStyle.Filled else ButtonStyle.Outlined,
+                        enabled = !busy,
+                        description = "${task.plant.name} ${kindLabel(kind)}",
+                    ) { close(task, kind) }
+                },
+            )
         }
         // Fertilizing and repotting due today or overdue, under the waterings (docs/care-schedules.md).
-        careTasks.forEach { task ->
+        careTasks.forEachIndexed { index, task ->
             val label = careLabel(task.schedule.type)
             val key = "${task.schedule.type.stored}-${task.plant.id}"
             val due = task.schedule.nextDueEpochDay
             val overdue = task.status == DueStatus.OVERDUE
-            Card("today-care-$key", onClick = { navigator.open(Screen.PlantDetail(task.plant.id)) }) {
-                BasicText(task.plant.name, style = BodyStyle.copy(fontWeight = FontWeight.Bold))
-                BasicText(
-                    "$label ${if (overdue) "연체" else "오늘"} · ${formatEpochDay(due)} (${relativeDueLabel(due, today.epochDay)})",
-                    style = if (overdue) ErrorStyle else BodyStyle,
-                )
+            ListRow("today-care-$key", onClick = { navigator.open(Screen.PlantDetail(task.plant.id)) }) {
+                AppText(task.plant.name, role = TextRole.Strong)
+                if (overdue) {
+                    AppText("$label · 예정일 ${formatEpochDay(due)}, ${relativeDueLabel(due, today.epochDay)}", role = TextRole.Supporting)
+                } else {
+                    AppText("오늘 $label")
+                }
             }
             ActionButton(
                 "$label 완료",
                 "care-done-$key",
                 enabled = !busy,
-                primary = true,
+                style = if (emphasis == HomeEmphasis.CARE && index == 0) ButtonStyle.Filled else ButtonStyle.Text,
                 description = "${task.plant.name} $label 완료",
             ) { complete(task) }
         }
         Section("내 식물")
         heldDeletes.forEach { held ->
-            Card("held-delete-${held.plantId}", onClick = { navigator.open(Screen.Conflicts(held.plantId)) }, "확인하기") {
-                BasicText(deletedPlantNotice(held), style = ErrorStyle)
+            ListRow("held-delete-${held.plantId}", onClick = { navigator.open(Screen.Conflicts(held.plantId)) }, "확인하기") {
+                AppText(deletedPlantNotice(held), role = TextRole.Supporting)
             }
         }
         if (data.plants.isEmpty()) {
-            BasicText("아직 등록한 식물이 없어요. '식물 추가'로 시작해 보세요.", Modifier.testTag("plants-empty"), style = SecondaryStyle)
+            AppText("등록한 식물이 없어요.", Modifier.testTag("plants-empty"), TextRole.Supporting)
         }
         data.plants.forEach { plant ->
-            Card("plant-item-${plant.id}", onClick = { navigator.open(Screen.PlantDetail(plant.id)) }) {
-                BasicText(plant.name, style = BodyStyle.copy(fontWeight = FontWeight.Bold))
-                plant.location?.let { BasicText("장소: $it", style = SecondaryStyle) }
+            ListRow("plant-item-${plant.id}", onClick = { navigator.open(Screen.PlantDetail(plant.id)) }) {
+                AppText(plant.name, role = TextRole.Strong)
+                plant.location?.let { AppText("장소: $it", role = TextRole.Supporting) }
                 val schedule = scheduleOf[plant.id]
-                BasicText(
+                AppText(
                     if (schedule == null) {
                         "물주기 일정 없음"
                     } else {
                         val due = schedule.nextDueEpochDay
-                        "다음 물주기 ${formatEpochDay(due)} (${relativeDueLabel(due, today.epochDay)})"
+                        if (due == today.epochDay) {
+                            "다음 물주기: 오늘"
+                        } else {
+                            "다음 물주기 ${formatEpochDay(due)} (${relativeDueLabel(due, today.epochDay)})"
+                        }
                     },
-                    style = SecondaryStyle,
+                    role = TextRole.Supporting,
                 )
                 SyncLine(sync.anyOfPlant(plant.id), "sync-plant-${plant.id}")
             }
         }
-        Spacer(Modifier.height(8.dp))
-        ActionButton("식물 추가", "add-plant", primary = true) { navigator.open(Screen.AddPlant) }
+        Spacer(Modifier.height(Spacing.sm))
+        ActionButton(
+            "식물 추가",
+            "add-plant",
+            style = if (emphasis == HomeEmphasis.ADD_PLANT) ButtonStyle.Filled else ButtonStyle.Text,
+        ) { navigator.open(Screen.AddPlant) }
     }
 }
 
@@ -234,18 +247,18 @@ internal fun AccountSummary(accounts: Accounts, navigator: Navigator, forgetDele
         AccountState.Loading -> Unit
         AccountState.SignedOut -> ActionButton("로그인 · 가입", "open-account") { navigator.open(Screen.Account) }
         is AccountState.SignedIn -> {
-            BasicText("로그인: ${current.email ?: "이메일 없는 계정"}", Modifier.testTag("account-summary"), style = SecondaryStyle)
-            if (current.offline) BasicText(MESSAGE_ACCOUNT_OFFLINE, Modifier.testTag("account-offline"), style = SecondaryStyle)
+            AppText("로그인: ${current.email ?: "이메일 없는 계정"}", Modifier.testTag("account-summary"), TextRole.Supporting)
+            if (current.offline) AppText(MESSAGE_ACCOUNT_OFFLINE, Modifier.testTag("account-offline"), TextRole.Supporting)
             ActionButton("계정", "open-account") { navigator.open(Screen.Account) }
         }
         is AccountState.ReauthRequired -> {
-            BasicText(reauthMessage(current.account), Modifier.testTag("reauth-notice"), style = ErrorStyle)
-            ActionButton("다시 로그인", "open-account") { navigator.open(Screen.Account) }
+            AppText(reauthMessage(current.account), Modifier.testTag("reauth-notice"), TextRole.Error)
+            ActionButton("다시 로그인", "open-account", style = ButtonStyle.Filled) { navigator.open(Screen.Account) }
         }
         is AccountState.Deleted -> {
             var filesLeft by remember(current.account.userId) { mutableStateOf(false) }
-            BasicText(deletedMessage(current.account), Modifier.testTag("account-deleted-notice"), style = ErrorStyle)
-            if (filesLeft) BasicText(MESSAGE_DELETED_FILES_LEFT, Modifier.testTag("deleted-files-left"), style = ErrorStyle)
+            AppText(deletedMessage(current.account), Modifier.testTag("account-deleted-notice"), TextRole.Supporting)
+            if (filesLeft) AppText(MESSAGE_DELETED_FILES_LEFT, Modifier.testTag("deleted-files-left"), TextRole.Error)
             ActionButton("확인", "deleted-ack") { scope.launch { filesLeft = !forgetDeleted(current.account.userId) } }
         }
     }

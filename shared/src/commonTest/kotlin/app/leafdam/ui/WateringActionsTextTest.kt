@@ -81,8 +81,16 @@ class WateringActionsTextTest {
     @Test
     fun resultMessages() {
         assertEquals(
-            "몬스테라: 완료로 기록했어요. 다음 물주기 2027-01-20. 잘못 눌렀다면 식물 상세의 이력에서 정정하거나 취소할 수 있어요.",
+            "몬스테라 물주기를 완료했어요. 다음 물주기: 2027-01-20. 상세의 이력에서 정정하거나 취소할 수 있어요.",
             closeMessage("몬스테라", CloseResult.Closed(completed, day("2027-01-20"))),
+        )
+        assertEquals(
+            "몬스테라 물주기를 미뤘어요. 다음 물주기: 2027-01-14. 상세의 이력에서 정정하거나 취소할 수 있어요.",
+            closeMessage("몬스테라", CloseResult.Closed(completed.copy(kind = SNOOZED), day("2027-01-14"))),
+        )
+        assertEquals(
+            "몬스테라 물주기를 건너뛰었어요. 다음 물주기: 2027-01-19. 상세의 이력에서 정정하거나 취소할 수 있어요.",
+            closeMessage("몬스테라", CloseResult.Closed(completed.copy(kind = SKIPPED), day("2027-01-19"))),
         )
         assertEquals(MESSAGE_ALREADY_CLOSED, closeMessage("몬스테라", CloseResult.AlreadyClosed))
         assertEquals(MESSAGE_NOT_DUE_YET, closeMessage("몬스테라", CloseResult.NotDueYet))

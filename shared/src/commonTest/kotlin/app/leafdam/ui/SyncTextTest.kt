@@ -24,8 +24,11 @@ class SyncTextTest {
     fun everyStateSaysTheRecordIsKeptOnThisDevice() {
         assertEquals("동기화 대기 · 이 기기에 저장됨", syncLabel(SyncState.WAITING))
         assertEquals("동기화 실패 · 이 기기에 저장됨, 자동으로 다시 보내요", syncLabel(SyncState.FAILED))
-        assertEquals("동기화 충돌 · 다른 기기에서 바뀐 기록이라 보내지 않았어요", syncLabel(SyncState.CONFLICT))
-        SyncState.entries.forEach { assertTrue(syncLabel(it).startsWith("동기화 "), it.name) }
+        assertEquals("다른 기기에서 바뀐 기록은 보내지 않았어요.", syncLabel(SyncState.CONFLICT))
+        SyncState.entries.forEach {
+            val opening = if (it == SyncState.CONFLICT) "다른 기기에서 바뀐 기록은" else "동기화 "
+            assertTrue(syncLabel(it).startsWith(opening), it.name)
+        }
     }
 
     @Test
@@ -33,8 +36,8 @@ class SyncTextTest {
         assertEquals("동기화 충돌 해결 (2건)", conflictButtonLabel(2))
         val plant = RecordValues.PlantValues("몬스테라", null)
         assertEquals("식물 이름·장소", conflictRecordLabel(plant))
-        assertEquals("몬스테라 · 장소 입력 안 함", conflictValueText(plant, seoul))
-        assertEquals("몬스테라 큰 화분 · 장소 거실", conflictValueText(RecordValues.PlantValues("몬스테라 큰 화분", "거실"), seoul))
+        assertEquals("몬스테라, 장소 입력 안 함", conflictValueText(plant, seoul))
+        assertEquals("몬스테라 큰 화분, 거실", conflictValueText(RecordValues.PlantValues("몬스테라 큰 화분", "거실"), seoul))
         val schedule = RecordValues.ScheduleValues(7, LocalDate.parse("2027-01-19").toEpochDays())
         assertEquals("물주기 일정", conflictRecordLabel(schedule))
         assertEquals("7일마다 · 다음 물주기 2027-01-19", conflictValueText(schedule, seoul))

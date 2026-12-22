@@ -47,6 +47,10 @@ kotlin {
             implementation(libs.compose.runtime)
             implementation(libs.compose.foundation)
             implementation(libs.compose.ui)
+            // Theme tokens only (Theme.kt, docs/design.md); the screens keep the foundation Basic* components.
+            implementation(libs.compose.material3)
+            // Bundled Noto Sans KR and its licence (src/commonMain/composeResources).
+            implementation(libs.compose.components.resources)
             // api: LeafdamDatabase is a public RoomDatabase that androidApp opens and closes.
             api(libs.room.runtime)
             implementation(libs.sqlite.bundled)
@@ -76,6 +80,10 @@ kotlin {
             implementation(libs.androidx.test.runner)
         }
     }
+}
+
+compose.resources {
+    packageOfResClass = "app.leafdam.resources"
 }
 
 room {

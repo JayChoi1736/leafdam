@@ -2,10 +2,8 @@ package app.leafdam
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -17,8 +15,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
 import app.leafdam.data.CareCompletion
 import app.leafdam.data.CareRepository
 import app.leafdam.data.CareSchedule
@@ -128,29 +124,29 @@ internal fun SuggestionScreen(
         val plant = data.plant
         if (plant == null) {
             Title("식물을 찾을 수 없어요")
-            ActionButton("돌아가기", "back") { navigator.back() }
+            ActionButton("돌아가기", "back", style = ButtonStyle.Filled) { navigator.back() }
             return@ScreenColumn
         }
         Title("관리 주기 제안")
-        BasicText(plant.name, Modifier.testTag("suggestion-plant"), style = BodyStyle.copy(fontWeight = FontWeight.Bold))
+        AppText(plant.name, Modifier.testTag("suggestion-plant"), TextRole.Strong)
         if (data.watering == null && data.careSchedules.isEmpty()) {
-            BasicText(SUGGESTIONS_NO_SCHEDULE, Modifier.testTag("suggestions-no-schedule"), style = SecondaryStyle)
-            ActionButton("돌아가기", "back") { navigator.back() }
+            AppText(SUGGESTIONS_NO_SCHEDULE, Modifier.testTag("suggestions-no-schedule"), TextRole.Supporting)
+            ActionButton("돌아가기", "back", style = ButtonStyle.Filled) { navigator.back() }
             return@ScreenColumn
         }
-        BasicText(SUGGESTION_INTRO, Modifier.testTag("suggestion-intro"), style = SecondaryStyle)
+        AppText(SUGGESTION_INTRO, Modifier.testTag("suggestion-intro"), TextRole.Supporting)
         val soil = SoilState.entries.firstOrNull { it.name == soilName }
         for (option in SoilState.entries) {
-            ActionButton(soilLabel(option), "soil-${option.name.lowercase()}", enabled = !busy, primary = option == soil) {
+            ActionButton(soilLabel(option), "soil-${option.name.lowercase()}", enabled = !busy, selected = option == soil) {
                 soilName = option.name
                 message = null
             }
         }
         if (soil != null) {
             val season = seasonOf(today.epochDay)
-            BasicText(suggestionCondition(soil, season), Modifier.testTag("suggestion-condition"), style = BodyStyle)
+            AppText(suggestionCondition(soil, season), Modifier.testTag("suggestion-condition"))
             message?.let {
-                BasicText(it, Modifier.testTag("suggestion-message"), style = if (it == MESSAGE_SAVE_FAILED) ErrorStyle else BodyStyle)
+                AppText(it, Modifier.testTag("suggestion-message"), if (it == MESSAGE_SAVE_FAILED) TextRole.Error else TextRole.Body)
             }
             val answered = answeredKinds.split(',').toSet()
             val shown = cycleSuggestions(
@@ -158,35 +154,33 @@ internal fun SuggestionScreen(
             ).filter { it.kind.name !in answered }
             // After the last suggestion was answered the message alone says what happened.
             if (shown.isEmpty() && message == null) {
-                BasicText(SUGGESTIONS_NONE, Modifier.testTag("suggestions-none"), style = SecondaryStyle)
+                AppText(SUGGESTIONS_NONE, Modifier.testTag("suggestions-none"), TextRole.Supporting)
             }
-            shown.forEach { suggestion ->
+            shown.forEachIndexed { index, suggestion ->
                 val key = suggestion.kind.name.lowercase()
                 val label = scheduleKindLabel(suggestion.kind)
-                Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    BasicText(
-                        suggestionChange(suggestion),
-                        Modifier.testTag("suggestion-change-$key"),
-                        style = BodyStyle.copy(fontWeight = FontWeight.Bold),
+                Column(Modifier.fillMaxWidth().padding(top = Spacing.sm), verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                    Divider()
+                    AppText(suggestionChange(suggestion), Modifier.testTag("suggestion-change-$key"), TextRole.Strong)
+                    AppText(suggestionReason(suggestion), Modifier.testTag("suggestion-reason-$key"))
+                    ActionRow(
+                        listOf(
+                            Action(
+                                "승인",
+                                "suggestion-approve-$key",
+                                if (index == 0) ButtonStyle.Filled else ButtonStyle.Outlined,
+                                enabled = !busy,
+                                description = "$label 제안 승인",
+                            ) { approve(suggestion) },
+                            Action(
+                                "거절",
+                                "suggestion-reject-$key",
+                                ButtonStyle.Outlined,
+                                enabled = !busy,
+                                description = "$label 제안 거절",
+                            ) { reject(suggestion) },
+                        ),
                     )
-                    BasicText(suggestionReason(suggestion), Modifier.testTag("suggestion-reason-$key"), style = BodyStyle)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ActionButton(
-                            "승인",
-                            "suggestion-approve-$key",
-                            enabled = !busy,
-                            primary = true,
-                            modifier = Modifier.weight(1f),
-                            description = "$label 제안 승인",
-                        ) { approve(suggestion) }
-                        ActionButton(
-                            "거절",
-                            "suggestion-reject-$key",
-                            enabled = !busy,
-                            modifier = Modifier.weight(1f),
-                            description = "$label 제안 거절",
-                        ) { reject(suggestion) }
-                    }
                 }
             }
         }

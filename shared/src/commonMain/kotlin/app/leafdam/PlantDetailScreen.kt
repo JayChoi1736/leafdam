@@ -2,8 +2,6 @@ package app.leafdam
 
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -15,8 +13,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
 import app.leafdam.data.CareCompletion
 import app.leafdam.data.CareRepository
 import app.leafdam.data.CareSameDay
@@ -39,8 +35,6 @@ import app.leafdam.data.WateringEvent
 import app.leafdam.data.WateringRepository
 import app.leafdam.data.WateringSchedule
 import app.leafdam.data.WateringScheduleRepository
-import app.leafdam.schedule.DueStatus
-import app.leafdam.schedule.dueStatus
 import app.leafdam.ui.MESSAGE_NOT_A_REPEAT
 import app.leafdam.ui.MESSAGE_PHOTO_MISSING
 import app.leafdam.ui.MESSAGE_PHOTO_NOT_FETCHED
@@ -80,6 +74,9 @@ private data class DetailData(
     val careSameDay: List<CareSameDay>,
     val cancelable: Map<CareType, CareCompletion>,
 )
+
+/** Which control gets the screen's one filled button; open questions come first, in screen order. */
+private enum class DetailEmphasis { WATERING_QUESTION, CARE_QUESTION, DELETE_QUESTION, EDIT_SCHEDULE }
 
 @Composable
 internal fun PlantDetailScreen(
@@ -202,62 +199,82 @@ internal fun PlantDetailScreen(
         if (plant == null) {
             Title("식물을 찾을 수 없어요")
         } else {
+            // Judged by the questions actually on screen, so a pending id whose record is gone costs no emphasis.
+            val emphasis = when {
+                data.sameDay.any { it.repeat.id == pendingRepeat } -> DetailEmphasis.WATERING_QUESTION
+                data.careSameDay.any { it.repeat.id == pendingCareRepeat } ||
+                    data.cancelable.any { (type, completion) ->
+                        completion.id == pendingCareCancel && type in data.careSchedules
+                    } -> DetailEmphasis.CARE_QUESTION
+                askDeletePlant -> DetailEmphasis.DELETE_QUESTION
+                else -> DetailEmphasis.EDIT_SCHEDULE
+            }
             Title(plant.name, Modifier.testTag("detail-name"))
-            BasicText("장소: ${plant.location ?: "입력 안 함"}", Modifier.testTag("detail-location"), style = BodyStyle)
+            AppText("장소: ${plant.location ?: "입력 안 함"}", Modifier.testTag("detail-location"))
             SyncLine(sync.plant(plantId), "sync-detail-plant")
             if (conflictCount > 0) {
-                ActionButton(conflictButtonLabel(conflictCount), "open-conflicts", primary = true) {
+                ActionButton(conflictButtonLabel(conflictCount), "open-conflicts") {
                     navigator.open(Screen.Conflicts(plantId))
                 }
             }
             Section("물주기 일정")
             val schedule = data.schedule
             if (schedule == null) {
-                BasicText("물주기 일정이 아직 없어요.", Modifier.testTag("detail-no-schedule"), style = SecondaryStyle)
+                AppText("물주기 일정이 없어요.", Modifier.testTag("detail-no-schedule"), TextRole.Supporting)
             } else {
                 val due = schedule.nextDueEpochDay
-                BasicText("주기: ${schedule.intervalDays}일마다", Modifier.testTag("detail-interval"), style = BodyStyle)
-                BasicText(
+                AppText("주기: ${schedule.intervalDays}일마다", Modifier.testTag("detail-interval"))
+                AppText(
                     "다음 물주기: ${formatEpochDay(due)} (${relativeDueLabel(due, today.epochDay)})",
                     Modifier.testTag("detail-next-due"),
-                    style = if (schedule.dueStatus(today.epochDay) == DueStatus.OVERDUE) ErrorStyle else BodyStyle,
                 )
                 SyncLine(sync.schedule(plantId), "sync-schedule")
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(Spacing.sm))
             ActionButton("이름·장소 수정", "edit-plant") { navigator.open(Screen.EditPlant(plantId)) }
-            ActionButton(if (schedule == null) "물주기 일정 설정" else "물주기 일정 수정", "edit-schedule") {
+            ActionButton(
+                if (schedule == null) "물주기 일정 설정" else "물주기 일정 수정",
+                "edit-schedule",
+                style = if (emphasis == DetailEmphasis.EDIT_SCHEDULE) ButtonStyle.Filled else ButtonStyle.Text,
+            ) {
                 navigator.open(Screen.EditSchedule(plantId))
             }
             Section("물주기 이력")
             if (data.history.isEmpty()) {
-                BasicText("아직 기록이 없어요.", Modifier.testTag("history-empty"), style = SecondaryStyle)
+                AppText("기록이 없어요.", Modifier.testTag("history-empty"), TextRole.Supporting)
             }
             data.history.forEachIndexed { index, event ->
-                BasicText(
+                AppText(
                     historyLine(event, today.zone),
                     Modifier.testTag("history-$index"),
-                    style = if (event.isCanceled) SecondaryStyle else BodyStyle,
+                    if (event.isCanceled) TextRole.Supporting else TextRole.Body,
                 )
                 SyncLine(sync.event(event.id), "sync-history-$index")
             }
             // CF-4: both completions stay; the user may delete one of them.
             data.sameDay.forEachIndexed { index, day ->
-                BasicText(sameDayNotice(day), Modifier.testTag("same-day-$index"), style = BodyStyle.copy(fontWeight = FontWeight.Bold))
+                AppText(sameDayNotice(day), Modifier.testTag("same-day-$index"), TextRole.Strong)
                 if (pendingRepeat == day.repeat.id) {
-                    BasicText(sameDayDeleteQuestion(day, today.zone), Modifier.testTag("delete-repeat-question"), style = BodyStyle)
-                    ActionButton("지우기", "confirm-delete-repeat", enabled = !deleting, primary = true) { deleteRepeat(day.repeat.id) }
-                    ActionButton("그만두기", "dismiss-delete-repeat", enabled = !deleting) { pendingRepeat = null }
+                    DeleteQuestion(
+                        sameDayDeleteQuestion(day, today.zone),
+                        "delete-repeat-question",
+                        confirmTag = "confirm-delete-repeat",
+                        dismissTag = "dismiss-delete-repeat",
+                        emphasized = emphasis == DetailEmphasis.WATERING_QUESTION,
+                        enabled = !deleting,
+                        onConfirm = { deleteRepeat(day.repeat.id) },
+                        onDismiss = { pendingRepeat = null },
+                    )
                 } else {
-                    ActionButton("하나 지우기", "delete-repeat-$index", enabled = !deleting) {
+                    ActionButton("하나 지우기", "delete-repeat-$index", enabled = !deleting, style = ButtonStyle.Destructive) {
                         pendingRepeat = day.repeat.id
                         repeatMessage = null
                     }
                 }
             }
-            repeatMessage?.let { BasicText(it, Modifier.testTag("repeat-message"), style = ErrorStyle) }
+            repeatMessage?.let { AppText(it, Modifier.testTag("repeat-message"), TextRole.Error) }
             data.editable?.let { event ->
-                ActionButton("최근 기록 정정·취소 (${kindLabel(event.kind)})", "edit-event") {
+                ActionButton("최근 ${kindLabel(event.kind)} 기록 정정·취소", "edit-event") {
                     navigator.open(Screen.EditEvent(plantId))
                 }
             }
@@ -265,6 +282,7 @@ internal fun PlantDetailScreen(
                 plantId, data, today, sync, navigator,
                 pendingRepeat = pendingCareRepeat,
                 pendingCancel = pendingCareCancel,
+                emphasized = emphasis == DetailEmphasis.CARE_QUESTION,
                 message = careMessage,
                 enabled = !deleting,
                 ask = { repeat, cancel ->
@@ -285,49 +303,88 @@ internal fun PlantDetailScreen(
             )
             Section("성장 기록")
             if (data.growth.isEmpty()) {
-                BasicText("아직 성장 기록이 없어요.", Modifier.testTag("growth-empty"), style = SecondaryStyle)
+                AppText("성장 기록이 없어요.", Modifier.testTag("growth-empty"), TextRole.Supporting)
             }
             data.growth.forEachIndexed { index, record ->
                 val photo = record.photo
                 val photoStatus = photo?.let { sync.photo(it.id) }
-                Card("growth-$index", onClick = { navigator.open(Screen.EditGrowth(plantId, record.id)) }, "수정하기") {
-                    BasicText(growthSummary(record), style = BodyStyle.copy(fontWeight = FontWeight.Bold))
-                    if (record.memo.isNotEmpty()) BasicText(record.memo, style = BodyStyle)
+                ListRow("growth-$index", onClick = { navigator.open(Screen.EditGrowth(plantId, record.id)) }, "수정하기") {
+                    AppText(growthSummary(record), role = TextRole.Strong)
+                    if (record.memo.isNotEmpty()) AppText(record.memo)
                     if (photo != null) {
-                        val missing = if (sync.photoOnServer(photo.id)) MESSAGE_PHOTO_NOT_FETCHED else MESSAGE_PHOTO_MISSING
-                        PhotoView(photos, photo.id, "성장 사진 ${formatEpochDay(record.epochDay)}", "growth-photo-$index", refreshKey, missing)
+                        val onServer = sync.photoOnServer(photo.id)
+                        PhotoView(
+                            photos,
+                            photo.id,
+                            "성장 사진 ${formatEpochDay(record.epochDay)}",
+                            "growth-photo-$index",
+                            refreshKey,
+                            missingMessage = if (onServer) MESSAGE_PHOTO_NOT_FETCHED else MESSAGE_PHOTO_MISSING,
+                            missingRole = if (onServer) TextRole.Supporting else TextRole.Error,
+                        )
                     }
                     // The photo's way to the server is shown apart from the record's (P-1, P-4).
                     photoStatus?.let {
-                        BasicText(
-                            photoSyncLabel(it),
-                            Modifier.testTag("photo-sync-$index"),
-                            style = if (it.state == SyncState.WAITING) SecondaryStyle else ErrorStyle,
-                        )
+                        StatusLine(photoSyncLabel(it), "photo-sync-$index", failed = it.state != SyncState.WAITING)
                     }
                     SyncLine(sync.growthRecord(record.id), "sync-growth-$index")
                 }
                 if (photo != null && photoStatus != null && photoRetryable(photoStatus)) {
-                    ActionButton("사진 다시 올리기", "retry-photo-$index") { scope.launch { unsent.retryPhoto(photo.id) } }
+                    ActionButton("사진 다시 올리기", "retry-photo-$index", style = ButtonStyle.Outlined) {
+                        scope.launch { unsent.retryPhoto(photo.id) }
+                    }
                 }
             }
             ActionButton("성장 기록 쓰기", "add-growth") { navigator.open(Screen.EditGrowth(plantId, null)) }
             // CF-3: the plant goes with everything under it, here and on the account's other devices.
             Section("식물 삭제")
             if (askDeletePlant) {
-                BasicText(plantDeleteQuestion(plant.name), Modifier.testTag("delete-plant-question"), style = BodyStyle)
-                ActionButton("지우기", "confirm-delete-plant", enabled = !deleting, primary = true) { deletePlant() }
-                ActionButton("그만두기", "dismiss-delete-plant", enabled = !deleting) { askDeletePlant = false }
+                DeleteQuestion(
+                    plantDeleteQuestion(plant.name),
+                    "delete-plant-question",
+                    confirmTag = "confirm-delete-plant",
+                    dismissTag = "dismiss-delete-plant",
+                    emphasized = emphasis == DetailEmphasis.DELETE_QUESTION,
+                    enabled = !deleting,
+                    onConfirm = { deletePlant() },
+                    onDismiss = { askDeletePlant = false },
+                )
             } else {
-                ActionButton("식물 삭제", "delete-plant", enabled = !deleting) {
+                ActionButton("식물 삭제", "delete-plant", enabled = !deleting, style = ButtonStyle.Destructive) {
                     askDeletePlant = true
                     plantMessage = null
                 }
             }
-            plantMessage?.let { BasicText(it, Modifier.testTag("plant-message"), style = ErrorStyle) }
+            plantMessage?.let { AppText(it, Modifier.testTag("plant-message"), TextRole.Error) }
         }
-        ActionButton("목록으로", "back") { navigator.back() }
+        ActionButton("목록으로", "back", style = if (plant == null) ButtonStyle.Filled else ButtonStyle.Text) { navigator.back() }
     }
+}
+
+/** An irreversible deletion asked in place: keeping is the emphasized answer while [emphasized]. */
+@Composable
+private fun DeleteQuestion(
+    question: String,
+    questionTag: String,
+    confirmTag: String,
+    dismissTag: String,
+    emphasized: Boolean,
+    enabled: Boolean,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    InlineConfirmation(
+        question,
+        questionTag,
+        confirm = Action("지우기", confirmTag, ButtonStyle.Destructive, enabled, onClick = onConfirm),
+        dismiss = Action(
+            "그만두기",
+            dismissTag,
+            if (emphasized) ButtonStyle.Filled else ButtonStyle.Outlined,
+            enabled,
+            onClick = onDismiss,
+        ),
+    )
 }
 
 /**
@@ -344,6 +401,7 @@ private fun CareSections(
     navigator: Navigator,
     pendingRepeat: String?,
     pendingCancel: String?,
+    emphasized: Boolean,
     message: String?,
     enabled: Boolean,
     ask: (repeat: String?, cancel: String?) -> Unit,
@@ -355,13 +413,12 @@ private fun CareSections(
         val label = careLabel(type)
         val schedule = data.careSchedules[type]
         if (schedule == null) {
-            BasicText("$label 일정이 아직 없어요.", Modifier.testTag("detail-care-${type.stored}"), style = SecondaryStyle)
+            AppText("$label 일정이 없어요.", Modifier.testTag("detail-care-${type.stored}"), TextRole.Supporting)
         } else {
             val due = schedule.nextDueEpochDay
-            BasicText(
+            AppText(
                 "$label: ${schedule.intervalDays}일마다 · 다음 ${formatEpochDay(due)} (${relativeDueLabel(due, today.epochDay)})",
                 Modifier.testTag("detail-care-${type.stored}"),
-                style = if (schedule.dueStatus(today.epochDay) == DueStatus.OVERDUE) ErrorStyle else BodyStyle,
             )
             SyncLine(sync.careSchedule(plantId, type), "sync-care-schedule-${type.stored}")
         }
@@ -373,37 +430,54 @@ private fun CareSections(
     ActionButton("관리 주기 제안 받기", "open-suggestions") { navigator.open(Screen.Suggestions(plantId)) }
     Section("비료·분갈이 이력")
     if (data.careHistory.isEmpty()) {
-        BasicText("아직 기록이 없어요.", Modifier.testTag("care-history-empty"), style = SecondaryStyle)
+        AppText("기록이 없어요.", Modifier.testTag("care-history-empty"), TextRole.Supporting)
     }
     data.careHistory.forEachIndexed { index, completion ->
-        BasicText(
+        AppText(
             careHistoryLine(completion),
             Modifier.testTag("care-history-$index"),
-            style = if (completion.isCanceled) SecondaryStyle else BodyStyle,
+            if (completion.isCanceled) TextRole.Supporting else TextRole.Body,
         )
         SyncLine(sync.careCompletion(completion.id), "sync-care-history-$index")
     }
     // CF-4: both completions stay; the user may delete one of them.
     data.careSameDay.forEachIndexed { index, day ->
-        BasicText(careSameDayNotice(day), Modifier.testTag("care-same-day-$index"), style = BodyStyle.copy(fontWeight = FontWeight.Bold))
+        AppText(careSameDayNotice(day), Modifier.testTag("care-same-day-$index"), TextRole.Strong)
         if (pendingRepeat == day.repeat.id) {
-            BasicText(careSameDayDeleteQuestion(day, today.zone), Modifier.testTag("care-delete-repeat-question"), style = BodyStyle)
-            ActionButton("지우기", "confirm-care-delete-repeat", enabled = enabled, primary = true) { deleteRepeat(day.repeat.id) }
-            ActionButton("그만두기", "dismiss-care-delete-repeat", enabled = enabled) { ask(null, null) }
+            DeleteQuestion(
+                careSameDayDeleteQuestion(day, today.zone),
+                "care-delete-repeat-question",
+                confirmTag = "confirm-care-delete-repeat",
+                dismissTag = "dismiss-care-delete-repeat",
+                emphasized = emphasized,
+                enabled = enabled,
+                onConfirm = { deleteRepeat(day.repeat.id) },
+                onDismiss = { ask(null, null) },
+            )
         } else {
-            ActionButton("하나 지우기", "care-delete-repeat-$index", enabled = enabled) { ask(day.repeat.id, null) }
+            ActionButton("하나 지우기", "care-delete-repeat-$index", enabled = enabled, style = ButtonStyle.Destructive) {
+                ask(day.repeat.id, null)
+            }
         }
     }
     for ((type, completion) in data.cancelable) {
         val label = careLabel(type)
         val currentDue = data.careSchedules[type]?.nextDueEpochDay
         if (pendingCancel == completion.id && currentDue != null) {
-            BasicText(careCancelQuestion(completion, currentDue), Modifier.testTag("care-cancel-question"), style = BodyStyle)
-            ActionButton("취소하기", "confirm-care-cancel", enabled = enabled, primary = true) { cancel(completion.id) }
-            ActionButton("그만두기", "dismiss-care-cancel", enabled = enabled) { ask(null, null) }
+            InlineConfirmation(
+                careCancelQuestion(completion, currentDue),
+                "care-cancel-question",
+                confirm = Action(
+                    "취소하기",
+                    "confirm-care-cancel",
+                    if (emphasized) ButtonStyle.Filled else ButtonStyle.Outlined,
+                    enabled,
+                ) { cancel(completion.id) },
+                dismiss = Action("그만두기", "dismiss-care-cancel", enabled = enabled) { ask(null, null) },
+            )
         } else {
             ActionButton("최근 $label 완료 취소", "cancel-care-${type.stored}", enabled = enabled) { ask(null, completion.id) }
         }
     }
-    message?.let { BasicText(it, Modifier.testTag("care-message"), style = ErrorStyle) }
+    message?.let { AppText(it, Modifier.testTag("care-message"), TextRole.Error) }
 }

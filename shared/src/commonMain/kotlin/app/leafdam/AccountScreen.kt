@@ -1,6 +1,5 @@
 package app.leafdam
 
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -100,7 +99,7 @@ suspend fun followAccounts(
  * which opens the system "save as" picker with [exportName] and writes only that account's records
  * and photos to the picked file. Canceling the picker writes nothing; nothing is sent anywhere.
  *
- * Restoring (docs/export-format.md): with [exports] set, a signed-in account also gets "기록 복원하기",
+ * Restoring (docs/export-format.md): with [exports] set, a signed-in account also gets "기록 복원",
  * which opens the system "open" picker and restores the picked export into that account. The file is
  * checked whole before anything is written, rows already here stay as they are, and the restored
  * rows wait in the change queue like any other change. Canceling the picker restores nothing; the
@@ -120,8 +119,8 @@ internal fun AccountScreen(
     if (accounts == null) {
         ScreenColumn {
             Title("계정")
-            BasicText("서버 설정이 없어 계정 기능을 쓸 수 없어요. 기록은 이 기기에서 그대로 쓸 수 있어요.", style = BodyStyle)
-            ActionButton("목록으로", "back") { navigator.back() }
+            AppText("서버 설정이 없어 계정 기능을 쓸 수 없어요. 이 기기의 기록은 계속 쓸 수 있어요.")
+            ActionButton("목록으로", "back", style = ButtonStyle.Filled) { navigator.back() }
         }
         return
     }
@@ -206,9 +205,9 @@ internal fun AccountScreen(
             AccountState.Loading -> Title("계정")
             is AccountState.SignedIn -> {
                 Title("계정")
-                BasicText("로그인한 계정: ${current.email ?: "이메일 없는 계정"}", Modifier.testTag("account-email"), style = BodyStyle)
-                if (current.offline) BasicText(MESSAGE_ACCOUNT_OFFLINE, Modifier.testTag("account-offline"), style = SecondaryStyle)
-                message?.let { BasicText(it, Modifier.testTag("account-message"), style = BodyStyle) }
+                AppText(current.email ?: "이메일 없는 계정", Modifier.testTag("account-email"))
+                if (current.offline) AppText(MESSAGE_ACCOUNT_OFFLINE, Modifier.testTag("account-offline"), TextRole.Supporting)
+                message?.let { AppText(it, Modifier.testTag("account-message")) }
                 val waiting = unsentWaiting
                 if (withdrawing) {
                     WithdrawSection(
@@ -235,7 +234,8 @@ internal fun AccountScreen(
                         },
                     )
                 } else if (waiting == null) {
-                    ActionButton("로그아웃", "sign-out", enabled = !busy) {
+                    Divider()
+                    ActionButton("로그아웃", "sign-out", enabled = !busy, divider = true) {
                         act {
                             val count = unsentCount(unsent, current.userId)
                             if (count == 0) {
@@ -247,21 +247,21 @@ internal fun AccountScreen(
                         }
                     }
                     if (save != null) {
-                        ActionButton("기록 내보내기", "export", enabled = !busy) { save(exportName) }
-                        BasicText(NOTE_EXPORT, Modifier.testTag("export-note"), style = SecondaryStyle)
+                        ActionButton("기록 내보내기", "export", enabled = !busy, style = ButtonStyle.Filled) { save(exportName) }
+                        AppText(NOTE_EXPORT, Modifier.testTag("export-note"), TextRole.Supporting)
                     }
                     if (open != null) {
-                        ActionButton("기록 복원하기", "restore", enabled = !busy) { open() }
-                        BasicText(NOTE_RESTORE, Modifier.testTag("restore-note"), style = SecondaryStyle)
+                        ActionButton("기록 복원", "restore", enabled = !busy, divider = true) { open() }
+                        AppText(NOTE_RESTORE, Modifier.testTag("restore-note"), TextRole.Supporting)
                     }
-                    ActionButton("계정 탈퇴", "withdraw-open", enabled = !busy) {
+                    ActionButton("계정 탈퇴", "withdraw-open", enabled = !busy, style = ButtonStyle.Destructive) {
                         withdrawing = true
                         password = ""
                         message = null
                     }
                 } else {
-                    BasicText(unsentNotice(waiting), Modifier.testTag("unsent-notice"), style = BodyStyle)
-                    ActionButton("동기화 후 로그아웃", "sync-then-sign-out", enabled = !busy, primary = true) {
+                    AppText(unsentNotice(waiting), Modifier.testTag("unsent-notice"))
+                    ActionButton("동기화 후 로그아웃", "sync-then-sign-out", enabled = !busy, style = ButtonStyle.Filled) {
                         act {
                             val left = sendForSignOut(unsent, current.userId, waiting)
                             if (left == 0) {
@@ -272,7 +272,7 @@ internal fun AccountScreen(
                             }
                         }
                     }
-                    BasicText(NOTE_SIGN_OUT_ANYWAY, Modifier.testTag("sign-out-anyway-note"), style = SecondaryStyle)
+                    AppText(NOTE_SIGN_OUT_ANYWAY, Modifier.testTag("sign-out-anyway-note"), TextRole.Supporting)
                     ActionButton("그래도 로그아웃", "sign-out-anyway", enabled = !busy) { act { signOut() } }
                     ActionButton("로그아웃하지 않기", "sign-out-cancel", enabled = !busy) {
                         unsentWaiting = null
@@ -283,9 +283,9 @@ internal fun AccountScreen(
             is AccountState.Deleted -> {
                 var filesLeft by remember(current.account.userId) { mutableStateOf(false) }
                 Title("계정 삭제됨")
-                BasicText(deletedMessage(current.account), Modifier.testTag("account-deleted"), style = BodyStyle)
-                if (filesLeft) BasicText(MESSAGE_DELETED_FILES_LEFT, Modifier.testTag("deleted-files-left"), style = ErrorStyle)
-                ActionButton("확인", "deleted-ack", enabled = !busy, primary = true) {
+                AppText(deletedMessage(current.account), Modifier.testTag("account-deleted"))
+                if (filesLeft) AppText(MESSAGE_DELETED_FILES_LEFT, Modifier.testTag("deleted-files-left"), TextRole.Error)
+                ActionButton("확인", "deleted-ack", enabled = !busy, style = ButtonStyle.Filled) {
                     act {
                         password = ""
                         filesLeft = !forgetDeleted(current.account.userId)
@@ -295,8 +295,9 @@ internal fun AccountScreen(
                 }
             }
             AccountState.SignedOut, is AccountState.ReauthRequired -> {
+                Brand()
                 Title(if (reauth != null) "다시 로그인" else "로그인 · 가입")
-                reauth?.let { BasicText(reauthMessage(it), Modifier.testTag("reauth-message"), style = ErrorStyle) }
+                reauth?.let { AppText(reauthMessage(it), Modifier.testTag("reauth-message"), TextRole.Error) }
                 LabeledField("이메일", email, "account-email-input", emailError, KeyboardType.Email) {
                     email = it
                     emailError = null
@@ -305,8 +306,8 @@ internal fun AccountScreen(
                     password = it
                     passwordError = null
                 }
-                message?.let { BasicText(it, Modifier.testTag("account-message"), style = BodyStyle) }
-                ActionButton("로그인", "sign-in", enabled = !busy, primary = true) {
+                message?.let { AppText(it, Modifier.testTag("account-message")) }
+                ActionButton("로그인", "sign-in", enabled = !busy, style = ButtonStyle.Filled) {
                     submit("로그인") { address, secret -> accounts.signIn(address, secret) }
                 }
                 if (reauth == null) {
@@ -321,7 +322,7 @@ internal fun AccountScreen(
                 }
                 if (reauth != null) {
                     // Hides the expired account's records without signing in; they stay on this device.
-                    BasicText(NOTE_CONTINUE_SIGNED_OUT, Modifier.testTag("continue-signed-out-note"), style = SecondaryStyle)
+                    AppText(NOTE_CONTINUE_SIGNED_OUT, Modifier.testTag("continue-signed-out-note"), TextRole.Supporting)
                     ActionButton("로그인하지 않고 계속 쓰기", "forget-account", enabled = !busy) {
                         act {
                             partitions.show(Partition.Guest)
@@ -332,7 +333,9 @@ internal fun AccountScreen(
                 }
             }
         }
-        ActionButton("목록으로", "back") { navigator.back() }
+        ActionButton("목록으로", "back", style = if (state == AccountState.Loading) ButtonStyle.Filled else ButtonStyle.Text) {
+            navigator.back()
+        }
     }
 }
 
@@ -360,13 +363,15 @@ private fun WithdrawSection(
     onGoogleConfirm: () -> Unit,
     onCancel: () -> Unit,
 ) {
-    BasicText("계정 탈퇴", Modifier.testTag("withdraw-title"), style = BodyStyle)
-    BasicText(WITHDRAW_WARNING, Modifier.testTag("withdraw-warning"), style = ErrorStyle)
-    BasicText(if (googleEnabled) WITHDRAW_REAUTH_GOOGLE else WITHDRAW_REAUTH, Modifier.testTag("withdraw-reauth"), style = SecondaryStyle)
+    AppText("계정 탈퇴", Modifier.testTag("withdraw-title"))
+    AppText(WITHDRAW_WARNING, Modifier.testTag("withdraw-warning"), TextRole.Error)
+    AppText(if (googleEnabled) WITHDRAW_REAUTH_GOOGLE else WITHDRAW_REAUTH, Modifier.testTag("withdraw-reauth"), TextRole.Supporting)
     LabeledField("비밀번호", password, "withdraw-password", passwordError, password = true, onValueChange = onPassword)
-    ActionButton("비밀번호 확인 후 탈퇴", "withdraw-confirm", enabled = !busy, onClick = onPasswordConfirm)
-    if (googleEnabled) ActionButton("Google 계정 확인 후 탈퇴", "withdraw-google", enabled = !busy, onClick = onGoogleConfirm)
-    ActionButton("탈퇴하지 않기", "withdraw-cancel", enabled = !busy, primary = true, onClick = onCancel)
+    ActionButton("비밀번호 확인 후 탈퇴", "withdraw-confirm", enabled = !busy, style = ButtonStyle.Destructive, onClick = onPasswordConfirm)
+    if (googleEnabled) {
+        ActionButton("Google 계정 확인 후 탈퇴", "withdraw-google", enabled = !busy, style = ButtonStyle.Destructive, onClick = onGoogleConfirm)
+    }
+    ActionButton("탈퇴하지 않기", "withdraw-cancel", enabled = !busy, style = ButtonStyle.Filled, onClick = onCancel)
 }
 
 /** What the account screen says after [Accounts.withdraw]; nothing once the account is deleted (the screen shows that). */

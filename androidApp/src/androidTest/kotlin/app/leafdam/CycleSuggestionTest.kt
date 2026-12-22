@@ -163,7 +163,7 @@ class CycleSuggestionTest {
         tap("plant-item-1")
         tap("open-suggestions")
         text("suggestion-plant").assertTextEquals("몬스테라")
-        text("suggestions-no-schedule").assertTextEquals("일정이 있어야 제안할 수 있어요. 식물 상세에서 물주기·비료·분갈이 일정을 먼저 설정해 주세요.")
+        text("suggestions-no-schedule").assertTextEquals("식물 상세에서 물주기·비료·분갈이 일정을 먼저 설정해 주세요.")
         for (soil in listOf("dry", "moist", "wet", "compacted")) assertNoTag("soil-$soil")
         tap("back")
         text("detail-no-schedule").assertIsDisplayed()
@@ -174,7 +174,7 @@ class CycleSuggestionTest {
         plantWithThreeSchedules()
         tap("open-suggestions")
         text("suggestion-plant").assertTextEquals("몬스테라")
-        text("suggestion-intro").assertTextEquals("지금 흙 상태를 골라 주세요. 계절과 최근 완료 간격을 함께 보고 주기 변경을 제안해요. 승인하기 전에는 일정이 바뀌지 않아요.")
+        text("suggestion-intro").assertTextEquals("흙 상태를 골라 주세요. 계절과 최근 관리 간격을 함께 살펴 주기를 제안해요. 승인하기 전에는 일정이 바뀌지 않아요.")
         text("soil-dry").assertTextEquals("말라 있음")
         text("soil-moist").assertTextEquals("촉촉함")
         text("soil-wet").assertTextEquals("축축함")
@@ -245,11 +245,11 @@ class CycleSuggestionTest {
 
         // Nothing is left to change for moist soil: the answered kind stays hidden and the others have no rule.
         tap("soil-moist")
-        text("suggestions-none").assertTextEquals("지금 상태로는 바꿀 주기가 없어요.")
+        text("suggestions-none").assertTextEquals("바꿀 주기가 없어요.")
         tap("back")
         text("detail-care-repotting").assertTextEquals("분갈이: 9일마다 · 다음 2027-01-12 (오늘)")
         tap("back")
-        text("today-care-repotting-1").assertTextContains("분갈이 오늘 · 2027-01-12 (오늘)")
+        text("today-care-repotting-1").assertTextContains("오늘 분갈이")
 
         // Reopened with nothing answered, moist soil has no suggestion either.
         tap("plant-item-1")

@@ -19,7 +19,7 @@ import kotlinx.datetime.toLocalDateTime
 fun syncLabel(state: SyncState): String = when (state) {
     SyncState.WAITING -> "동기화 대기 · 이 기기에 저장됨"
     SyncState.FAILED -> "동기화 실패 · 이 기기에 저장됨, 자동으로 다시 보내요"
-    SyncState.CONFLICT -> "동기화 충돌 · 다른 기기에서 바뀐 기록이라 보내지 않았어요"
+    SyncState.CONFLICT -> "다른 기기에서 바뀐 기록은 보내지 않았어요."
     SyncState.REJECTED -> "동기화 실패 · 서버가 받지 않았어요. 이 기기에 저장됨"
 }
 
@@ -49,8 +49,8 @@ fun conflictButtonLabel(count: Int): String = "동기화 충돌 해결 (${count}
 const val CONFLICT_SCREEN_TITLE = "동기화 충돌 해결"
 
 const val CONFLICT_SCREEN_INTRO =
-    "다른 기기에서 먼저 바뀐 기록이에요. 남길 값을 하나 고르면 다른 기기에도 같은 값이 반영돼요. " +
-        "고르기 전까지 이 기기에는 이 기기 값이 '동기화 충돌' 표시와 함께 보여요."
+    "다른 기기에서 먼저 바뀐 기록이에요. 고른 값은 모든 기기에 반영해요. " +
+        "그전까지는 이 기기의 값과 충돌 표시가 보여요."
 
 const val CONFLICTS_NONE = "해결할 충돌이 없어요."
 
@@ -68,7 +68,7 @@ fun conflictRecordLabel(values: RecordValues): String = when (values) {
 
 /** One side of a conflict: the whole record as the user would see it, so the two read side by side. */
 fun conflictValueText(values: RecordValues, currentZone: TimeZone): String = when (values) {
-    is RecordValues.PlantValues -> "${values.name} · 장소 ${values.location ?: "입력 안 함"}"
+    is RecordValues.PlantValues -> "${values.name}, ${values.location ?: "장소 입력 안 함"}"
     is RecordValues.ScheduleValues -> "${values.intervalDays}일마다 · 다음 물주기 ${formatEpochDay(values.nextDueEpochDay)}"
     is RecordValues.EventValues -> historyLine(values.event, currentZone)
     is RecordValues.GrowthValues -> "${formatEpochDay(values.epochDay)} · ${values.memo.ifEmpty { "메모 없음" }}"
@@ -101,14 +101,24 @@ const val MESSAGE_NOT_A_REPEAT = "같은 날 기록이 이제 하나뿐이라 �
 
 /** CF-3: asked before a plant is deleted with everything under it. */
 fun plantDeleteQuestion(name: String): String =
-    "'$name' 식물과 물주기·비료·분갈이 일정과 기록, 성장 기록을 모두 지울까요? 다른 기기에서도 지워져요."
+    "$name${andParticle(name)} 관리 일정·이력, 성장 기록을 모든 기기에서 지워요. 되돌릴 수 없어요."
+
+/** 와 after a vowel, 과 after a final consonant; both forms when [word] does not end in Hangul. */
+private fun andParticle(word: String): String {
+    val last = word.lastOrNull()
+    return when {
+        last == null || last !in '가'..'힣' -> "와(과)"
+        (last - '가') % 28 == 0 -> "와"
+        else -> "과"
+    }
+}
 
 const val MESSAGE_PLANT_WAITS_FOR_CONFLICT = "이 식물은 동기화 충돌을 먼저 해결해야 지울 수 있어요."
 
 /** CF-2, CF-3: what the conflict screen says happened, one line per deletion conflict. */
 fun deleteConflictTitle(kind: DeleteConflictKind): String = when (kind) {
     DeleteConflictKind.CHANGED_DELETED_RECORD -> "다른 기기에서 삭제된 기록을 수정했어요"
-    DeleteConflictKind.DELETED_CHANGED_RECORD -> "다른 기기에서 수정된 기록이에요. 삭제할까요?"
+    DeleteConflictKind.DELETED_CHANGED_RECORD -> "다른 기기에서 바뀐 기록을 삭제할까요?"
     DeleteConflictKind.CHANGED_DELETED_PLANT -> "다른 기기에서 삭제된 식물에 기록했어요"
     DeleteConflictKind.DELETED_CHANGED_PLANT -> "다른 기기에서 바뀐 식물이에요. 삭제할까요?"
 }
@@ -126,13 +136,13 @@ fun deleteConflictText(conflict: DeleteConflict, currentZone: TimeZone): String 
 /** What each pick does, said before the user picks; nothing is lost until then. */
 fun deleteConflictHint(kind: DeleteConflictKind): String = when (kind) {
     DeleteConflictKind.CHANGED_DELETED_RECORD ->
-        "삭제를 유지하면 이 기기에서도 지워져요. 되살리면 고친 내용으로 모든 기기에 다시 나타나요."
+        "삭제를 유지하면 이 기기의 기록도 지워져요. 되살리면 고친 내용이 모든 기기에 보여요."
     DeleteConflictKind.DELETED_CHANGED_RECORD ->
-        "그래도 삭제하면 모든 기기에서 지워져요. 삭제를 취소하면 이 내용으로 다시 보여요."
+        "삭제하면 모든 기기에서 지워져요. 취소하면 바뀐 기록을 볼 수 있어요."
     DeleteConflictKind.CHANGED_DELETED_PLANT ->
         "식물 삭제를 유지하면 이 기기의 기록도 지워져요. 되살리면 식물과 지난 기록, 이 기기의 기록이 모든 기기에 다시 나타나요."
     DeleteConflictKind.DELETED_CHANGED_PLANT ->
-        "그래도 삭제하면 모든 기기에서 식물과 기록이 지워져요. 삭제를 취소하면 이 기기에 다시 보여요."
+        "삭제하면 모든 기기에서 식물과 기록이 지워져요. 취소하면 이 기기에서 다시 볼 수 있어요."
 }
 
 /** The two buttons of a deletion conflict. */
@@ -145,4 +155,4 @@ fun deleteChoiceLabel(kind: DeleteConflictKind, choice: DeleteChoice): String = 
 
 /** The home screen's line for a plant this device deleted whose deletion waits for the user. */
 fun deletedPlantNotice(conflict: DeleteConflict): String =
-    "삭제를 보류한 식물 · ${conflict.plantName}: 다른 기기에서 바뀌어 아직 지우지 않았어요"
+    "${conflict.plantName} 삭제 보류: 다른 기기에서 바뀌어 지우지 않았어요."
