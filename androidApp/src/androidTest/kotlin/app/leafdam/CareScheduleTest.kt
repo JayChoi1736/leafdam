@@ -181,7 +181,7 @@ class CareScheduleTest {
         // Three days later (WD-7): the repotting is due and the open fertilizing is overdue (WD-6), oldest first.
         now.set(ms("2027-01-14T23:00:00Z"))
         leaveAndReturn()
-        compose.onNode(hasText("오늘 할 일") and hasText("2027-01-15")).assertIsDisplayed()
+        compose.onNode(hasText("오늘 할 일") and hasText("2027-01-15")).performScrollTo().assertIsDisplayed()
         text("today-care-fertilizing-1").assertTextContains("비료 · 예정일 2027-01-12, 3일 지남")
         text("today-care-repotting-1").assertTextContains("오늘 분갈이")
         tap("care-done-repotting-1")

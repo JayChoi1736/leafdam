@@ -265,7 +265,7 @@ class MainActivityTest {
         // Same instant in Los Angeles is 2027-01-11: not due yet (WD-1 current zone).
         zone.set(TimeZone.of("America/Los_Angeles"))
         leaveAndReturn()
-        compose.onNode(hasText("오늘 할 일") and hasText("2027-01-11")).assertIsDisplayed()
+        compose.onNode(hasText("오늘 할 일") and hasText("2027-01-11")).performScrollTo().assertIsDisplayed()
         text("today-empty").assertIsDisplayed()
         text("plant-item-1").assertTextContains("다음 물주기 2027-01-12 (내일)")
 
@@ -277,7 +277,7 @@ class MainActivityTest {
         // Two days later and still open: stays in the list as overdue (WD-6).
         now.set(ms("2027-01-14T01:00:00Z"))
         leaveAndReturn()
-        compose.onNode(hasText("오늘 할 일") and hasText("2027-01-14")).assertIsDisplayed()
+        compose.onNode(hasText("오늘 할 일") and hasText("2027-01-14")).performScrollTo().assertIsDisplayed()
         text("today-item-1").assertTextContains("물주기 · 예정일 2027-01-12, 2일 지남")
 
         // Survives a restart unchanged.
@@ -311,7 +311,7 @@ class MainActivityTest {
         setSchedule(1, "3", "0") // due 01-11
         setSchedule(2, "3", "1") // due 01-12
         setSchedule(3, "3", "2") // due 01-13
-        compose.onNode(hasText("오늘 할 일") and hasText("2027-01-11")).assertIsDisplayed()
+        compose.onNode(hasText("오늘 할 일") and hasText("2027-01-11")).performScrollTo().assertIsDisplayed()
         text("today-item-1").assertTextContains("오늘 물주기")
         compose.onNodeWithTag("today-item-2").assertDoesNotExist()
         text("plant-item-2").assertTextContains("다음 물주기 2027-01-12 (내일)")
@@ -321,7 +321,7 @@ class MainActivityTest {
         now.set(ms("2027-01-11T15:00:00Z")) // Seoul 2027-01-12 00:00:00
         waitForText("today-item-2", "오늘 물주기")
         assertEquals(Lifecycle.State.RESUMED, scenario!!.state)
-        compose.onNode(hasText("오늘 할 일") and hasText("2027-01-12")).assertIsDisplayed()
+        compose.onNode(hasText("오늘 할 일") and hasText("2027-01-12")).performScrollTo().assertIsDisplayed()
         text("today-item-1").assertTextContains("물주기 · 예정일 2027-01-11, 1일 지남") // WD-6: stays until closed
         compose.onNodeWithTag("today-item-3").assertDoesNotExist()
         text("plant-item-1").assertTextContains("다음 물주기 2027-01-11 (1일 지남)")
@@ -347,7 +347,7 @@ class MainActivityTest {
         waitForText("detail-next-due", "(내일)")
         text("detail-next-due").assertTextEquals("다음 물주기: 2027-01-12 (내일)")
         tap("back")
-        compose.onNode(hasText("오늘 할 일") and hasText("2027-01-11")).assertIsDisplayed()
+        compose.onNode(hasText("오늘 할 일") and hasText("2027-01-11")).performScrollTo().assertIsDisplayed()
         text("today-empty").assertIsDisplayed()
         text("plant-item-1").assertTextContains("다음 물주기 2027-01-12 (내일)")
 
@@ -356,7 +356,7 @@ class MainActivityTest {
         shell("cmd alarm set-timezone Asia/Seoul")
         waitForText("today-item-1", "오늘 물주기")
         assertEquals(Lifecycle.State.RESUMED, scenario!!.state)
-        compose.onNode(hasText("오늘 할 일") and hasText("2027-01-12")).assertIsDisplayed()
+        compose.onNode(hasText("오늘 할 일") and hasText("2027-01-12")).performScrollTo().assertIsDisplayed()
     }
 
     @Test
