@@ -7,19 +7,29 @@
 // 2. With the service key: the photo objects through the Storage API (bytes included), then the
 //    records (rpc/finish_withdrawal refuses while an object is left), then the auth user. A failed
 //    step stops the run; the account stays withdrawn and refused, and a call with the service key
-//    as bearer finishes every withdrawal left. In production that call runs on a schedule
-//    (an operations decision, docs/withdrawal.md).
+//    or the sweep secret (WITHDRAWAL_SWEEP_SECRET) as bearer finishes every withdrawal left. A
+//    hosted project makes that call on a schedule (private.sweep_withdrawals, docs/withdrawal.md).
 //
 // Answers to the account: 200 {"status": "deleted"} when everything is gone, 202 {"status":
 // "withdrawn"} when the rest waits for that retry, else begin_withdrawal's error as PostgREST gave it
-// (401 session_revoked or account_deleted, 403 reauthentication_required). To the service key:
-// 200 {"finished": n, "pending": m}.
+// (401 session_revoked or account_deleted, 403 reauthentication_required). To the service key or
+// the sweep secret: 200 {"finished": n, "pending": m}.
 //
 // No imports: plain fetch against the stack's own REST, Storage and Auth APIs.
 
+/**
+ * A project API key: the one named `default` in the key dictionary a hosted project provides
+ * (SUPABASE_PUBLISHABLE_KEYS, SUPABASE_SECRET_KEYS), else the legacy key the local stack provides.
+ */
+function projectKey(dictionary: string, legacy: string): string {
+  const key = JSON.parse(Deno.env.get(dictionary) ?? "null")?.default;
+  return typeof key === "string" && key !== "" ? key : Deno.env.get(legacy) ?? "";
+}
+
 const api = Deno.env.get("SUPABASE_URL") ?? "";
-const anonKey = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
-const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+const anonKey = projectKey("SUPABASE_PUBLISHABLE_KEYS", "SUPABASE_ANON_KEY");
+const serviceKey = projectKey("SUPABASE_SECRET_KEYS", "SUPABASE_SERVICE_ROLE_KEY");
+const retryBearers = [Deno.env.get("WITHDRAWAL_SWEEP_SECRET"), serviceKey, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")];
 const BUCKET = "growth-photos";
 const service = { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` };
 
@@ -32,6 +42,10 @@ function sameSecret(a: string, b: string): boolean {
   let diff = 0;
   for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return diff === 0;
+}
+
+function mayFinishWaitingWithdrawals(bearer: string): boolean {
+  return retryBearers.some((secret) => sameSecret(bearer, secret ?? ""));
 }
 
 function rpc(name: string, headers: Record<string, string>, body: unknown = {}): Promise<Response> {
@@ -77,7 +91,7 @@ Deno.serve(async (request) => {
   const token = header.startsWith("Bearer ") ? header.slice("Bearer ".length) : "";
   if (token === "") return answer(401, { message: "session_revoked" });
 
-  if (sameSecret(token, serviceKey)) {
+  if (mayFinishWaitingWithdrawals(token)) {
     const pending = await rpc("pending_withdrawals", service);
     if (!pending.ok) return answer(502, { message: "could not read pending withdrawals" });
     const ids: string[] = await pending.json();
