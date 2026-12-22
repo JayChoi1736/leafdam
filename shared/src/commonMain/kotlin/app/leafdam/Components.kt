@@ -51,6 +51,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.ParentDataModifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -67,6 +69,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import app.leafdam.data.GrowthPhotos
 import app.leafdam.data.SyncState
 import app.leafdam.ui.MESSAGE_PHOTO_MISSING
@@ -87,14 +93,37 @@ internal class Action(
     val onClick: () -> Unit,
 )
 
+/**
+ * Space a child of [ScreenColumn] keeps from the one before or after it instead of [Spacing.sm].
+ * Between two children the larger wish holds.
+ */
+private class Gap(val before: Dp = Spacing.sm, val after: Dp = Spacing.sm) : ParentDataModifier {
+    override fun Density.modifyParentData(parentData: Any?): Any = this@Gap
+}
+
+private val AfterTitle = Gap(after = Spacing.md)
+private val BeforeSection = Gap(before = Spacing.section)
+
 @Composable
-internal fun ScreenColumn(content: @Composable ColumnScope.() -> Unit) {
-    Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+internal fun ScreenColumn(content: @Composable () -> Unit) {
+    Layout(
+        content,
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
             .padding(start = Spacing.gutter, end = Spacing.gutter, top = Spacing.lg, bottom = Spacing.section),
-        verticalArrangement = Arrangement.spacedBy(Spacing.sm),
-        content = content,
-    )
+    ) { measurables, constraints ->
+        val placeables = measurables.map { it.measure(constraints.copy(minWidth = 0, minHeight = 0)) }
+        val gaps = measurables.map { it.parentData as? Gap }
+        var height = 0
+        val tops = placeables.mapIndexed { index, placeable ->
+            if (index > 0) {
+                height += maxOf(gaps[index - 1]?.after ?: Spacing.sm, gaps[index]?.before ?: Spacing.sm).roundToPx()
+            }
+            height.also { height += placeable.height }
+        }
+        layout(constraints.constrainWidth(placeables.maxOfOrNull { it.width } ?: 0), constraints.constrainHeight(height)) {
+            placeables.forEachIndexed { index, placeable -> placeable.placeRelative(0, tops[index]) }
+        }
+    }
 }
 
 /** Screen readers and tests still get [text] itself, because the outer semantics win over BasicText's own. */
@@ -108,7 +137,7 @@ internal fun Title(text: String, modifier: Modifier = Modifier) {
     Words(
         text,
         MaterialTheme.typography.headlineMedium.copy(color = MaterialTheme.colorScheme.onSurface),
-        modifier.padding(bottom = Spacing.xs).semantics { heading() },
+        modifier.then(AfterTitle).semantics { heading() },
     )
 }
 
@@ -139,12 +168,9 @@ internal fun Divider(modifier: Modifier = Modifier) {
     Box(modifier.fillMaxWidth().height(Dimens.hairline).background(MaterialTheme.colorScheme.outlineVariant))
 }
 
-/** The rule sits [Spacing.section] under the element before it: [ScreenColumn] already leaves [Spacing.sm]. */
 @Composable
 internal fun Section(text: String, detail: String? = null) {
-    Column(
-        Modifier.fillMaxWidth().padding(top = Spacing.section - Spacing.sm).semantics(mergeDescendants = true) { heading() },
-    ) {
+    Column(Modifier.fillMaxWidth().then(BeforeSection).semantics(mergeDescendants = true) { heading() }) {
         Divider()
         Spacer(Modifier.height(Spacing.md))
         Words(text, MaterialTheme.typography.titleMedium.copy(color = MaterialTheme.colorScheme.onSurface))

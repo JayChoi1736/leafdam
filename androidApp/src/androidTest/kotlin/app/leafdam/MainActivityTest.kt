@@ -727,15 +727,19 @@ class MainActivityTest {
     fun aSectionRuleSitsTwentyFourDpUnderTheElementBeforeIt() {
         launch()
         addPlant("몬스테라", "거실")
-        assertEquals(24f, dpBetween("today-empty", "내 식물"), 1f)
+        assertEquals(24f, dpBetween(text("today-empty"), "내 식물"), 1f)
+        // With server settings the way to the account stands between the title and the first section.
+        if (compose.onAllNodesWithTag("open-account").fetchSemanticsNodes().isEmpty()) {
+            assertEquals(24f, dpBetween(compose.onNode(isHeading() and hasText(APP_NAME)), "오늘 할 일"), 1f)
+        }
         tap("plant-item-1")
-        assertEquals(24f, dpBetween("detail-location", "물주기 일정"), 1f)
-        assertEquals(24f, dpBetween("add-growth", "식물 삭제"), 1f)
+        assertEquals(24f, dpBetween(text("detail-location"), "물주기 일정"), 1f)
+        assertEquals(24f, dpBetween(text("add-growth"), "식물 삭제"), 1f)
     }
 
     /** Places before clipping, since the rule may still be under the screen's lower edge. */
-    private fun dpBetween(tagAbove: String, section: String): Float {
-        val above = text(tagAbove).fetchSemanticsNode()
+    private fun dpBetween(elementAbove: SemanticsNodeInteraction, section: String): Float {
+        val above = elementAbove.fetchSemanticsNode()
         val rule = compose.onNode(isHeading() and hasText(section)).fetchSemanticsNode()
         return (rule.positionInRoot.y - above.positionInRoot.y - above.size.height) / context.resources.displayMetrics.density
     }
