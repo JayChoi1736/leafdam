@@ -80,36 +80,6 @@ suspend fun followAccounts(
 }
 
 /**
- * The account line on the home screen: sign-in entry, the signed-in address, the re-auth or deletion
- * notice. [forgetDeleted] answers false while a photo file of the deleted account is left; the
- * notice then stays and says so.
- */
-@Composable
-internal fun AccountSummary(accounts: Accounts, navigator: Navigator, forgetDeleted: suspend (String) -> Boolean) {
-    val state by accounts.state.collectAsState()
-    val scope = rememberCoroutineScope()
-    when (val current = state) {
-        AccountState.Loading -> Unit
-        AccountState.SignedOut -> ActionButton("로그인 · 가입", "open-account") { navigator.open(Screen.Account) }
-        is AccountState.SignedIn -> {
-            BasicText("로그인: ${current.email ?: "이메일 없는 계정"}", Modifier.testTag("account-summary"), style = SecondaryStyle)
-            if (current.offline) BasicText(MESSAGE_ACCOUNT_OFFLINE, Modifier.testTag("account-offline"), style = SecondaryStyle)
-            ActionButton("계정", "open-account") { navigator.open(Screen.Account) }
-        }
-        is AccountState.ReauthRequired -> {
-            BasicText(reauthMessage(current.account), Modifier.testTag("reauth-notice"), style = ErrorStyle)
-            ActionButton("다시 로그인", "open-account") { navigator.open(Screen.Account) }
-        }
-        is AccountState.Deleted -> {
-            var filesLeft by remember(current.account.userId) { mutableStateOf(false) }
-            BasicText(deletedMessage(current.account), Modifier.testTag("account-deleted-notice"), style = ErrorStyle)
-            if (filesLeft) BasicText(MESSAGE_DELETED_FILES_LEFT, Modifier.testTag("deleted-files-left"), style = ErrorStyle)
-            ActionButton("확인", "deleted-ack") { scope.launch { filesLeft = !forgetDeleted(current.account.userId) } }
-        }
-    }
-}
-
-/**
  * Email sign-up and sign-in, Google sign-in when [google] is set, sign-out, and signing in again
  * after the session ended (docs/auth-client.md). Failures keep what was typed and say that local
  * records are untouched; nothing here writes records, only which partition is shown.
