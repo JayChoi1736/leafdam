@@ -73,7 +73,10 @@ def credentials_file():
 
 
 class Credentials:
-    """The three values of the credentials file. Refuses a file others can read or a missing value."""
+    """The three values of the credentials file. Refuses a file others can read, a line that is
+    not NAME=value and a missing value."""
+
+    VALUE = re.compile(r"""\s*(?:'(?P<single>[^']*)'|"(?P<double>[^"]*)"|(?P<bare>(?:[^\s#'"][^\s'"]*)?))(?P<comment>\s+#.*)?\s*""")
 
     def __init__(self, path):
         if not path.is_file():
@@ -82,12 +85,13 @@ class Credentials:
             raise Refusal(f"credentials file is readable by others; run: chmod 600 {path}")
         values = {}
         for line in path.read_text().splitlines():
-            name, separator, value = line.strip().removeprefix("export ").partition("=")
-            if separator and name.strip() in NAMES:
-                value = value.strip()
-                if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
-                    value = value[1:-1]
-                values[name.strip()] = value
+            name = re.match(r"\s*(?:export\s+)?(\w+)\s*=", line)
+            if name and name.group(1) in NAMES:
+                value = self.VALUE.fullmatch(line, name.end())
+                if not value:
+                    raise Refusal(f"credentials file {path}: the {name.group(1)} line is not NAME=value; "
+                                  "put a value with spaces or quotes in quotes, and a space before a # comment")
+                values[name.group(1)] = value["single"] or value["double"] or value["bare"]
         missing = [name for name in NAMES if not values.get(name)]
         if missing:
             raise Refusal(f"credentials file {path} has no value for: {', '.join(missing)}")
