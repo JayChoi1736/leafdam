@@ -59,9 +59,9 @@ import org.junit.Test
  * Device X is the app on the emulator, its clock fixed to 2027-01-12 08:00 in Seoul (winter); device Y is a
  * second client inside the test with its own Room file, session and change queue. X has a plant with
  * watering every 7 days due today, fertilizing every 30 days due in 5 and repotting every 12 days due in 1.
- * Rejecting a suggestion leaves the server's rows exactly as they were and gives Y nothing; approving the
- * three suggestions writes each schedule once on the server (version 2) and Y pulls exactly those
- * schedules, after which the same rules suggest nothing on Y. Needs server settings in the build;
+ * Rejecting a suggestion leaves X's schedules and the server's rows exactly as they were and gives Y nothing; approving the
+ * three suggestions writes each schedule once on the server (version 2), Y pulls exactly those
+ * schedules and holds what X holds, after which the same rules suggest nothing on Y. Needs server settings in the build;
  * scripts/e2e_local.sh provides them and fails on a skip.
  */
 class SuggestionLocalSupabaseTest {
@@ -286,12 +286,19 @@ class SuggestionLocalSupabaseTest {
         return account
     }
 
-    /** Y's Room holds exactly these three schedules of its one plant. */
-    private fun assertDeviceHas(y: Device, watering: WateringSchedule?, care: List<CareSchedule>) {
+    /** The device's Room holds exactly these three schedules of its one plant. */
+    private fun assertDeviceHas(db: LeafdamDatabase, watering: WateringSchedule?, care: List<CareSchedule>) {
         runBlocking {
-            assertEquals(listOfNotNull(watering), WateringScheduleRepository(y.db).getAll())
-            assertEquals(care, CareRepository(y.db).schedules().sortedBy { it.type })
+            assertEquals(listOfNotNull(watering), WateringScheduleRepository(db).getAll())
+            assertEquals(care, CareRepository(db).schedules().sortedBy { it.type })
         }
+    }
+
+    /** X's Room: the app's one plant and its schedules, as [assertDeviceHas] reads them with X's plant id. */
+    private fun assertXHas(watering: WateringSchedule, care: List<CareSchedule>) {
+        val db = LeafdamEnvironment.database(context)
+        val plant = runBlocking { PlantRepository(db).getAll().single().id }
+        assertDeviceHas(db, watering.copy(plantId = plant), care.map { it.copy(plantId = plant) })
     }
 
     @Test
@@ -307,7 +314,7 @@ class SuggestionLocalSupabaseTest {
             CareSchedule(plant, CareType.FERTILIZING, 30, day("2027-01-17")),
             CareSchedule(plant, CareType.REPOTTING, 12, day("2027-01-13")),
         )
-        assertDeviceHas(y, WateringSchedule(plant, 7, day("2027-01-12")), yStart)
+        assertDeviceHas(y.db, WateringSchedule(plant, 7, day("2027-01-12")), yStart)
         val rowsBefore = serverScheduleRows(token)
 
         // X rejects the watering suggestion.
@@ -319,7 +326,7 @@ class SuggestionLocalSupabaseTest {
         awaitNoTag("suggestion-change-watering")
         assertEquals("a rejection queues nothing", 0, runBlocking { LeafdamEnvironment.changeQueue(context)!!.count(userA) })
 
-        // X syncs (leaves and returns, which sends what waits and then reads the server), and has the same schedule.
+        // X syncs (leaves and returns, which sends what waits and then reads the server), and keeps all three schedules.
         tap("back")
         scenario!!.moveToState(Lifecycle.State.CREATED)
         scenario!!.moveToState(Lifecycle.State.RESUMED)
@@ -327,13 +334,13 @@ class SuggestionLocalSupabaseTest {
         awaitText("detail-next-due", "2027-01-12 (오늘)")
         Thread.sleep(3_000) // a round that would send something has gone by
         assertEquals(0, runBlocking { LeafdamEnvironment.changeQueue(context)!!.count(userA) })
-        assertEquals(WateringSchedule(1, 7, day("2027-01-12")), runBlocking { WateringScheduleRepository(LeafdamEnvironment.database(context)).scheduleFor(1) })
+        assertXHas(WateringSchedule(plant, 7, day("2027-01-12")), yStart)
 
         // The server's rows are byte for byte what they were; Y pulls nothing and keeps its schedules.
         assertEquals(rowsBefore, serverScheduleRows(token))
         assertEquals(start, serverSchedules(token))
         runBlocking { assertEquals(nothing, y.queue.pull(userA)) }
-        assertDeviceHas(y, WateringSchedule(plant, 7, day("2027-01-12")), yStart)
+        assertDeviceHas(y.db, WateringSchedule(plant, 7, day("2027-01-12")), yStart)
     }
 
     @Test
@@ -383,7 +390,7 @@ class SuggestionLocalSupabaseTest {
         listOf("sync-schedule", "sync-care-schedule-fertilizing", "sync-care-schedule-repotting").forEach { awaitNoTag(it, 60_000) }
         assertEquals("nothing waits on X", 0, runBlocking { LeafdamEnvironment.changeQueue(context)!!.count(userA) })
 
-        // Y pulls the three schedules and nothing else; the rules suggest nothing more for moist soil there.
+        // Y pulls the three schedules and nothing else, and holds what X holds; the rules suggest nothing more for moist soil there.
         val expectedCare = listOf(
             CareSchedule(plant, CareType.FERTILIZING, 60, day("2027-02-16")),
             CareSchedule(plant, CareType.REPOTTING, 9, day("2027-01-12")),
@@ -393,7 +400,8 @@ class SuggestionLocalSupabaseTest {
             assertEquals(nothing, y.queue.pull(userA))
         }
         val wateringY = WateringSchedule(plant, 10, day("2027-01-15"))
-        assertDeviceHas(y, wateringY, expectedCare)
+        assertDeviceHas(y.db, wateringY, expectedCare)
+        assertXHas(wateringY, expectedCare)
         runBlocking {
             assertEquals(
                 emptyList<Any>(),

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Phase 1 (MVP) completion criteria end to end on an emulator against the local Supabase
+# Phase 1 (MVP) and phase 2 completion criteria end to end on an emulator against the local Supabase
 # (docs/e2e-local.md). Starts the stack when it is not running, resets it to the migrations, runs the
-# app's instrumented tests on the Gradle managed emulator (api34) and judges each scenario E-01..E-09
+# app's instrumented tests on the Gradle managed emulator (api34) and judges each scenario E-01..E-13
 # by its tests. "Device B" in a test is a second client inside the test with its own Room file,
 # photo files and session.
 #
@@ -31,7 +31,7 @@ if [ -n "${E2E_SOURCES:-}" ] && [ -z "${E2E_REPORT:-}" ]; then
 fi
 sources=${E2E_SOURCES:-$root/androidApp/src/androidTest/kotlin/app/leafdam}
 
-# ID|scenario (roadmap phase 1 completion criteria)|tests: Class is every test of the class, Class#method one test.
+# ID|scenario (roadmap completion criteria: E-01..E-09 phase 1, E-10..E-13 phase 2)|tests: Class is every test of the class, Class#method one test.
 scenarios='E-01|등록·물주기·성장 사진 왕복 (기기 A↔B)|MvpLocalSupabaseTest#aPlantAWateringAndAGrowthPhotoGoFromEachDeviceToTheOther PullLocalSupabaseTest PhotoLocalSupabaseTest
 E-02|네트워크 차단 중 완료·수정 → 재연결 후 두 기기 일치·중복 없음·실패 재시도|MvpLocalSupabaseTest#changesOnBothDevicesWhileXIsOfflineMeetOnceAfterAFailedSendGoesAgain SyncLocalSupabaseTest
 E-03|같은 이력 동시 수정|ConflictLocalSupabaseTest
@@ -40,7 +40,11 @@ E-05|계정 전환·로그아웃·탈퇴|AuthLocalSupabaseTest WithdrawalLocalSu
 E-06|새 기기 복원|PullLocalSupabaseTest PhotoLocalSupabaseTest MvpLocalSupabaseTest#aPlantAWateringAndAGrowthPhotoGoFromEachDeviceToTheOther
 E-07|사진 권한 거부·업로드 실패|MainActivityTest#growthPhotoPickSurvivesCancelDenialUnreadableItemRecreateAndRestart PhotoLocalSupabaseTest
 E-08|알림 권한 거부 시 오늘 할 일 표시, 허용 뒤 재부팅·시간대 변경 재예약|NotificationPermissionDeniedTest WateringRemindersTest
-E-09|로그인 실패·네트워크 장애 안내 (기록 유지)|MvpLocalSupabaseTest#aWrongPasswordAndASignInWithoutConnectionSaySoAndKeepEveryRecord AuthLocalSupabaseTest AccountScreenTest#aFailedSignInOrSignUpKeepsLocalRecordsAndWhatWasTyped SyncLocalSupabaseTest'
+E-09|로그인 실패·네트워크 장애 안내 (기록 유지)|MvpLocalSupabaseTest#aWrongPasswordAndASignInWithoutConnectionSaySoAndKeepEveryRecord AuthLocalSupabaseTest AccountScreenTest#aFailedSignInOrSignUpKeepsLocalRecordsAndWhatWasTyped SyncLocalSupabaseTest
+E-10|제안 주기 거절 시 기존 일정 유지 (2단계)|SuggestionLocalSupabaseTest#rejectingASuggestionChangesNothingOnTheServerOrAnotherDevice CycleSuggestionTest#rejectingSavesNothingAndApprovingSavesAtOnceAndSurvivesARestart CycleSuggestionTest#approvingAWateringSuggestionMovesTheReminderAndRejectingLeavesIt
+E-11|제안 승인 후 두 기기에 같은 일정 (2단계)|SuggestionLocalSupabaseTest#approvedSuggestionsReachTheServerOnceAndAnotherDevice
+E-12|내보내기 → 앱 데이터 삭제(재설치) → 복원 후 기록·사진·날짜 일치 (2단계)|ReinstallLocalSupabaseTest RestoreLocalSupabaseTest#recordsThatNeverLeftTheDeviceReachTheServerThroughTheRestore AccountRestoreScreenTest#afterAReinstallTheSavedFileBringsBackTheRecordsAndThePhoto
+E-13|복원 중복 없음·다른 계정 혼입 없음 (2단계)|ReinstallLocalSupabaseTest RestoreLocalSupabaseTest AccountExportScreenTest#theSignedInAccountSavesOnlyItsOwnRecordsWhereThePickerSays AccountRestoreScreenTest#anotherAccountsFileIsRefusedAndNothingIsRestored'
 
 wanted=""
 want() { case " $wanted " in *" $1 "*) ;; *) wanted="$wanted $1" ;; esac; }
