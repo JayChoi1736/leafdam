@@ -4,7 +4,7 @@
 
 ## 테마
 
-`LeafdamTheme`이 `App`의 가장 바깥에서 `MaterialTheme`으로 토큰을 전달한다. 테마는 라이트 하나다. 시스템 다크 모드에서도 같은 색을 쓰고, 시스템 동적 색은 쓰지 않는다. 상태 표시줄과 내비게이션 바는 다크 모드에서도 `surface` 바탕에 어두운 아이콘으로 고정한다(`MainActivity`의 `SystemBarStyle.light`).
+`LeafdamTheme`이 `App`의 가장 바깥에서 `MaterialTheme`으로 토큰을 전달한다. 테마는 라이트 하나다. 시스템 다크 모드에서도 같은 색을 쓰고, 시스템 동적 색은 쓰지 않는다. 상태 표시줄과 내비게이션 바는 다크 모드에서도 `surface` 바탕에 어두운 아이콘으로 고정한다(`MainActivity`의 `SystemBarStyle.light`). 첫 화면을 그리기 전에는 창 테마 `Theme.Leafdam`이 같은 일을 한다.
 
 Material 3 컴포넌트는 쓰지 않는다. 화면은 `BasicText`, `BasicTextField` 위에 만든 아래 컴포넌트만 쓴다.
 
@@ -30,7 +30,7 @@ Material 3 컴포넌트는 쓰지 않는다. 화면은 `BasicText`, `BasicTextFi
 
 ## 글꼴
 
-Noto Sans KR 400과 700을 앱에 넣었다(`shared/src/commonMain/composeResources/font/`). 서브셋이 아닌 원본이라 사용자가 입력한 한글을 모두 그린다. 라이선스는 SIL OFL 1.1이고 전문은 `composeResources/files/NotoSansKR-OFL.txt`로 APK에 함께 들어간다.
+Noto Sans KR 400과 700을 앱에 넣었다(`shared/src/commonMain/composeResources/font/`). notofonts/noto-cjk가 배포하는 한국어판 OTF(`Sans/SubsetOTF/KR`)이고, 한글 음절 11,172자와 자모를 모두 담고 있어 사용자가 입력한 한글을 모두 그린다. 라이선스는 SIL OFL 1.1이고 전문은 `composeResources/files/NotoSansKR-OFL.txt`로 APK에 함께 들어간다.
 
 | 스타일 | 크기/줄 높이 | 굵기 | `MaterialTheme.typography` | 쓰는 곳 |
 |---|---|---|---|---|
@@ -86,6 +86,8 @@ Noto Sans KR 400과 700을 앱에 넣었다(`shared/src/commonMain/composeResour
 | `Outlined` | 1dp outline 테두리, primary 글자 | 무게가 같은 선택 |
 | `Text` | 바탕과 테두리 없음, primary 글자, 왼쪽 정렬 | 보통의 보조 행동 |
 | `Destructive` | 1dp error 테두리, error 글자 | 삭제를 열거나 확정 |
+
+바탕이나 테두리가 있는 버튼은 안쪽 여백이 좌우 12dp다. `Text`는 좌우 2dp(`Dimens.textActionInset`)라서 글자가 본문 왼쪽 선에 맞는다. 어느 쪽이든 누르는 영역은 48dp 이상이다.
 
 한 화면에 `Filled`는 하나까지만 보인다. 후보가 여럿이면 화면 위쪽의 첫 번째만 채운다.
 
