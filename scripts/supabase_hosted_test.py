@@ -129,6 +129,15 @@ for name in supabase_hosted.NAMES:
 refused("a file with no value at all names all three", hosted("link", file=credentials("# nothing yet\n")),
         "no value for: " + ", ".join(supabase_hosted.NAMES))
 refused("a malformed project ref is refused", hosted("migrations", file=credentials(GOOD.replace(REF, "Not-A-Ref"))), "not a project ref")
+template = re.search(r"```sh\n(SUPABASE_ACCESS_TOKEN=.*?)```", (ROOT / "docs" / "supabase-hosted.md").read_text(), re.S).group(1)
+refused("the documented template, not filled in, names all three", hosted("preflight", file=credentials(template)),
+        "no value for: " + ", ".join(supabase_hosted.NAMES))
+refused("the documented template with only the project ref filled in names the other two",
+        hosted("preflight", file=credentials(template.replace("SUPABASE_PROJECT_REF=", f"SUPABASE_PROJECT_REF={REF}"))),
+        "no value for: SUPABASE_ACCESS_TOKEN, SUPABASE_DB_PASSWORD")
+code, output, calls = hosted("preflight", file=credentials(GOOD.replace(TOKEN, "two words")))
+checks.check("a value with a space and no quotes is refused without being printed",
+             code == 2 and calls == [] and "SUPABASE_ACCESS_TOKEN line" in output and "two words" not in output, f"exit {code}: {output[:200]}")
 code, output, calls = run("supabase_backup.py", "backup", file=tmp / "absent", LEAFDAM_BACKUP_DIR=str(tmp / "backups"))
 checks.check("backup of the hosted project: no credentials file is refused", code == 2 and calls == [] and "not found" in output, output[:200])
 
@@ -159,6 +168,18 @@ quoted = f'# deploy\nexport SUPABASE_ACCESS_TOKEN="{TOKEN}"\n  SUPABASE_PROJECT_
 code, output, calls = hosted("migrations", file=credentials(quoted))
 checks.check("quotes, export, comments and other names in the file are understood",
              code == 0 and calls[0]["env"]["SUPABASE_ACCESS_TOKEN"] == TOKEN and without_workdir(calls) == [f"db push --remote={REF} --dry-run"])
+filled = template
+for name, value in zip(supabase_hosted.NAMES, (TOKEN, REF, PASSWORD)):
+    filled = filled.replace(f"{name}=", f"{name}={value}")
+code, output, calls = hosted("migrations", file=credentials(filled))
+checks.check("the documented template filled in, its comments kept, gives the three values",
+             code == 0 and calls[0]["env"] == {"SUPABASE_ACCESS_TOKEN": TOKEN, "SUPABASE_DB_PASSWORD": PASSWORD, "SUPABASE_PROJECT_ID": REF},
+             f"exit {code}")
+commented = f"SUPABASE_ACCESS_TOKEN={TOKEN}#1  # a # inside a word stays\nSUPABASE_PROJECT_REF={REF}\t# ref\nSUPABASE_DB_PASSWORD='{PASSWORD} # x' # quoted\n"
+code, output, calls = hosted("migrations", file=credentials(commented))
+checks.check("a comment starts at a # after whitespace, outside quotes",
+             code == 0 and calls[0]["env"] == {"SUPABASE_ACCESS_TOKEN": TOKEN + "#1", "SUPABASE_DB_PASSWORD": PASSWORD + " # x",
+                                                "SUPABASE_PROJECT_ID": REF}, f"exit {code}")
 
 code, output, calls = hosted("preflight")
 checks.check("preflight runs no CLI command against the project and names the project and the settings",

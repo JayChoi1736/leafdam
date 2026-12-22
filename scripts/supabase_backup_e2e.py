@@ -6,11 +6,16 @@ SUPABASE_WORKDIR is the running stack that is backed up; RESTORE_WORKDIR is a se
 with its own project id and ports and no account yet (a fresh `supabase start` or `db reset`).
 
 * Accounts A and B get records and photos of different bytes and types on the source stack.
+* Three more accounts with records and a photo delete themselves. For two of them photo deletion
+  fails (a trigger on storage.objects), so they wait with their rows, photo and auth user (202), one
+  of them for 8 days; the third is deleted at once (200).
 * `backup --local` writes a backup outside the repository with directories 700 and files 600,
   and removes an expired backup that was lying there. A directory inside the repository is refused.
-* `restore-local` loads it into the restore stack: every table has the same rows as the source,
-  A and B sign in with their passwords and read the same records, every photo object has the same
-  bytes and type, and B still cannot read A's photo. A second restore and a damaged backup are refused.
+  No file of the backup holds the id, the address or the photo bytes of the three deleted accounts.
+* `restore-local` loads it into the restore stack: every table has the same rows as the source had
+  with A and B alone, A and B sign in with their passwords and read the same records, every photo
+  object has the same bytes and type, and B still cannot read A's photo. A second restore and a
+  damaged backup are refused.
 * `prune` removes backups made 7 or more days ago and keeps younger ones and everything else.
 
 The backups go to a temporary directory that is removed at the end. The source stack's test
@@ -39,6 +44,12 @@ checks.need("the restore stack is another stack than the source", target.project
 checks.need("the restore stack has no account yet", target.sql("select count(*) from auth.users") == "0")
 server = source.server()
 backups = pathlib.Path(tempfile.mkdtemp(prefix="leafdam-backup-e2e-"))
+FAULT = "e2e_backup_fail_photo_delete"
+DELETED = {"waiting": "waits to be deleted", "waiting-8-days": "has waited 8 days to be deleted", "finished": "was deleted"}
+
+
+def clear_fault():
+    source.sql(f"drop trigger if exists {FAULT} on storage.objects; drop function if exists public.{FAULT}();", user="supabase_admin")
 
 
 def tool(*args, workdir=None, directory=backups):
@@ -84,6 +95,26 @@ try:
     checks.need("the source stack has accounts, rows and photo objects to back up",
                 len(before_photos) >= 2 and all(status == 200 for status, _ in before_photos.values()), str(before))
 
+    deleted = {}
+    for who in DELETED:
+        email, user = server.create_account(who)
+        photo = b"\xff\xd8leafdam-backup-" + who.encode() + os.urandom(64)
+        server.add_records(user, server.sign_in(email)["access_token"], photo)
+        deleted[who] = (email, user, photo)
+    waiting = [deleted[who][1] for who in ("waiting", "waiting-8-days")]
+    source.sql(f"""create function public.{FAULT}() returns trigger language plpgsql as $$
+               begin raise exception 'e2e: photo delete fails'; end $$;
+               create trigger {FAULT} before delete on storage.objects for each row
+               when (split_part(old.name, '/', 1) in ('{waiting[0]}', '{waiting[1]}')) execute function public.{FAULT}();""",
+               user="supabase_admin")
+    answers = {who: server.delete_account(server.sign_in(email)["access_token"])[0] for who, (email, _, _) in deleted.items()}
+    source.sql(f"update private.withdrawals set started_at = now() - interval '8 days' where user_id = '{waiting[1]}'")
+    checks.need("two deleted accounts wait with their rows and photo (202), one of them for 8 days; the third is gone (200)",
+                answers == {"waiting": 202, "waiting-8-days": 202, "finished": 200} and all(server.objects(user) for user in waiting)
+                and source.sql("select count(*) || ',' || count(*) filter (where started_at < now() - interval '7 days') "
+                               "from private.withdrawals") == "2,1", str(answers))
+    before["private.withdrawn_sessions"] = fingerprints(source)["private.withdrawn_sessions"]
+
     status, said = tool("backup", "--local", directory=ROOT / "backups-inside-the-repository")
     checks.check("a backup directory inside the repository is refused", status == 2 and not (ROOT / "backups-inside-the-repository").exists(), said)
     (backups / day(8)).mkdir()
@@ -103,6 +134,11 @@ try:
                  all((backup / name).stat().st_size > 0 for name in ("schema.sql", "data.sql", "SHA256SUMS")))
     checks.check("the backup does not hold the sweep secret's Vault entries",
                  '"vault"' not in (backup / "data.sql").read_text())
+    checks.check("backup says how many accounts it left out", "left out 2 accounts" in said, said)
+    files = {path.relative_to(backup).as_posix(): path.read_bytes() for path in backup.rglob("*") if path.is_file()}
+    for who, (email, user, photo) in deleted.items():
+        found = sorted({name for name, body in files.items() if user in name or any(trace in body for trace in (user.encode(), email.encode(), photo))})
+        checks.check(f"no file of the backup holds the id, the address or the photo bytes of the account that {DELETED[who]}", found == [], str(found))
 
     damaged = backups / "damaged"
     shutil.copytree(backup, damaged)
@@ -114,7 +150,7 @@ try:
     status, said = tool("restore-local", str(backup), workdir=target.workdir)
     checks.need("restore-local loads the backup into the restore stack", status == 0, f"exit {status}: {said}")
     after = fingerprints(target)
-    checks.check("every table has the same rows as the source", after == before,
+    checks.check("every table has the same rows as the source had with A and B alone", after == before,
                  str({name: (before[name], after.get(name)) for name in before if before[name] != after.get(name)}))
     checks.check("every photo object has the same bytes", photos(target) == before_photos)
     restored = target.server()
@@ -143,6 +179,7 @@ try:
                  set(left) == {backup.name, day(6), day(0), "notes", day(10) + ".txt"}, str(left))
 finally:
     shutil.rmtree(backups, ignore_errors=True)
+    clear_fault()
     if not server.remove_accounts():
         checks.check("the source stack's test accounts are removed", False)
 
