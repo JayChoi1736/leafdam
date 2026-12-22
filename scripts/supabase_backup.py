@@ -5,13 +5,20 @@
   backup [--local]        removes expired backups, then writes <backup dir>/<UTC time>/ with
                           schema.sql, data.sql (accounts and records), storage/growth-photos/...
                           (the photo objects) and SHA256SUMS
-  prune                   removes backups made 7 or more days ago (UTC dates)
+  prune                   removes backups made 6 or more days ago (UTC dates)
   restore-local <backup>  loads a backup into the local stack, which must have no account yet
 
 The backup directory is LEAFDAM_BACKUP_DIR, else ~/leafdam-backups. It must lie outside the
 repository; directories are 700 and files 600, because a backup holds every account's address,
-password hash, records and photos. A backup is kept 7 days, so what a deleted account left in
-backups is gone within 7 days of the deletion, provided `backup` or `prune` runs every day.
+password hash, records and photos.
+
+No backup is older than 7 days, provided `backup` or `prune` runs at least once a day: a run
+removes the backups that would pass 7 days before the next day's run.
+
+A backup holds nothing of a withdrawn account, also while the server still waits to delete its
+rows and photos. backup drops every row that names an account in private.withdrawals before it
+writes the dump, does not download that account's photos, and leaves out the auth audit log.
+So what an account left in backups is gone within 7 days of its withdrawal.
 
 backup reads the hosted project through scripts/supabase_hosted.py (credentials file, download
 only); with --local it reads the local stack instead (SUPABASE_WORKDIR names a stack configured in
@@ -35,7 +42,8 @@ import urllib.parse
 from supabase_hosted import ROOT, Credentials, Hosted, Refusal, credentials_file, supabase_bin
 from supabase_smoke import BUCKET, LocalStack
 
-KEEP_DAYS = 7
+MAX_AGE_DAYS = 7
+NOT_BACKED_UP = "auth.audit_log_entries"  # it keeps the address of every deleted account
 BACKUP_NAME = re.compile(r"(\d{8})T\d{6}Z(\.partial)?")
 COPY = re.compile(r'^COPY ("[^"]+"\."[^"]+") \((.*)\) FROM stdin;$')
 
@@ -58,29 +66,43 @@ def prune(root):
         name = BACKUP_NAME.fullmatch(entry.name)
         if name and entry.is_dir() and not entry.is_symlink():
             made = datetime.datetime.strptime(name.group(1), "%Y%m%d").date()
-            if (today - made).days >= KEEP_DAYS:
+            older_than_max_age_by_tomorrow = (today - made).days >= MAX_AGE_DAYS - 1
+            if older_than_max_age_by_tomorrow:
                 shutil.rmtree(entry)
                 print(f"removed expired backup {entry.name}")
 
 
-def raw_copy_rows(dump, table):
-    rows, columns = [], None
-    with open(dump, encoding="utf-8") as lines:
-        for line in lines:
-            line = line.rstrip("\n")
-            if columns is None:
-                header = COPY.match(line)
-                if header and header.group(1) == table:
-                    columns = [column.strip().strip('"') for column in header.group(2).split(",")]
-            elif line == "\\.":
-                break
-            else:
-                rows.append(dict(zip(columns, line.split("\t"))))
-    return rows
+def copy_rows(lines, table):
+    rows = None
+    for line in lines:
+        if rows is None:
+            header = COPY.match(line)
+            if header and header.group(1) == table:
+                columns = [column.strip().strip('"') for column in header.group(2).split(",")]
+                rows = []
+        elif line == "\\.":
+            return rows
+        else:
+            rows.append(dict(zip(columns, line.split("\t"))))
+    raise RuntimeError(f"the data dump has no table {table}")
 
 
-def photo_names(dump):
-    return sorted(row["name"] for row in raw_copy_rows(dump, '"storage"."objects"') if row["bucket_id"] == BUCKET)
+def dump_data_in_memory(cli):
+    return cli("db", "dump", "--data-only", "--use-copy", "--exclude", NOT_BACKED_UP).split("\n")
+
+
+def without_withdrawn_accounts(lines):
+    withdrawn = [row["user_id"] for row in copy_rows(lines, '"private"."withdrawals"')]
+    kept, in_rows = [], False
+    for line in lines:
+        if in_rows and line == "\\.":
+            in_rows = False
+        elif in_rows and any(user in line for user in withdrawn):
+            continue
+        elif COPY.match(line):
+            in_rows = True
+        kept.append(line)
+    return kept, len(withdrawn)
 
 
 def checksums(directory):
@@ -97,26 +119,27 @@ def backup(local):
         workdir = pathlib.Path(os.environ.get("SUPABASE_WORKDIR") or ROOT)
 
         def cli(*args):
-            done = subprocess.run([supabase_bin(), *args, "--workdir", str(workdir)], cwd=ROOT,
-                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            done = subprocess.run([supabase_bin(), *args, "--workdir", str(workdir)], cwd=ROOT, capture_output=True, text=True)
             if done.returncode != 0:
-                raise RuntimeError(f"supabase {' '.join(args[:2])} failed: {done.stdout.strip()[-300:]}")
+                raise RuntimeError(f"supabase {' '.join(args[:2])} failed: {done.stderr.strip()[-300:]}")
+            return done.stdout
     else:
         hosted = Hosted(Credentials(credentials_file()))
 
         def cli(*args):
-            hosted.cli(*args, hosted.remote(), quiet=True)
+            return hosted.cli(*args, hosted.remote(), quiet=True)
 
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     partial = root / f"{stamp}.partial"
     partial.mkdir()
     try:
         cli("db", "dump", "--file", str(partial / "schema.sql"))
-        cli("db", "dump", "--data-only", "--use-copy", "--file", str(partial / "data.sql"))
-        names = photo_names(partial / "data.sql")
+        data, withdrawn = without_withdrawn_accounts(dump_data_in_memory(cli))
+        (partial / "data.sql").write_text("\n".join(data), encoding="utf-8")
+        names = sorted(row["name"] for row in copy_rows(data, '"storage"."objects"') if row["bucket_id"] == BUCKET)
         (partial / "storage" / BUCKET).mkdir(parents=True)
-        if names:  # the CLI fails on an empty bucket
-            cli("storage", "cp", "--recursive", f"ss:///{BUCKET}/", str(partial / "storage"), "--experimental")
+        for account in sorted({name.split("/")[0] for name in names}):
+            cli("storage", "cp", "--recursive", f"ss:///{BUCKET}/{account}/", str(partial / "storage" / BUCKET), "--experimental")
         missing = [name for name in names if not (partial / "storage" / BUCKET / name).is_file()]
         if missing:
             raise RuntimeError(f"{len(missing)} of {len(names)} photo objects in the dump were not downloaded")
@@ -127,8 +150,9 @@ def backup(local):
         shutil.rmtree(partial, ignore_errors=True)
         raise
     partial.rename(root / stamp)
-    accounts = len(raw_copy_rows(root / stamp / "data.sql", '"auth"."users"'))
-    print(f"backup {root / stamp}: {accounts} accounts, {len(names)} photo objects")
+    accounts = len(copy_rows(data, '"auth"."users"'))
+    print(f"backup {root / stamp}: {accounts} accounts, {len(names)} photo objects; "
+          f"left out {withdrawn} accounts that are withdrawn and not yet deleted")
 
 
 def load_rows(stack, dump):

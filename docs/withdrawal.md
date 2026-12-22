@@ -2,7 +2,7 @@
 
 계정 탈퇴는 유예 없이 바로 처리한다. 재인증 → 서버가 계정을 탈퇴 상태로 표시하고 모든 세션을 끝냄 → 사진 객체 → 레코드 → Auth 사용자 순으로 지운다. 탈퇴를 표시한 순간부터 그 계정의 모든 기기 요청과 토큰 갱신을 거부한다. 서비스 결정 문서의 TW-1~TW-4, CF-6과 [account-data-boundary.md](account-data-boundary.md)의 ACC-07·ACC-08, AC-10·AC-11을 따른다.
 
-범위 밖: 탈퇴 유예·철회, 오프라인 탈퇴 접수(AB-6은 온라인 전용으로 구현), 이미 발급된 서명 URL의 즉시 무효화(AB-12 미결정). 백업은 7일 보존한다([supabase-hosted.md](supabase-hosted.md)).
+범위 밖: 탈퇴 유예·철회, 오프라인 탈퇴 접수(AB-6은 온라인 전용으로 구현), 이미 발급된 서명 URL의 즉시 무효화(AB-12 미결정). 백업은 7일 안에 지운다([supabase-hosted.md](supabase-hosted.md)).
 
 ## 왜 세션 검사가 필요한가
 

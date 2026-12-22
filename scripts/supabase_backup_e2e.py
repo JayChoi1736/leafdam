@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Backup and restore round trip on two local Supabase stacks, and the 7-day expiry of backups
+"""Backup and restore round trip on two local Supabase stacks, and backups expiring within 7 days
 (scripts/supabase_backup.py, docs/supabase-hosted.md).
 
 SUPABASE_WORKDIR is the running stack that is backed up; RESTORE_WORKDIR is a second running stack
@@ -12,11 +12,13 @@ with its own project id and ports and no account yet (a fresh `supabase start` o
 * `backup --local` writes a backup outside the repository with directories 700 and files 600,
   and removes an expired backup that was lying there. A directory inside the repository is refused.
   No file of the backup holds the id, the address or the photo bytes of the three deleted accounts.
-* `restore-local` loads it into the restore stack: every table has the same rows as the source had
-  with A and B alone, A and B sign in with their passwords and read the same records, every photo
-  object has the same bytes and type, and B still cannot read A's photo. A second restore and a
-  damaged backup are refused.
-* `prune` removes backups made 7 or more days ago and keeps younger ones and everything else.
+* `restore-local` loads it into the restore stack: every table has the rows the source had with A
+  and B alone, plus the session ids of the deleted accounts (private.withdrawn_sessions, which name
+  no account). A and B sign in with their passwords and read the same records, every photo object
+  has the same bytes and type, and B still cannot read A's photo. A second restore and a damaged
+  backup are refused.
+* `prune` removes backups made 6 or more days ago, so that none passes 7 days before the next day's
+  run, and keeps younger ones and everything else.
 
 The backups go to a temporary directory that is removed at the end. The source stack's test
 accounts are removed; the restore stack keeps the restored data. Prints one line per check and
@@ -150,7 +152,7 @@ try:
     status, said = tool("restore-local", str(backup), workdir=target.workdir)
     checks.need("restore-local loads the backup into the restore stack", status == 0, f"exit {status}: {said}")
     after = fingerprints(target)
-    checks.check("every table has the same rows as the source had with A and B alone", after == before,
+    checks.check("every table has the rows the source had with A and B alone, and the session ids of the deleted accounts", after == before,
                  str({name: (before[name], after.get(name)) for name in before if before[name] != after.get(name)}))
     checks.check("every photo object has the same bytes", photos(target) == before_photos)
     restored = target.server()
@@ -168,15 +170,15 @@ try:
     status, said = tool("restore-local", str(backup), workdir=target.workdir)
     checks.check("a second restore into the same stack is refused", status == 2, said)
 
-    for name in (day(7), day(30), day(6), day(0), day(9) + ".partial", "notes"):
+    for name in (day(6), day(30), day(5), day(0), day(9) + ".partial", "notes"):
         (backups / name).mkdir(exist_ok=True)
     (backups / (day(10) + ".txt")).write_text("not a backup directory")
     status, said = tool("prune")
     left = sorted(entry.name for entry in backups.iterdir())
-    checks.check("prune removes backups made 7 or more days ago, finished or not",
-                 status == 0 and not {day(7), day(30), day(9) + ".partial"} & set(left), f"exit {status}: {left}")
+    checks.check("prune removes backups made 6 or more days ago, finished or not",
+                 status == 0 and not {day(6), day(30), day(9) + ".partial"} & set(left), f"exit {status}: {left}")
     checks.check("prune keeps younger backups and everything that is not a backup",
-                 set(left) == {backup.name, day(6), day(0), "notes", day(10) + ".txt"}, str(left))
+                 set(left) == {backup.name, day(5), day(0), "notes", day(10) + ".txt"}, str(left))
 finally:
     shutil.rmtree(backups, ignore_errors=True)
     clear_fault()

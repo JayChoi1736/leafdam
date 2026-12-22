@@ -16,6 +16,7 @@ SUPABASE_DB_PASSWORD=    # 프로젝트 DB 비밀번호
 ```
 
 - 파일 권한은 600이어야 한다. 다른 사용자가 읽을 수 있으면 스크립트가 거부한다.
+- 한 줄에 `이름=값` 하나를 쓴다. 공백 뒤의 `#`부터 줄 끝까지는 주석이다. 공백이나 따옴표가 든 값은 따옴표로 감싼다. 읽을 수 없는 줄은 거부한다.
 - 스크립트는 세 값을 이 파일에서만 읽는다. 환경 변수(`SUPABASE_ACCESS_TOKEN`, `SUPABASE_YES` 등)와 명령줄 인자는 쓰지 않고 CLI에 넘기지도 않는다. 값은 출력하지 않고, CLI 출력에 섞여 나오면 `[redacted]`로 바꾼다.
 - 값이 하나라도 비면 모든 단계를 거부하고 빠진 이름만 알려 준다.
 
@@ -98,10 +99,10 @@ SUPABASE_WORKDIR=<빈 로컬 스택> scripts/supabase_backup.py restore-local <�
 ```
 
 - **위치:** `LEAFDAM_BACKUP_DIR`, 없으면 `~/leafdam-backups`. 저장소 안의 경로는 거부한다. 디렉터리는 700, 파일은 600이다. 백업에는 모든 계정의 주소, 비밀번호 해시, 기록, 사진이 들어 있고 암호화하지 않는다.
-- **내용:** `<UTC 시각>/` 아래 `schema.sql`, `data.sql`(`supabase db dump`), `storage/growth-photos/...`(`supabase storage cp`로 받은 사진 객체), `SHA256SUMS`. Vault 값과 pg_cron 작업은 덤프에 없다. 덤프에 있는 사진을 하나라도 못 받으면 백업을 남기지 않고 실패한다.
+- **내용:** `<UTC 시각>/` 아래 `schema.sql`, `data.sql`(`supabase db dump`), `storage/growth-photos/...`(`supabase storage cp`로 계정 폴더마다 받은 사진 객체), `SHA256SUMS`. Vault 값과 pg_cron 작업은 덤프에 없다. Auth 감사 기록(`auth.audit_log_entries`)은 삭제된 계정의 주소를 계속 담고 있어서 백업하지 않는다. 덤프에 있는 사진을 하나라도 못 받으면 백업을 남기지 않고 실패한다.
 - **대상:** 자격 증명 파일의 프로젝트에서 읽기만 한다. `--local`을 붙이면 로컬 스택을 백업한다.
-- **보존 7일:** `backup`과 `prune`은 이름의 UTC 날짜가 7일 이상 지난 백업을 지운다. 끝나지 않은 백업(`.partial`)도 같다. 백업 이름이 아닌 항목은 건드리지 않는다.
-- **탈퇴한 계정:** 탈퇴 삭제가 끝난 뒤에 만든 백업에는 그 계정이 없다. 그 전 백업은 7일 뒤 지워진다. 그래서 `backup`이나 `prune`을 매일 실행하면 탈퇴한 계정의 데이터는 삭제가 끝난 날부터 7일 안에 백업에서도 사라진다. 실행을 거르면 그만큼 늦어진다.
+- **백업은 7일을 넘기지 않는다:** `backup`과 `prune`은 이름의 UTC 날짜가 6일 이상 지난 백업을 지운다. 다음 날 실행 전에 7일을 넘길 백업이다. 그래서 하루에 한 번 실행하면 7일보다 오래된 백업이 없고, 최근 6일치 백업이 남는다. 끝나지 않은 백업(`.partial`)도 같은 규칙으로 지운다. 백업 이름이 아닌 항목은 건드리지 않는다.
+- **탈퇴한 계정:** 탈퇴가 확정된 계정은 그 뒤에 만드는 백업에 들어가지 않는다. `delete-account`가 202로 답해 서버가 행과 사진을 아직 지우지 못한 계정도 같다. `backup`은 `private.withdrawals`에 있는 계정의 행을 덤프에서 뺀 다음 파일로 쓰고, 그 계정의 사진은 받지 않는다. 뺀 계정 수를 출력한다. 탈퇴 확정 전에 만든 백업은 7일 안에 지워진다. 그래서 `backup`이나 `prune`을 하루에 한 번 실행하면 탈퇴한 계정의 데이터는 탈퇴 확정부터 7일 안에 백업에서 사라진다. 서버의 정리가 그보다 오래 실패해도, 손으로 만든 백업이 있어도 같다. 실행을 거르면 그만큼 늦어진다.
 - **예약:** 이 저장소는 예약을 설치하지 않는다. 배포 뒤 운영 쪽에서 `backup`을 하루 한 번 실행하도록 건다.
 
 ### 로컬 복원
@@ -158,10 +159,10 @@ shasum -a 256 androidApp/build/outputs/apk/debug/androidApp-debug.apk
 
 | 무엇 | 어디서 | 실행 |
 | --- | --- | --- |
-| 자격 증명 없음·권한·빠진 값·잘못된 ref 거부, 위험한 단계와 CLI 명령 거부, 환경 변수 무시, 단계별 CLI 명령과 `--apply` 없는 실행, 올리는 설정, 비밀값 파일 권한과 출력, 호스팅 백업 명령, 설치된 CLI에 있는 명령·플래그인지 | `scripts/supabase_hosted_test.py` (가짜 CLI) | `python3 scripts/supabase_hosted_test.py`. `SUPABASE_WORKDIR=<스택>`을 주면 `smoke` 단계를 로컬 스택에 실제로 돌린다 |
+| 자격 증명 없음·권한·빠진 값·잘못된 ref 거부, 이 문서의 자격 증명 예시(비운 채로는 거부, 채우면 주석을 빼고 읽음), 위험한 단계와 CLI 명령 거부, 환경 변수 무시, 단계별 CLI 명령과 `--apply` 없는 실행, 올리는 설정, 비밀값 파일 권한과 출력, 호스팅 백업 명령과 탈퇴 계정 제외, 설치된 CLI에 있는 명령·플래그인지 | `scripts/supabase_hosted_test.py` (가짜 CLI) | `python3 scripts/supabase_hosted_test.py`. `SUPABASE_WORKDIR=<스택>`을 주면 `smoke` 단계를 로컬 스택에 실제로 돌린다 |
 | 서버 smoke(새 키와 이전 키) | `scripts/supabase_smoke.py` | `SUPABASE_WORKDIR=<스택> python3 scripts/supabase_smoke.py --local` |
 | 설정 전에는 요청 없음, 202로 남은 탈퇴를 예약 작업만으로 마무리, 이후 실행은 요청 없음, 다시 설정해도 작업·Vault 항목 하나씩, 틀린 비밀값 거부 | `scripts/supabase_sweep_e2e.py` | 스택의 `supabase/functions/.env`에 `WITHDRAWAL_SWEEP_SECRET=<32자 이상>`을 넣고 스택을 시작한 뒤 `SUPABASE_WORKDIR=<스택> python3 scripts/supabase_sweep_e2e.py` |
 | 정리 함수의 권한, 설정 전 무동작, 설정 덮어쓰기, 요청에 API 키가 없는지 | `supabase/tests/database/withdrawal_sweep.test.sql` (19개) | `supabase test db` |
-| 백업 권한과 내용, 다른 스택으로 복원한 뒤 모든 표의 행과 사진 바이트 비교, 복원한 계정 로그인, 손상된 백업과 두 번째 복원 거부, 7일 만료 | `scripts/supabase_backup_e2e.py` | `SUPABASE_WORKDIR=<원본 스택> RESTORE_WORKDIR=<빈 스택> python3 scripts/supabase_backup_e2e.py` |
+| 백업 권한과 내용, 탈퇴한 계정 셋(삭제 대기, 8일째 삭제 대기, 삭제 완료)의 id·주소·사진이 백업에 없음, 다른 스택으로 복원한 뒤 모든 표의 행과 사진 바이트 비교, 복원한 계정 로그인, 손상된 백업과 두 번째 복원 거부, 6일 이상 지난 백업 삭제 | `scripts/supabase_backup_e2e.py` | `SUPABASE_WORKDIR=<원본 스택> RESTORE_WORKDIR=<빈 스택> python3 scripts/supabase_backup_e2e.py` |
 
 모든 스크립트는 마지막 줄이 `ALL PASS`이고, 실패가 있으면 exit 1이다.

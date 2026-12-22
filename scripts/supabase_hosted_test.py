@@ -5,6 +5,7 @@ the credentials it was given, and a made-up credentials file stands in for the r
 
 * A missing or readable-by-others credentials file, a missing value and a malformed project ref
   stop every step before the CLI runs; so do destructive and unknown steps and CLI commands.
+  The credentials template of docs/supabase-hosted.md is refused until it is filled in.
 * Only the credentials file feeds the CLI, whatever the caller's environment holds.
 * Each step runs exactly its commands, changes nothing without --apply, and prints no credential.
 * The settings pushed are the allow-listed ones, with no local-only value.
@@ -60,15 +61,15 @@ elif words[:2] == ["db", "query"] and "--read-only" in args:
     print(json.dumps({"rows": [{"sweep": os.environ.get("STUB_SWEEP", "SWEEP_OK 200 {\"finished\":0,\"pending\":0}")}]}))
 elif words[:2] == ["db", "query"] and "sweep_withdrawals(true)" in " ".join(args):
     print(json.dumps({"rows": [{"request": os.environ.get("STUB_REQUEST", "SWEEP_REQUEST 41")}]}))
+elif words[:2] == ["db", "dump"] and "--data-only" in args:
+    print('COPY "auth"."users" ("id", "email") FROM stdin;\nu1\ta@leafdam.test\nw2\tb@leafdam.test\n\\.')
+    if os.environ.get("STUB_NO_WITHDRAWALS") != "1":
+        print('COPY "private"."withdrawals" ("user_id", "started_at") FROM stdin;\nw2\t2026-12-01\n\\.')
+    print('COPY "storage"."objects" ("id", "bucket_id", "name") FROM stdin;\no1\tgrowth-photos\tu1/p1\no2\tgrowth-photos\tw2/p1\n\\.')
 elif words[:2] == ["db", "dump"]:
-    target = pathlib.Path(args[args.index("--file") + 1])
-    if "--data-only" in args:
-        target.write_text('COPY "auth"."users" ("id", "email") FROM stdin;\nu1\ta@leafdam.test\n\\.\n'
-                          'COPY "storage"."objects" ("id", "bucket_id", "name") FROM stdin;\no1\tgrowth-photos\tu1/p1\n\\.\n')
-    else:
-        target.write_text("-- schema\n")
+    pathlib.Path(args[args.index("--file") + 1]).write_text("-- schema\n")
 elif words[:2] == ["storage", "cp"] and os.environ.get("STUB_NO_PHOTOS") != "1":
-    photo = pathlib.Path(words[3]) / "growth-photos" / "u1" / "p1"
+    photo = pathlib.Path(words[3]) / words[2].rstrip("/").rsplit("/", 1)[1] / "p1"
     photo.parent.mkdir(parents=True)
     photo.write_bytes(b"photo")
 echo = ("stub saw token " + os.environ.get("SUPABASE_ACCESS_TOKEN", "") + " and password " + os.environ.get("SUPABASE_DB_PASSWORD", "")
@@ -263,17 +264,23 @@ checks.check("sweep-check --apply: a sweep that is not configured fails without 
 backups = tmp / "backups"
 code, output, calls = run("supabase_backup.py", "backup", LEAFDAM_BACKUP_DIR=str(backups))
 made = sorted(backups.iterdir()) if backups.is_dir() else []
-checks.check("backup: schema dump, data dump and a recursive photo download from the project, nothing else",
-             code == 0 and [re.sub(r"/\S+", "<path>", c) for c in without_workdir(calls)]
-             == [f"db dump --file <path> --remote={REF}", f"db dump --data-only --use-copy --file <path> --remote={REF}",
-                 f"storage cp --recursive ss:<path> <path> --experimental --remote={REF}"], f"exit {code} {without_workdir(calls)} {output[:200]}")
+checks.check("backup: schema dump, data dump without the auth audit log, photo download for the one account in it, nothing else",
+             code == 0 and [re.sub(r" /\S+", " <path>", c) for c in without_workdir(calls)]
+             == [f"db dump --file <path> --remote={REF}", f"db dump --data-only --use-copy --exclude auth.audit_log_entries --remote={REF}",
+                 f"storage cp --recursive ss:///growth-photos/u1/ <path> --experimental --remote={REF}"], f"exit {code} {without_workdir(calls)} {output[:200]}")
 checks.check("backup: one finished backup with the photo, directories 700 and files 600",
              len(made) == 1 and (made[0] / "storage" / "growth-photos" / "u1" / "p1").read_bytes() == b"photo"
              and {stat.S_IMODE(p.stat().st_mode) for p in [backups, made[0], *made[0].rglob("*")] if p.is_dir()} == {0o700}
              and {stat.S_IMODE(p.stat().st_mode) for p in made[0].rglob("*") if p.is_file()} == {0o600}, str(made))
+checks.check("backup: the account in private.withdrawals is left out, rows and photo",
+             len(made) == 1 and "u1\ta@leafdam.test" in (made[0] / "data.sql").read_text() and "w2" not in (made[0] / "data.sql").read_text()
+             and not (made[0] / "storage" / "growth-photos" / "w2").exists() and "left out 1 accounts" in output, output[:300])
 code, output, calls = run("supabase_backup.py", "backup", LEAFDAM_BACKUP_DIR=str(tmp / "backups-incomplete"), STUB_NO_PHOTOS="1")
 checks.check("backup: a photo of the dump that was not downloaded fails and leaves no backup",
              code == 1 and list((tmp / "backups-incomplete").iterdir()) == [], f"exit {code} {output[:200]}")
+code, output, calls = run("supabase_backup.py", "backup", LEAFDAM_BACKUP_DIR=str(tmp / "backups-unknown"), STUB_NO_WITHDRAWALS="1")
+checks.check("backup: a dump without private.withdrawals fails and leaves no backup",
+             code == 1 and list((tmp / "backups-unknown").iterdir()) == [] and "private" in output, f"exit {code} {output[:200]}")
 
 used = {}
 for step in ("link", "migrations", "function", "config", "secrets", "sweep-check"):
