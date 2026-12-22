@@ -109,11 +109,13 @@ class Server:
         except urllib.error.HTTPError as error:
             return error.code, error.read()
 
-    def create_account(self, who):
-        """A confirmed account through the admin API (no mail). Returns (email, user id)."""
+    def create_account(self, who, user_id=None):
+        """A confirmed account through the admin API (no mail), with the given id if any.
+        Returns (email, user id)."""
         email = f"smoke-{who}-{uuid.uuid4().hex[:10]}@{self.email_domain}"
         status, text = self.call("POST", f"{self.api}/auth/v1/admin/users", service=True,
-                                 body={"email": email, "password": self.password, "email_confirm": True})
+                                 body={"email": email, "password": self.password, "email_confirm": True}
+                                 | ({"id": user_id} if user_id else {}))
         if status != 200:
             raise RuntimeError(f"admin create user: HTTP {status} {message(text)}")
         user_id = json.loads(text)["id"]
@@ -134,9 +136,10 @@ class Server:
         status, text = self.call("POST", f"{self.rest}/rpc/read_own_rows", token, {})
         return status, (json.loads(text) if status == 200 else text)
 
-    def add_records(self, user_id, token, photo, mime="image/jpeg"):
-        """A plant with a growth record and an uploaded photo. Returns the photo's object path, or raises."""
-        ids = {table: new_id() for table in ("plants", "growth_records", "growth_photos")}
+    def add_records(self, user_id, token, photo, mime="image/jpeg", same_id=None):
+        """A plant with a growth record and an uploaded photo, all three with the id same_id if
+        given. Returns the photo's object path, or raises."""
+        ids = {table: same_id or new_id() for table in ("plants", "growth_records", "growth_photos")}
         path = f"{user_id}/{ids['growth_photos']}"
         status, text = self.call("POST", f"{self.storage}/object/{BUCKET}/{path}", token, raw=photo,
                                  headers={"Content-Type": mime, "x-upsert": "false", "cache-control": "max-age=60"})

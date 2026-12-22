@@ -9,9 +9,12 @@ with its own project id and ports and no account yet (a fresh `supabase start` o
 * Three more accounts with records and a photo delete themselves. For two of them photo deletion
   fails (a trigger on storage.objects), so they wait with their rows, photo and auth user (202), one
   of them for 8 days; the third is deleted at once (200).
+* A also has a plant, a growth record and a photo whose ids are the user id of the account that
+  waits 8 days. They are A's (user_id, object folder) and stay in the backup.
 * `backup --local` writes a backup outside the repository with directories 700 and files 600,
   and removes an expired backup that was lying there. A directory inside the repository is refused.
-  No file of the backup holds the id, the address or the photo bytes of the three deleted accounts.
+  No file of the backup holds the address or the photo bytes of the three deleted accounts, or
+  their id anywhere but in A's rows that share it.
 * `restore-local` loads it into the restore stack: every table has the rows the source had with A
   and B alone, plus the session ids of the deleted accounts (private.withdrawn_sessions, which name
   no account). A and B sign in with their passwords and read the same records, every photo object
@@ -33,6 +36,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import uuid
 
 from supabase_smoke import BUCKET, Checks, LocalStack, storage_status
 
@@ -91,15 +95,17 @@ try:
     checks.need("A and B sign in on the source stack", a is not None and b is not None)
     a_photo = server.add_records(a_id, a["access_token"], b"\xff\xd8leafdam-backup-A-" + os.urandom(64))
     b_photo = server.add_records(b_id, b["access_token"], b"\x89PNG\r\n\x1a\nleafdam-backup-B-" + os.urandom(4096), "image/png")
+    shared_id = str(uuid.uuid4())
+    a_shared_photo = server.add_records(a_id, a["access_token"], b"\xff\xd8leafdam-backup-A-shared-id-" + os.urandom(64), same_id=shared_id)
     before, before_photos = fingerprints(source), photos(source)
     _, a_rows = server.read_own(a["access_token"])
     _, b_rows = server.read_own(b["access_token"])
     checks.need("the source stack has accounts, rows and photo objects to back up",
-                len(before_photos) >= 2 and all(status == 200 for status, _ in before_photos.values()), str(before))
+                len(before_photos) >= 3 and all(status == 200 for status, _ in before_photos.values()), str(before))
 
     deleted = {}
     for who in DELETED:
-        email, user = server.create_account(who)
+        email, user = server.create_account(who, shared_id if who == "waiting-8-days" else None)
         photo = b"\xff\xd8leafdam-backup-" + who.encode() + os.urandom(64)
         server.add_records(user, server.sign_in(email)["access_token"], photo)
         deleted[who] = (email, user, photo)
@@ -115,6 +121,9 @@ try:
                 answers == {"waiting": 202, "waiting-8-days": 202, "finished": 200} and all(server.objects(user) for user in waiting)
                 and source.sql("select count(*) || ',' || count(*) filter (where started_at < now() - interval '7 days') "
                                "from private.withdrawals") == "2,1", str(answers))
+    checks.need("A's plant, growth record and photo have the user id of the account that has waited 8 days as their id",
+                deleted["waiting-8-days"][1] == shared_id and a_shared_photo == f"{a_id}/{shared_id}"
+                and source.sql(f"select count(*) from public.plants where id = '{shared_id}' and user_id = '{a_id}'") == "1")
     before["private.withdrawn_sessions"] = fingerprints(source)["private.withdrawn_sessions"]
 
     status, said = tool("backup", "--local", directory=ROOT / "backups-inside-the-repository")
@@ -137,10 +146,16 @@ try:
     checks.check("the backup does not hold the sweep secret's Vault entries",
                  '"vault"' not in (backup / "data.sql").read_text())
     checks.check("backup says how many accounts it left out", "left out 2 accounts" in said, said)
+    data = (backup / "data.sql").read_text().split("\n")
+    a_with_shared_id = [line.split("\t")[:2] for line in data if shared_id in line and a_id in line]
+    checks.check("the backup keeps A's plant, growth record, photo row and photo object that share an id with a deleted account",
+                 [shared_id, a_id] in a_with_shared_id and len(a_with_shared_id) >= 4 and a_shared_photo in stored, str(a_with_shared_id))
     files = {path.relative_to(backup).as_posix(): path.read_bytes() for path in backup.rglob("*") if path.is_file()}
     for who, (email, user, photo) in deleted.items():
-        found = sorted({name for name, body in files.items() if user in name or any(trace in body for trace in (user.encode(), email.encode(), photo))})
-        checks.check(f"no file of the backup holds the id, the address or the photo bytes of the account that {DELETED[who]}", found == [], str(found))
+        found = sorted({name for name, body in files.items() if email.encode() in body or photo in body
+                        or any(user.encode() in line and a_id.encode() not in line for line in [name.encode(), *body.split(b"\n")])})
+        checks.check(f"no file of the backup holds the address or the photo bytes of the account that {DELETED[who]}, "
+                     "or its id outside a row of A", found == [], str(found))
 
     damaged = backups / "damaged"
     shutil.copytree(backup, damaged)
