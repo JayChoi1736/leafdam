@@ -87,7 +87,7 @@ Noto Sans KR 400과 700을 앱에 넣었다(`shared/src/commonMain/composeResour
 | `Text` | 바탕과 테두리 없음, primary 글자, 왼쪽 정렬 | 보통의 보조 행동 |
 | `Destructive` | 1dp error 테두리, error 글자 | 삭제를 열거나 확정 |
 
-바탕이나 테두리가 있는 버튼은 안쪽 여백이 좌우 12dp다. `Text`는 좌우 2dp(`Dimens.textActionInset`)라서 글자가 본문 왼쪽 선에 맞는다. 어느 쪽이든 누르는 영역은 48dp 이상이다.
+네 표현 모두 안쪽 여백이 좌우 12dp이고 누르는 영역은 48dp 이상이다. `Text`는 바탕이 없어서 글자가 본문 왼쪽 선보다 12dp 안쪽에서 시작한다.
 
 한 화면에 `Filled`는 하나까지만 보인다. 후보가 여럿이면 화면 위쪽의 첫 번째만 채운다.
 

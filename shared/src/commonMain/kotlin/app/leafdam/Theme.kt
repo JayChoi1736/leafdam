@@ -142,8 +142,6 @@ internal object Dimens {
     val emphasis = 2.dp
     val photo = 160.dp
 
-    val textActionInset = 2.dp
-
     val stackWidth = 320.dp
     const val stackFontScale = 1.5f
 }

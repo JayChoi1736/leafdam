@@ -227,7 +227,6 @@ internal fun ActionButton(
     val focused by interaction.collectIsFocusedAsState()
     val look = buttonLook(style, enabled, pressed, selected == true, colors)
     val filled = look.container == colors.primary
-    val plain = style == ButtonStyle.Text && selected != true
     Box(
         modifier = modifier.fillMaxWidth().defaultMinSize(minHeight = Dimens.touchTarget)
             .then(if (look.container != null) Modifier.background(look.container, shape) else Modifier)
@@ -255,7 +254,7 @@ internal fun ActionButton(
                 if (description != null) contentDescription = description
                 if (selected != null) this.selected = selected
             }
-            .padding(horizontal = if (plain) Dimens.textActionInset else Spacing.md, vertical = Spacing.md).testTag(tag),
+            .padding(Spacing.md).testTag(tag),
         contentAlignment = if (centered) Alignment.Center else Alignment.CenterStart,
     ) {
         Words(
