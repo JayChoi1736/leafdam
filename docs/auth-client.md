@@ -4,7 +4,7 @@
 
 ## 설정
 
-서버 주소와 공개 anon 키는 로컬 값으로만 넣는다. 저장소에는 아무 값도 없다.
+서버 주소와 공개 키(publishable 키 또는 이전 anon 키)는 빌드할 때만 넣는다. 저장소에는 아무 값도 없다. 호스팅 서버용 APK 빌드는 [supabase-hosted.md](supabase-hosted.md)의 "설치용 APK"에 있다.
 
 | 값 | Gradle 속성 | 환경 변수 | `local.properties` |
 | --- | --- | --- | --- |

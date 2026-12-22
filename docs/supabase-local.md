@@ -1,6 +1,6 @@
 # 로컬 Supabase
 
-원격 서버(인증·DB·사진 저장)를 로컬 Supabase로만 띄우고 시험한다. 실제 Supabase 프로젝트 생성, `supabase link`, 배포는 하지 않는다. 설정은 `supabase/config.toml`, 스키마는 `supabase/migrations/`, 테스트는 `supabase/tests/`에 있다.
+원격 서버(인증·DB·사진 저장)를 로컬 Supabase로만 띄우고 시험한다. 설정은 `supabase/config.toml`, 스키마는 `supabase/migrations/`, 테스트는 `supabase/tests/`에 있다. 호스팅 프로젝트에 올리는 절차와 그때 올리는 설정은 [supabase-hosted.md](supabase-hosted.md)에 따로 있다. 이 문서의 명령은 호스팅 프로젝트에 접속하지 않는다.
 
 ## 준비
 
