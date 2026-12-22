@@ -138,7 +138,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Light bars with dark icons in system dark mode too: the app has one light theme (docs/design.md).
         val bars = SystemBarStyle.light(SystemBarColor, SystemBarFallbackColor)
         enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
         val database = LeafdamEnvironment.database(this)

@@ -53,7 +53,6 @@ import kotlinx.coroutines.launch
 
 private data class HomeData(val plants: List<Plant>, val schedules: List<WateringSchedule>, val careSchedules: List<CareSchedule>)
 
-/** Which action gets the screen's one filled button; the first that applies, in this order. */
 private enum class HomeEmphasis { REAUTH, WATERING, CARE, ADD_PLANT }
 
 @Composable

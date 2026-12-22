@@ -21,11 +21,6 @@ import app.leafdam.resources.NotoSansKR_Regular
 import app.leafdam.resources.Res
 import org.jetbrains.compose.resources.Font
 
-/*
- * Every color, type, corner and spacing value of the app (docs/design.md). Screens and components
- * read them from MaterialTheme, [Spacing] and [Dimens]; no other file declares a color.
- */
-
 private val Primary = Color(0xFF245744)
 private val PrimaryContainer = Color(0xFFDCE9D8)
 private val OnPrimary = Color(0xFFFFFFFF)
@@ -45,10 +40,6 @@ private val OnError = Color(0xFFFFFFFF)
 val SystemBarColor: Int = Surface.toArgb()
 val SystemBarFallbackColor: Int = OnSurface.toArgb()
 
-/**
- * Light only: the same palette in system dark mode, with no dynamic color. Slots the design does not
- * name point at a declared token, so nothing can draw a Material default color.
- */
 private val LeafdamColors = lightColorScheme(
     primary = Primary,
     onPrimary = OnPrimary,
@@ -88,7 +79,6 @@ private val LeafdamColors = lightColorScheme(
     surfaceContainerHighest = SurfaceLow,
 )
 
-/** 4dp: small state marks inside a pressable area. 8dp: buttons and inputs. 12dp: photos. List rows have no corner. */
 private val LeafdamShapes = Shapes(
     extraSmall = RoundedCornerShape(4.dp),
     small = RoundedCornerShape(4.dp),
@@ -97,10 +87,6 @@ private val LeafdamShapes = Shapes(
     extraLarge = RoundedCornerShape(12.dp),
 )
 
-/**
- * Five styles in sp: title 28/36, section 18/26, body 16/24, supporting 14/21, label 15/22.
- * Korean breaks between words rather than inside them, and digits keep one width so dates line up.
- */
 private fun typography(family: FontFamily): Typography {
     fun style(size: Int, lineHeight: Int, weight: FontWeight, tracking: Float = 0f, lineBreak: LineBreak = LineBreak.Paragraph) =
         TextStyle(
@@ -148,25 +134,20 @@ internal object Spacing {
 }
 
 internal object Dimens {
-    /** Smallest touch area of anything that can be pressed. */
     val touchTarget = 48.dp
     val icon = 24.dp
     val iconStroke = 2.dp
     val hairline = 1.dp
 
-    /** Focus ring and the border of a field with an error. */
     val emphasis = 2.dp
     val photo = 160.dp
 
-    /** A text action has no face, so its label starts almost at the text column. */
     val textActionInset = 2.dp
 
-    /** Below this width, or from [stackFontScale] up, a row of actions becomes a column. */
     val stackWidth = 320.dp
     const val stackFontScale = 1.5f
 }
 
-/** Noto Sans KR 400 and 700 from the app's own files (SIL OFL 1.1, composeResources/files/NotoSansKR-OFL.txt). */
 @Composable
 fun LeafdamTheme(content: @Composable () -> Unit) {
     val regular = Font(Res.font.NotoSansKR_Regular, FontWeight.Normal)

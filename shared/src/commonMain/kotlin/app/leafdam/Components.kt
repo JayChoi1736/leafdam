@@ -58,6 +58,9 @@ import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -66,20 +69,14 @@ import androidx.compose.ui.text.style.TextAlign
 import app.leafdam.data.GrowthPhotos
 import app.leafdam.data.SyncState
 import app.leafdam.ui.MESSAGE_PHOTO_MISSING
+import app.leafdam.ui.keepWords
 import app.leafdam.ui.syncLabel
 import kotlin.coroutines.cancellation.CancellationException
 
-/** What a line of text is for; the theme gives each role its size, weight and color. */
 internal enum class TextRole { Body, Strong, Supporting, Error }
 
-/**
- * How much a button stands out. A screen has at most one [Filled] button: the thing to do now.
- * [Text] is the usual secondary action, [Outlined] marks choices of equal weight, and
- * [Destructive] confirms or opens a deletion.
- */
 internal enum class ButtonStyle { Filled, Outlined, Text, Destructive }
 
-/** One button of an [ActionRow] or an [InlineConfirmation]. */
 internal class Action(
     val text: String,
     val tag: String,
@@ -99,25 +96,27 @@ internal fun ScreenColumn(content: @Composable ColumnScope.() -> Unit) {
     )
 }
 
+/** Screen readers and tests still get [text] itself, because the outer semantics win over BasicText's own. */
+@Composable
+private fun Words(text: String, style: TextStyle, modifier: Modifier = Modifier) {
+    BasicText(remember(text) { keepWords(text) }, modifier.semantics { this.text = AnnotatedString(text) }, style = style)
+}
+
 @Composable
 internal fun Title(text: String, modifier: Modifier = Modifier) {
-    BasicText(
+    Words(
         text,
+        MaterialTheme.typography.headlineMedium.copy(color = MaterialTheme.colorScheme.onSurface),
         modifier.padding(bottom = Spacing.xs).semantics { heading() },
-        style = MaterialTheme.typography.headlineMedium.copy(color = MaterialTheme.colorScheme.onSurface),
     )
 }
 
-/**
- * The app's name wherever the design shows the logo: the home title ([heading]) and above the
- * sign-in form. An approved logo replaces the text here and nowhere else.
- */
 @Composable
 internal fun Brand(heading: Boolean = false) {
     if (heading) {
         Title(APP_NAME)
     } else {
-        BasicText(APP_NAME, style = MaterialTheme.typography.headlineMedium.copy(color = MaterialTheme.colorScheme.primary))
+        Words(APP_NAME, MaterialTheme.typography.headlineMedium.copy(color = MaterialTheme.colorScheme.primary))
     }
 }
 
@@ -131,7 +130,7 @@ internal fun AppText(text: String, modifier: Modifier = Modifier, role: TextRole
         TextRole.Supporting -> type.bodyMedium.copy(color = colors.onSurfaceVariant)
         TextRole.Error -> type.bodyMedium.copy(color = colors.error)
     }
-    BasicText(text, modifier, style = style)
+    Words(text, style, modifier)
 }
 
 @Composable
@@ -139,18 +138,16 @@ internal fun Divider(modifier: Modifier = Modifier) {
     Box(modifier.fillMaxWidth().height(Dimens.hairline).background(MaterialTheme.colorScheme.outlineVariant))
 }
 
-/** A section starts 24dp below what came before, under a divider; [detail] is a second, quieter line of the heading. */
 @Composable
 internal fun Section(text: String, detail: String? = null) {
     Column(Modifier.fillMaxWidth().padding(top = Spacing.xs).semantics(mergeDescendants = true) { heading() }) {
         Divider()
         Spacer(Modifier.height(Spacing.md))
-        BasicText(text, style = MaterialTheme.typography.titleMedium.copy(color = MaterialTheme.colorScheme.onSurface))
+        Words(text, MaterialTheme.typography.titleMedium.copy(color = MaterialTheme.colorScheme.onSurface))
         detail?.let { AppText(it, Modifier.padding(top = Spacing.xs), TextRole.Supporting) }
     }
 }
 
-/** A list entry that opens something: the whole row is the button, with a divider below and a chevron at the end. */
 @Composable
 internal fun ListRow(
     tag: String,
@@ -179,7 +176,6 @@ internal fun ListRow(
     }
 }
 
-/** Points right: "this opens". Drawn without semantics, so screen readers hear only the row's text. */
 @Composable
 private fun Chevron(color: Color) {
     Canvas(Modifier.padding(start = Spacing.xs).size(Dimens.icon)) {
@@ -195,7 +191,6 @@ private fun Chevron(color: Color) {
 
 private class ButtonLook(val container: Color?, val content: Color, val border: Color?)
 
-/** Disabled wins over pressed, pressed over selected, and the style decides the rest. */
 private fun buttonLook(style: ButtonStyle, enabled: Boolean, pressed: Boolean, selected: Boolean, colors: ColorScheme): ButtonLook {
     val danger = style == ButtonStyle.Destructive
     return when {
@@ -212,11 +207,6 @@ private fun buttonLook(style: ButtonStyle, enabled: Boolean, pressed: Boolean, s
     }
 }
 
-/**
- * The app's one button. A disabled button (also while its action is running) turns neutral and takes
- * no click; a pressed one shows the selection tint; keyboard focus draws a 2dp ring. [selected]
- * marks the picked option of a choice. [divider] draws the list divider under a text action.
- */
 @Composable
 internal fun ActionButton(
     text: String,
@@ -249,7 +239,6 @@ internal fun ActionButton(
                     drawLine(colors.outlineVariant, Offset(0f, y), Offset(size.width, y), Dimens.hairline.toPx())
                 }
                 if (focused) {
-                    // Inside a filled button the ring is drawn in its text color, away from the edge.
                     val inset = if (filled) Spacing.xs.toPx() else Dimens.emphasis.toPx() / 2
                     val radius = (shape.topStart.toPx(size, this) - inset).coerceAtLeast(0f)
                     drawRoundRect(
@@ -269,9 +258,9 @@ internal fun ActionButton(
             .padding(horizontal = if (plain) Dimens.textActionInset else Spacing.md, vertical = Spacing.md).testTag(tag),
         contentAlignment = if (centered) Alignment.Center else Alignment.CenterStart,
     ) {
-        BasicText(
+        Words(
             text,
-            style = MaterialTheme.typography.labelLarge.copy(
+            MaterialTheme.typography.labelLarge.copy(
                 color = look.content,
                 textAlign = if (centered) TextAlign.Center else TextAlign.Start,
             ),
@@ -279,10 +268,6 @@ internal fun ActionButton(
     }
 }
 
-/**
- * Actions of one kind side by side, each as wide as the others. On a narrow screen or with large
- * text they stack, so no label is cut.
- */
 @Composable
 internal fun ActionRow(actions: List<Action>) {
     val largeText = LocalDensity.current.fontScale >= Dimens.stackFontScale
@@ -304,10 +289,6 @@ internal fun ActionRow(actions: List<Action>) {
     }
 }
 
-/**
- * A question asked in place, 24dp below what it is about: what happens, then [error] if the last try
- * failed, then the two answers. Nothing is written until [confirm] is pressed.
- */
 @Composable
 internal fun InlineConfirmation(
     question: String,
@@ -325,7 +306,6 @@ internal fun InlineConfirmation(
     }
 }
 
-/** Label, input and error in one column. The border says the state: 1dp at rest, 2dp green with focus, 2dp red with an error. */
 @Composable
 internal fun LabeledField(
     label: String,
@@ -347,14 +327,11 @@ internal fun LabeledField(
         else -> Dimens.hairline to colors.outline
     }
     Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-        BasicText(label, style = MaterialTheme.typography.labelLarge.copy(color = colors.onSurface))
+        Words(label, MaterialTheme.typography.labelLarge.copy(color = colors.onSurface))
         BasicTextField(
             value = value,
             onValueChange = onValueChange,
-            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = Dimens.touchTarget)
-                .background(colors.surface, shape)
-                .border(borderWidth, borderColor, shape)
-                .padding(Spacing.md)
+            modifier = Modifier.fillMaxWidth()
                 .semantics {
                     contentDescription = label
                     if (error != null) error(error)
@@ -367,12 +344,20 @@ internal fun LabeledField(
             visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
             interactionSource = interaction,
             cursorBrush = SolidColor(colors.primary),
+            decorationBox = { input ->
+                Box(
+                    Modifier.fillMaxWidth().defaultMinSize(minHeight = Dimens.touchTarget)
+                        .background(colors.surface, shape)
+                        .border(borderWidth, borderColor, shape)
+                        .padding(Spacing.md),
+                    contentAlignment = Alignment.CenterStart,
+                ) { input() }
+            },
         )
         error?.let { AppText(it, Modifier.testTag("$tag-error"), TextRole.Error) }
     }
 }
 
-/** One of the values the user picks between (CF-1), on the selection tint so the two read as a pair. */
 @Composable
 internal fun ComparedValue(text: String, tag: String) {
     AppText(
@@ -382,7 +367,6 @@ internal fun ComparedValue(text: String, tag: String) {
     )
 }
 
-/** A state said in words under what it belongs to. Waiting is neutral; only a failure is shown as an error. */
 @Composable
 internal fun StatusLine(text: String, tag: String, failed: Boolean) {
     AppText(text, Modifier.testTag(tag), if (failed) TextRole.Error else TextRole.Supporting)
@@ -399,8 +383,7 @@ private class LoadedPhoto(val bitmap: ImageBitmap?)
 
 /**
  * Photo [photoId], or [missingMessage] while its file cannot be opened; the record stays either
- * way. Read again when [reloadKey] changes, e.g. after the file came from the server. A photo that
- * is only on its way ([missingRole] supporting) is not an error.
+ * way. Read again when [reloadKey] changes, e.g. after the file came from the server.
  */
 @Composable
 internal fun PhotoView(

@@ -75,7 +75,6 @@ private data class DetailData(
     val cancelable: Map<CareType, CareCompletion>,
 )
 
-/** Which control gets the screen's one filled button; open questions come first, in screen order. */
 private enum class DetailEmphasis { WATERING_QUESTION, CARE_QUESTION, DELETE_QUESTION, EDIT_SCHEDULE }
 
 @Composable
@@ -199,7 +198,6 @@ internal fun PlantDetailScreen(
         if (plant == null) {
             Title("식물을 찾을 수 없어요")
         } else {
-            // Judged by the questions actually on screen, so a pending id whose record is gone costs no emphasis.
             val emphasis = when {
                 data.sameDay.any { it.repeat.id == pendingRepeat } -> DetailEmphasis.WATERING_QUESTION
                 data.careSameDay.any { it.repeat.id == pendingCareRepeat } ||
@@ -260,7 +258,7 @@ internal fun PlantDetailScreen(
                         "delete-repeat-question",
                         confirmTag = "confirm-delete-repeat",
                         dismissTag = "dismiss-delete-repeat",
-                        emphasized = emphasis == DetailEmphasis.WATERING_QUESTION,
+                        emphasizeKeep = emphasis == DetailEmphasis.WATERING_QUESTION,
                         enabled = !deleting,
                         onConfirm = { deleteRepeat(day.repeat.id) },
                         onDismiss = { pendingRepeat = null },
@@ -344,7 +342,7 @@ internal fun PlantDetailScreen(
                     "delete-plant-question",
                     confirmTag = "confirm-delete-plant",
                     dismissTag = "dismiss-delete-plant",
-                    emphasized = emphasis == DetailEmphasis.DELETE_QUESTION,
+                    emphasizeKeep = emphasis == DetailEmphasis.DELETE_QUESTION,
                     enabled = !deleting,
                     onConfirm = { deletePlant() },
                     onDismiss = { askDeletePlant = false },
@@ -361,14 +359,13 @@ internal fun PlantDetailScreen(
     }
 }
 
-/** An irreversible deletion asked in place: keeping is the emphasized answer while [emphasized]. */
 @Composable
 private fun DeleteQuestion(
     question: String,
     questionTag: String,
     confirmTag: String,
     dismissTag: String,
-    emphasized: Boolean,
+    emphasizeKeep: Boolean,
     enabled: Boolean,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
@@ -380,7 +377,7 @@ private fun DeleteQuestion(
         dismiss = Action(
             "그만두기",
             dismissTag,
-            if (emphasized) ButtonStyle.Filled else ButtonStyle.Outlined,
+            if (emphasizeKeep) ButtonStyle.Filled else ButtonStyle.Outlined,
             enabled,
             onClick = onDismiss,
         ),
@@ -449,7 +446,7 @@ private fun CareSections(
                 "care-delete-repeat-question",
                 confirmTag = "confirm-care-delete-repeat",
                 dismissTag = "dismiss-care-delete-repeat",
-                emphasized = emphasized,
+                emphasizeKeep = emphasized,
                 enabled = enabled,
                 onConfirm = { deleteRepeat(day.repeat.id) },
                 onDismiss = { ask(null, null) },

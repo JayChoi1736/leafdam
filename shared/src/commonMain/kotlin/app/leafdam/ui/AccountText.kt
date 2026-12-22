@@ -74,6 +74,7 @@ const val WITHDRAW_REAUTH_GOOGLE =
 /** Why "계정 탈퇴" did not go through; nothing was deleted, here or on the server. */
 fun withdrawProblemMessage(problem: AuthProblem, email: String?): String = when (problem) {
     AuthProblem.OtherAccount -> "다른 계정을 골라 탈퇴하지 않았어요. ${email ?: "지금 로그인한 계정"}을 골라 주세요."
+    AuthProblem.Network -> "인터넷에 연결하지 못해 탈퇴하지 않았어요. 연결을 확인한 뒤 다시 시도해 주세요. $KEPT_LOCAL"
     else -> authProblemMessage(problem, "탈퇴")
 }
 
@@ -117,12 +118,7 @@ fun authProblemMessage(problem: AuthProblem, action: String, expected: ReauthAcc
     AuthProblem.AlreadyRegistered -> "이미 가입한 이메일이에요. 로그인해 주세요."
     AuthProblem.WeakPassword -> "비밀번호가 너무 쉬워요. 더 길고 예측하기 어렵게 정해 주세요."
     AuthProblem.TooManyRequests -> "요청이 너무 많아요. 잠시 뒤에 다시 시도해 주세요. $KEPT_LOCAL"
-    // A withdrawal must say it did not happen, not tell the user to go and withdraw.
-    AuthProblem.Network -> if (action == "탈퇴") {
-        "인터넷에 연결하지 못해 탈퇴하지 않았어요. 연결을 확인한 뒤 다시 시도해 주세요. $KEPT_LOCAL"
-    } else {
-        "인터넷에 연결하지 못했어요. 연결을 확인한 뒤 ${action}해 주세요. $KEPT_LOCAL"
-    }
+    AuthProblem.Network -> "인터넷에 연결하지 못했어요. 연결을 확인한 뒤 ${action}해 주세요. $KEPT_LOCAL"
     AuthProblem.Server -> "서버 문제로 ${action}하지 못했어요. 잠시 뒤에 다시 시도해 주세요. $KEPT_LOCAL"
     AuthProblem.OtherAccount ->
         "다른 계정이에요. ${expected?.email?.let { "${it}으로" } ?: "로그인이 만료된 계정으로"} 다시 로그인해 주세요. $KEPT_LOCAL"

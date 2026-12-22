@@ -103,7 +103,6 @@ const val MESSAGE_NOT_A_REPEAT = "같은 날 기록이 이제 하나뿐이라 �
 fun plantDeleteQuestion(name: String): String =
     "$name${andParticle(name)} 관리 일정·이력, 성장 기록을 모든 기기에서 지워요. 되돌릴 수 없어요."
 
-/** 와 after a vowel, 과 after a final consonant; both forms when [word] does not end in Hangul. */
 private fun andParticle(word: String): String {
     val last = word.lastOrNull()
     return when {
