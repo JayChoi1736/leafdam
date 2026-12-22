@@ -124,14 +124,14 @@ internal fun SuggestionScreen(
         val plant = data.plant
         if (plant == null) {
             Title("식물을 찾을 수 없어요")
-            ActionButton("돌아가기", "back", style = ButtonStyle.Filled) { navigator.back() }
+            BackButton("돌아가기", navigator, style = ButtonStyle.Filled)
             return@ScreenColumn
         }
         Title("관리 주기 제안")
         AppText(plant.name, Modifier.testTag("suggestion-plant"), TextRole.Strong)
         if (data.watering == null && data.careSchedules.isEmpty()) {
             AppText(SUGGESTIONS_NO_SCHEDULE, Modifier.testTag("suggestions-no-schedule"), TextRole.Supporting)
-            ActionButton("돌아가기", "back", style = ButtonStyle.Filled) { navigator.back() }
+            BackButton("돌아가기", navigator, style = ButtonStyle.Filled)
             return@ScreenColumn
         }
         AppText(SUGGESTION_INTRO, Modifier.testTag("suggestion-intro"), TextRole.Supporting)
@@ -184,6 +184,6 @@ internal fun SuggestionScreen(
                 }
             }
         }
-        ActionButton("돌아가기", "back") { navigator.back() }
+        BackButton("돌아가기", navigator)
     }
 }

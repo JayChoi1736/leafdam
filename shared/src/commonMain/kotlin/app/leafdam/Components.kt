@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
@@ -138,9 +139,12 @@ internal fun Divider(modifier: Modifier = Modifier) {
     Box(modifier.fillMaxWidth().height(Dimens.hairline).background(MaterialTheme.colorScheme.outlineVariant))
 }
 
+/** The rule sits [Spacing.section] under the element before it: [ScreenColumn] already leaves [Spacing.sm]. */
 @Composable
 internal fun Section(text: String, detail: String? = null) {
-    Column(Modifier.fillMaxWidth().padding(top = Spacing.xs).semantics(mergeDescendants = true) { heading() }) {
+    Column(
+        Modifier.fillMaxWidth().padding(top = Spacing.section - Spacing.sm).semantics(mergeDescendants = true) { heading() },
+    ) {
         Divider()
         Spacer(Modifier.height(Spacing.md))
         Words(text, MaterialTheme.typography.titleMedium.copy(color = MaterialTheme.colorScheme.onSurface))
@@ -172,18 +176,21 @@ internal fun ListRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Spacing.xs), content = content)
-        Chevron(colors.outline)
+        Spacer(Modifier.width(Spacing.xs))
+        Chevron(colors.outline, back = false)
     }
 }
 
+/** Drawn only: the label next to it is what accessibility services read. */
 @Composable
-private fun Chevron(color: Color) {
-    Canvas(Modifier.padding(start = Spacing.xs).size(Dimens.icon)) {
+private fun Chevron(color: Color, back: Boolean) {
+    Canvas(Modifier.size(Dimens.icon)) {
         val unit = size.width / 24f
+        val (open, point) = if (back) 15 * unit to 9 * unit else 9 * unit to 15 * unit
         val path = Path().apply {
-            moveTo(9 * unit, 6 * unit)
-            lineTo(15 * unit, 12 * unit)
-            lineTo(9 * unit, 18 * unit)
+            moveTo(open, 6 * unit)
+            lineTo(point, 12 * unit)
+            lineTo(open, 18 * unit)
         }
         drawPath(path, color, style = Stroke(Dimens.iconStroke.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
     }
@@ -218,6 +225,7 @@ internal fun ActionButton(
     selected: Boolean? = null,
     centered: Boolean = style == ButtonStyle.Filled,
     divider: Boolean = false,
+    back: Boolean = false,
     onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -257,14 +265,26 @@ internal fun ActionButton(
             .padding(Spacing.md).testTag(tag),
         contentAlignment = if (centered) Alignment.Center else Alignment.CenterStart,
     ) {
-        Words(
-            text,
-            MaterialTheme.typography.labelLarge.copy(
-                color = look.content,
-                textAlign = if (centered) TextAlign.Center else TextAlign.Start,
-            ),
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (back) {
+                Chevron(look.content, back = true)
+                Spacer(Modifier.width(Spacing.xs))
+            }
+            Words(
+                text,
+                MaterialTheme.typography.labelLarge.copy(
+                    color = look.content,
+                    textAlign = if (centered) TextAlign.Center else TextAlign.Start,
+                ),
+            )
+        }
     }
+}
+
+/** Leaves the screen the way the system back button does. */
+@Composable
+internal fun BackButton(text: String, navigator: Navigator, tag: String = "back", style: ButtonStyle = ButtonStyle.Text) {
+    ActionButton(text, tag, style = style, back = true) { navigator.back() }
 }
 
 @Composable

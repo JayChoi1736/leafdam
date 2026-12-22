@@ -355,7 +355,7 @@ internal fun PlantDetailScreen(
             }
             plantMessage?.let { AppText(it, Modifier.testTag("plant-message"), TextRole.Error) }
         }
-        ActionButton("목록으로", "back", style = if (plant == null) ButtonStyle.Filled else ButtonStyle.Text) { navigator.back() }
+        BackButton("목록으로", navigator, style = if (plant == null) ButtonStyle.Filled else ButtonStyle.Text)
     }
 }
 

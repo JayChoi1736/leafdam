@@ -119,6 +119,6 @@ internal fun ConflictScreen(
             }
         }
         val nothingToPick = list == null || deletions == null || (list.isEmpty() && deletions.isEmpty())
-        ActionButton("돌아가기", "dismiss", style = if (nothingToPick) ButtonStyle.Filled else ButtonStyle.Text) { navigator.back() }
+        BackButton("돌아가기", navigator, "dismiss", if (nothingToPick) ButtonStyle.Filled else ButtonStyle.Text)
     }
 }

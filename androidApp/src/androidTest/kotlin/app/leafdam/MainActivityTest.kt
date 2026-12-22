@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
@@ -16,8 +17,10 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -717,5 +720,54 @@ class MainActivityTest {
         tap("plant-item-2")
         text("history-empty").assertIsDisplayed()
         text("growth-empty").assertIsDisplayed()
+    }
+
+    /** docs/design.md, Section: the rule is drawn 24dp under the element before it, on home and on the detail. */
+    @Test
+    fun aSectionRuleSitsTwentyFourDpUnderTheElementBeforeIt() {
+        launch()
+        addPlant("몬스테라", "거실")
+        assertEquals(24f, dpBetween("today-empty", "내 식물"), 1f)
+        tap("plant-item-1")
+        assertEquals(24f, dpBetween("detail-location", "물주기 일정"), 1f)
+        assertEquals(24f, dpBetween("add-growth", "식물 삭제"), 1f)
+    }
+
+    /** Places before clipping, since the rule may still be under the screen's lower edge. */
+    private fun dpBetween(tagAbove: String, section: String): Float {
+        val above = text(tagAbove).fetchSemanticsNode()
+        val rule = compose.onNode(isHeading() and hasText(section)).fetchSemanticsNode()
+        return (rule.positionInRoot.y - above.positionInRoot.y - above.size.height) / context.resources.displayMetrics.density
+    }
+
+    /** docs/design.md, BackButton: a 24dp chevron pointing left before the label, which is all a screen reader gets. */
+    @Test
+    fun theWayBackShowsAChevronPointingLeftBeforeItsLabel() {
+        launch()
+        addPlant("몬스테라", "거실")
+        tap("plant-item-1")
+        val back = text("back").assertTextEquals("목록으로")
+        val shot = back.captureToImage().asAndroidBitmap()
+        val dp = context.resources.displayMetrics.density
+        val paper = shot.getPixel(0, 0) shr 16 and 0xFF
+
+        /** Whether something is drawn within 1dp of the point [x] dp from the left edge and [y] dp under the middle. */
+        fun drawn(x: Int, y: Int): Boolean {
+            val reach = dp.toInt()
+            val centerX = (x * dp).toInt()
+            val centerY = shot.height / 2 + (y * dp).toInt()
+            return (centerX - reach..centerX + reach).any { px ->
+                (centerY - reach..centerY + reach).any { py -> kotlin.math.abs((shot.getPixel(px, py) shr 16 and 0xFF) - paper) > 64 }
+            }
+        }
+        // The icon box starts after the button's 12dp inset: the point is at 21dp, both ends at 27dp, 6dp up and down.
+        assertEquals(
+            "point, upper end, lower end, then the three places a chevron pointing right would use",
+            listOf(true, true, true, false, false, false),
+            listOf(drawn(21, 0), drawn(27, -6), drawn(27, 6), drawn(27, 0), drawn(21, -6), drawn(21, 6)),
+        )
+
+        tap("back")
+        waitForTag("plant-item-1")
     }
 }

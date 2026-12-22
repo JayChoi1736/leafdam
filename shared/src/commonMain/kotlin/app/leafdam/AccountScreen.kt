@@ -120,7 +120,7 @@ internal fun AccountScreen(
         ScreenColumn {
             Title("계정")
             AppText("서버 설정이 없어 계정 기능을 쓸 수 없어요. 이 기기의 기록은 계속 쓸 수 있어요.")
-            ActionButton("목록으로", "back", style = ButtonStyle.Filled) { navigator.back() }
+            BackButton("목록으로", navigator, style = ButtonStyle.Filled)
         }
         return
     }
@@ -333,9 +333,7 @@ internal fun AccountScreen(
                 }
             }
         }
-        ActionButton("목록으로", "back", style = if (state == AccountState.Loading) ButtonStyle.Filled else ButtonStyle.Text) {
-            navigator.back()
-        }
+        BackButton("목록으로", navigator, style = if (state == AccountState.Loading) ButtonStyle.Filled else ButtonStyle.Text)
     }
 }
 

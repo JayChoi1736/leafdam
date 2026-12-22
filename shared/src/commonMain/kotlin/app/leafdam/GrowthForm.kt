@@ -62,7 +62,7 @@ internal fun GrowthForm(
     if (data.plant == null || (recordId != null && saved == null)) {
         ScreenColumn {
             Title("성장 기록을 찾을 수 없어요")
-            ActionButton("돌아가기", "dismiss", style = ButtonStyle.Filled) { navigator.back() }
+            BackButton("돌아가기", navigator, "dismiss", ButtonStyle.Filled)
         }
         return
     }

@@ -19,7 +19,7 @@ Material 3 컴포넌트는 쓰지 않는다. 화면은 `BasicText`, `BasicTextFi
 | surface-low | `#EFEEE9` | `surfaceContainerLow` | 비활성 버튼 바탕 |
 | on-surface | `#202420` | `onSurface` | 제목과 본문 |
 | on-surface-variant | `#50584F` | `onSurfaceVariant` | 보조 문장, 비활성 글자 |
-| outline | `#70786F` | `outline` | 입력과 테두리 버튼의 경계, 꺾쇠 |
+| outline | `#70786F` | `outline` | 입력과 테두리 버튼의 경계, 목록 행의 꺾쇠 |
 | outline-variant | `#D4D7CF` | `outlineVariant` | 구분선 |
 | error | `#9A2637` | `error` | 입력 오류, 실패한 처리, 삭제 확정 |
 | on-error | `#FFFFFF` | `onError` | 쓰는 화면 없음 |
@@ -70,7 +70,7 @@ Noto Sans KR 400과 700을 앱에 넣었다(`shared/src/commonMain/composeResour
 
 - `ScreenColumn`: 좌우 20dp, 위 16dp, 아래 24dp, 요소 사이 8dp. 세로로 스크롤한다. 시스템 인셋은 `App`이 따로 적용한다.
 - `Title`: 제목 아래 12dp.
-- `Section`: 앞 내용에서 24dp 아래에 구분선과 제목을 둔다. 제목과 내용 사이는 8dp다. `detail`을 주면 제목 아래에 보조 문장으로 붙는다. 홈의 날짜가 그렇다.
+- `Section`: 앞 요소의 아래 끝에서 24dp 내려온 곳에 1dp 구분선을 긋고, 선에서 12dp 아래에 제목을 둔다. 제목과 내용 사이는 8dp다. `detail`을 주면 제목 아래에 보조 문장으로 붙는다. 홈의 날짜가 그렇다.
 - 누를 수 있는 것은 모두 48dp 이상이다. 높이는 최솟값만 주고, 글자가 여러 줄이면 늘어난다.
 - `ActionRow`: 같은 종류의 버튼을 같은 폭으로 나란히 둔다. 내용 폭이 320dp보다 좁거나 글꼴 배율이 1.5 이상이면 세로로 쌓는다.
 
@@ -90,6 +90,12 @@ Noto Sans KR 400과 700을 앱에 넣었다(`shared/src/commonMain/composeResour
 네 표현 모두 안쪽 여백이 좌우 12dp이고 누르는 영역은 48dp 이상이다. `Text`는 바탕이 없어서 글자가 본문 왼쪽 선보다 12dp 안쪽에서 시작한다.
 
 한 화면에 `Filled`는 하나까지만 보인다. 후보가 여럿이면 화면 위쪽의 첫 번째만 채운다.
+
+### BackButton
+
+앞 화면으로 돌아가는 버튼이다(**목록으로**, **돌아가기**). 글자 왼쪽에 24dp 왼쪽 꺾쇠를 버튼 글자와 같은 색으로 그리고, 꺾쇠와 글자 사이는 4dp다. 꺾쇠는 접근성 트리에 없어서 화면 낭독기는 글자만 읽는다. 누르면 시스템 뒤로 가기와 같은 곳으로 간다. 폼의 **취소**는 입력을 버리는 선택이라 꺾쇠가 없다.
+
+`ActionButton`의 채우는 버튼 규칙은 다음과 같다.
 
 | 화면 | 채우는 버튼 |
 |---|---|

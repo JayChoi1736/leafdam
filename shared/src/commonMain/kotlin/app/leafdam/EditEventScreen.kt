@@ -58,7 +58,7 @@ internal fun EditEventScreen(
         val schedule = data.schedule
         if (event == null || schedule == null) {
             AppText(MESSAGE_EDIT_REFUSED, Modifier.testTag("edit-unavailable"), TextRole.Error)
-            ActionButton("돌아가기", "dismiss", style = ButtonStyle.Filled) { navigator.back() }
+            BackButton("돌아가기", navigator, "dismiss", ButtonStyle.Filled)
             return@ScreenColumn
         }
         data.plant?.let { AppText(it.name, role = TextRole.Strong) }
@@ -78,7 +78,7 @@ internal fun EditEventScreen(
                 }
                 ActionButton(label, "choose-${choice.key()}") { pendingKey = choice.key() }
             }
-            ActionButton("돌아가기", "dismiss") { navigator.back() }
+            BackButton("돌아가기", navigator, "dismiss")
         } else {
             val newDue = when (pending) {
                 is EventEdit.ChangeKind -> event.dueAfterIfKind(pending.kind, schedule.intervalDays)
