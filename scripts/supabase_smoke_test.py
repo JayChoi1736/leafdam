@@ -6,9 +6,10 @@ request, except those of the checks that something is refused, gone or empty (NE
 a fault. The row counts of those checks, which are SQL, fail or time out in psql instead.
 
 * Without a fault every check passes.
-* HTTP 503, no answer in time, a connection cut in the middle of the answer, HTTP 429, and the
-  expected status with another error: each of those checks fails as "not verified", the smoke test
-  exits 1, every other check passes and the test accounts are removed.
+* HTTP 503, no answer in time, a connection cut in the middle of the answer, HTTP 429, the
+  expected status with another error, and HTTP 500 with the expected body: each of those checks
+  fails as "not verified", the smoke test exits 1, every other check passes and the test accounts
+  are removed.
 * The expected status and error code with another message fails the checks whose code has other
   causes (a broken signed URL, a revoked session) as "not verified", and no other check.
 * HTTP 200 where a refusal is expected fails the check as allowed, not as "not verified".
@@ -44,7 +45,7 @@ NEGATIVE = REFUSED + ("B reads its own plant and none of A's rows",
                       "every account table is empty",
                       "the photo bucket is empty",
                       "no auth user is left")
-UNPROVEN = ("HTTP 503", "no answer", "cut connection", "HTTP 429", "same status, another error")
+UNPROVEN = ("HTTP 503", "no answer", "cut connection", "HTTP 429", "another error", "HTTP 500 with the expected body")
 SEVERAL_CAUSES = {"the signed URL no longer opens after it expired",
                   "A's other device is refused on its next request (401 account_deleted)"}
 TIMEOUT = 1
@@ -81,12 +82,12 @@ class Proxy(http.server.BaseHTTPRequestHandler):
             response = upstream.getresponse()
             status, text = response.status, response.read()
             upstream.close()
-            if fault == "same status, another error":
+            if fault == "another error":
                 text = json.dumps({"statusCode": str(storage_status((status, text))), "code": "TenantNotFound",
                                    "error": "fixture", "message": "fixture: another error"}).encode()
             elif fault == "another message" and status >= 400:
                 text = json.dumps(json.loads(text) | {"message": "fixture: another message"}).encode()
-            self.reply(status, text)
+            self.reply(500 if fault == "HTTP 500 with the expected body" else status, text)
 
     do_GET = do_POST = do_DELETE = answer
 
@@ -104,9 +105,9 @@ class Proxy(http.server.BaseHTTPRequestHandler):
 def read_sql(statement):
     if Proxy.fault == "no answer":
         return stack.sql("select pg_sleep(4)", timeout=TIMEOUT)
-    if Proxy.fault in ("HTTP 503", "cut connection", "HTTP 429"):
+    if Proxy.fault in ("HTTP 503", "cut connection", "HTTP 429", "HTTP 500 with the expected body"):
         return stack.sql("select no_such_column from public.plants")
-    return stack.sql("select 1" if Proxy.fault in ("same status, another error", "HTTP 200") else statement)
+    return stack.sql("select 1" if Proxy.fault in ("another error", "HTTP 200") else statement)
 
 
 proxy = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Proxy)

@@ -137,7 +137,8 @@ def refused(response, refusal):
     code, said = error_field(text, "error_code", "code"), message(text)
     if storage_status(response) in refusal.statuses and code == refusal.code and refusal.message in (None, said):
         return None
-    raise RuntimeError(f"HTTP {status} {code} {said!r:.120} instead of {refusal.code}")
+    wanted = f"{' or '.join(map(str, refusal.statuses))} {refusal.code} {refusal.message or ''}".rstrip()
+    raise RuntimeError(f"HTTP {status} {code} {said!r:.120} instead of {wanted}")
 
 
 def read_answer(response, what, valid):
