@@ -727,25 +727,36 @@ class MainActivityTest {
     fun aSectionRuleSitsTwentyFourDpUnderTheElementBeforeIt() {
         launch()
         addPlant("몬스테라", "거실")
-        assertEquals(24f, dpBetween(text("today-empty"), "내 식물"), 1f)
+        assertEquals(24f, dpBetween(text("today-empty"), sectionRule("내 식물")), 1f)
         // With server settings the way to the account stands between the title and the first section.
         if (compose.onAllNodesWithTag("open-account").fetchSemanticsNodes().isEmpty()) {
-            assertEquals(24f, dpBetween(compose.onNode(isHeading() and hasText(APP_NAME)), "오늘 할 일"), 1f)
+            assertEquals(24f, dpBetween(compose.onNode(isHeading() and hasText(APP_NAME)), sectionRule("오늘 할 일")), 1f)
         }
         tap("plant-item-1")
-        assertEquals(24f, dpBetween(text("detail-location"), "물주기 일정"), 1f)
-        assertEquals(24f, dpBetween(text("add-growth"), "식물 삭제"), 1f)
+        assertEquals(24f, dpBetween(text("detail-location"), sectionRule("물주기 일정")), 1f)
+        assertEquals(24f, dpBetween(text("add-growth"), sectionRule("식물 삭제")), 1f)
         tap("back")
         setSchedule(1, "7", "0")
         tap("done-1")
-        assertEquals(24f, dpBetween(text("action-message"), "오늘 할 일"), 1f)
+        assertEquals(24f, dpBetween(text("action-message"), sectionRule("오늘 할 일")), 1f)
     }
 
-    /** Places before clipping, since the rule may still be under the screen's lower edge. */
-    private fun dpBetween(elementAbove: SemanticsNodeInteraction, section: String): Float {
+    /** docs/design.md, Title: the next element starts 12dp under a screen's title. */
+    @Test
+    fun theNextElementStartsTwelveDpUnderAScreenTitle() {
+        launch()
+        addPlant("몬스테라", "거실")
+        tap("plant-item-1")
+        assertEquals(12f, dpBetween(text("detail-name"), text("detail-location")), 1f)
+    }
+
+    private fun sectionRule(section: String) = compose.onNode(isHeading() and hasText(section))
+
+    /** Places before clipping, since the lower element may still be under the screen's lower edge. */
+    private fun dpBetween(elementAbove: SemanticsNodeInteraction, elementBelow: SemanticsNodeInteraction): Float {
         val above = elementAbove.fetchSemanticsNode()
-        val rule = compose.onNode(isHeading() and hasText(section)).fetchSemanticsNode()
-        return (rule.positionInRoot.y - above.positionInRoot.y - above.size.height) / context.resources.displayMetrics.density
+        val below = elementBelow.fetchSemanticsNode()
+        return (below.positionInRoot.y - above.positionInRoot.y - above.size.height) / context.resources.displayMetrics.density
     }
 
     /** docs/design.md, BackButton: a 24dp chevron pointing left before the label, which is all a screen reader gets. */

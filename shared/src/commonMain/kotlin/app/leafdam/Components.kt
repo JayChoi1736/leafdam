@@ -103,12 +103,13 @@ private fun Words(text: String, style: TextStyle, modifier: Modifier = Modifier)
     BasicText(remember(text) { keepWords(text) }, modifier.semantics { this.text = AnnotatedString(text) }, style = style)
 }
 
+/** The space under the title stays outside [modifier], so a tagged title measures as its text alone. */
 @Composable
 internal fun Title(text: String, modifier: Modifier = Modifier) {
     Words(
         text,
         MaterialTheme.typography.headlineMedium.copy(color = MaterialTheme.colorScheme.onSurface),
-        modifier.padding(bottom = Spacing.xs).semantics { heading() },
+        Modifier.padding(bottom = Spacing.xs).then(modifier).semantics { heading() },
     )
 }
 
