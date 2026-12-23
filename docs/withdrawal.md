@@ -2,7 +2,7 @@
 
 계정 탈퇴는 유예 없이 바로 처리한다. 재인증 → 서버가 계정을 탈퇴 상태로 표시하고 모든 세션을 끝냄 → 사진 객체 → 레코드 → Auth 사용자 순으로 지운다. 탈퇴를 표시한 순간부터 그 계정의 모든 기기 요청과 토큰 갱신을 거부한다. 서비스 결정 문서의 TW-1~TW-4, CF-6과 [account-data-boundary.md](account-data-boundary.md)의 ACC-07·ACC-08, AC-10·AC-11을 따른다.
 
-범위 밖: 탈퇴 유예·철회, 백업 보존 기간(운영 결정), 오프라인 탈퇴 접수(AB-6은 온라인 전용으로 구현), 이미 발급된 서명 URL의 즉시 무효화(AB-12 미결정).
+범위 밖: 탈퇴 유예·철회, 오프라인 탈퇴 접수(AB-6은 온라인 전용으로 구현), 이미 발급된 서명 URL의 즉시 무효화(AB-12 미결정). 백업은 7일 안에 지운다([supabase-hosted.md](supabase-hosted.md)).
 
 ## 왜 세션 검사가 필요한가
 
@@ -34,9 +34,13 @@ Supabase는 access token을 만료(1시간)까지 받아 준다. 세션이 끝�
 | 401 `session_revoked` / `account_deleted` | 호출 세션이 이미 끝났다 |
 | 403 `reauthentication_required` | 다시 로그인한 뒤 5분 안에 요청해야 한다 |
 
-실패한 단계에서 멈추고, 계정은 탈퇴 상태로 계속 거부된다. 서비스 키를 bearer로 부르면 남은 탈퇴를 모두 마무리하고 `{"finished": n, "pending": m}`을 돌려준다. 운영에서 이 호출을 주기적으로 돌릴지는 운영 결정이다.
+실패한 단계에서 멈추고, 계정은 탈퇴 상태로 계속 거부된다. 서비스 키나 정리 비밀값(`WITHDRAWAL_SWEEP_SECRET`)을 bearer로 부르면 남은 탈퇴를 모두 마무리하고 `{"finished": n, "pending": m}`을 돌려준다.
 
-`rpc/session_withdrawn(session_id)`는 로그인 없이 부를 수 있는 유일한 함수다. 그 세션이 탈퇴한 계정의 것이었는지만 답하고 계정 데이터는 읽지 않는다. 세션 id는 그 토큰을 가졌던 기기만 안다. `withdrawn_sessions`에는 세션 id와 시각만 남고 사용자 id는 없다. 이 기록의 보존 기간은 백업 보존 정책과 함께 운영에서 정한다.
+호스팅 프로젝트에서는 DB가 10분마다 이 호출을 건다(`supabase/migrations/*_withdrawal_sweep.sql`). pg_cron이 `private.sweep_withdrawals()`를 부르고, 기다리는 탈퇴가 있으면 pg_net으로 함수를 호출한다. `private.configure_withdrawal_sweep()`으로 함수 주소와 정리 비밀값을 Vault에 넣기 전에는 작업도 요청도 없어서 로컬과 CI에서는 아무 일도 하지 않는다. 설정, 정리 비밀값을 따로 두는 이유, 확인 방법은 [supabase-hosted.md](supabase-hosted.md)의 "탈퇴 정리 주기 실행"에 있다.
+
+함수는 플랫폼의 JWT 검사 없이 배포한다(`supabase/config.toml`의 `verify_jwt = false`). bearer가 정리 비밀값이나 서비스 키가 아니면 `begin_withdrawal`로 넘기고, PostgREST가 그 토큰을 계정의 세션으로 검증한다.
+
+`rpc/session_withdrawn(session_id)`는 로그인 없이 부를 수 있는 유일한 함수다. 그 세션이 탈퇴한 계정의 것이었는지만 답하고 계정 데이터는 읽지 않는다. 세션 id는 그 토큰을 가졌던 기기만 안다. `withdrawn_sessions`에는 세션 id와 시각만 남고 사용자 id는 없다. 이 기록의 보존 기간은 운영에서 정한다.
 
 ## 앱
 
@@ -59,6 +63,8 @@ Supabase는 access token을 만료(1시간)까지 받아 준다. 세션이 끝�
 | --- | --- | --- |
 | 세션 거부 구조(모든 테이블·사진 정책), 재인증, 탈퇴 표시·세션 종료·로그인 금지, TW-1 모든 경로 거부, TW-3, TW-4 순서(객체가 남으면 레코드 삭제 거부), `session_withdrawn` | `supabase/tests/database/withdrawal.test.sql` (56개) | `supabase test db` |
 | 실제 HTTP: 재인증 없는 탈퇴 거부, **사진 삭제 실패를 주입한 상태에서** 다른 기기 Y의 기존 토큰이 읽기·쓰기·테이블·사진 받기/올리기/삭제/서명 URL·Auth에서 거부되고 갱신·새 로그인도 거부됨, 사진·레코드·사용자가 모두 남아 있음, 장애가 풀린 뒤 서비스 키 재시도로 모두 삭제, B는 그대로, 장애 없는 탈퇴는 한 번에 200, 같은 주소 재가입은 빈 새 계정 | `scripts/supabase_withdrawal_e2e.py` | `SUPABASE_WORKDIR=<스택> python3 scripts/supabase_withdrawal_e2e.py` (마지막 줄 ALL PASS) |
+| 주기 정리: 설정 전에는 작업·요청 없음, 설정 덮어쓰기, API 역할은 실행 불가, 요청에 정리 비밀값만 실림 | `supabase/tests/database/withdrawal_sweep.test.sql` (19개) | `supabase test db` |
+| 주기 정리 실제 경로: 202로 남은 탈퇴를 수동 호출 없이 pg_cron → pg_net → 함수가 마무리, 이후 실행은 요청 없음, 틀린 비밀값 거부 | `scripts/supabase_sweep_e2e.py` | [supabase-hosted.md](supabase-hosted.md) "테스트" |
 | `Accounts.withdraw`, 탈퇴 표식 유지, 갱신 거부 뒤 `session_withdrawn` 판정, 401 직후 갱신 | `AccountDeletionTest` (host) | `./gradlew :shared:testAndroidHostTest` |
 | 계정 구획 삭제(다른 계정·로그인 전 기록 유지, 파일을 지우는 동안 레코드 유지), 사진 파일 삭제 중 앱이 멈춘 뒤 재시작하면 남은 파일까지 삭제, 저장소가 파일 삭제를 거부하면 레코드 유지·복구 뒤 재시작하면 삭제, 이미 없는 파일과 삭제 거부 구분, 401에서 큐 회차 멈춤 | `AccountPartitionsTest`, `GrowthRecordsTest`, `ChangeQueueTest` (기기) | `:shared:api34AndroidDeviceTest` |
 | 탈퇴 화면(가짜 서버): 틀린 비밀번호, 취소, 탈퇴 뒤 그 계정만 삭제, 재시작 뒤 안내 유지, 사진 파일 삭제 거부 중 확인을 눌러도 안내·문구 유지, 복구 뒤 시작에서 삭제 | `AccountSwitchTest` (앱) | `:androidApp:api34DebugAndroidTest` |
