@@ -47,6 +47,8 @@ kotlin {
             implementation(libs.compose.runtime)
             implementation(libs.compose.foundation)
             implementation(libs.compose.ui)
+            implementation(libs.compose.material3)
+            implementation(libs.compose.components.resources)
             // api: LeafdamDatabase is a public RoomDatabase that androidApp opens and closes.
             api(libs.room.runtime)
             implementation(libs.sqlite.bundled)
@@ -76,6 +78,10 @@ kotlin {
             implementation(libs.androidx.test.runner)
         }
     }
+}
+
+compose.resources {
+    packageOfResClass = "app.leafdam.resources"
 }
 
 room {

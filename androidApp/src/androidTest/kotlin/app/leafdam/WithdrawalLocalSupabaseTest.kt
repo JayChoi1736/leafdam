@@ -272,7 +272,7 @@ class WithdrawalLocalSupabaseTest {
         appOffline = true
         type("withdraw-password", password)
         tap("withdraw-confirm")
-        awaitText("account-message", authProblemMessage(AuthProblem.Network, "탈퇴"))
+        awaitText("account-message", withdrawProblemMessage(AuthProblem.Network, email))
         appOffline = false
         assertEquals("no connection deletes nothing", 1, LocalSupabase.ownRows(y).getJSONArray("plants").length())
         assertEquals(1, localRowsOf(context, userId).first)

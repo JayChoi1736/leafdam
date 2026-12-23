@@ -12,7 +12,7 @@ const val MESSAGE_NOT_DUE_YET = "아직 물 줄 날이 아니에요. 목록을 �
 const val MESSAGE_NO_SCHEDULE = "물주기 일정이 없어 기록하지 않았어요."
 const val MESSAGE_SAVE_FAILED = "저장하지 못했어요. 다시 시도해 주세요."
 const val MESSAGE_EDIT_REFUSED =
-    "이 기록은 이제 바꿀 수 없어요. 가장 최근 기록만, 그 뒤로 일정을 바꾸지 않았을 때 정정하거나 취소할 수 있어요."
+    "이 기록은 바꿀 수 없어요. 최근 기록만 정정·취소할 수 있고, 기록 이후 일정을 바꿨다면 정정·취소할 수 없어요."
 const val LEGACY_DATE_NOTE = "날짜 미확정(이전 버전 기록)"
 
 /** Button and history name of each kind. */
@@ -22,11 +22,17 @@ fun kindLabel(kind: WateringEventKind): String = when (kind) {
     WateringEventKind.SKIPPED -> "건너뛰기"
 }
 
+private fun closedVerb(kind: WateringEventKind): String = when (kind) {
+    WateringEventKind.COMPLETED -> "완료했어요"
+    WateringEventKind.SNOOZED -> "미뤘어요"
+    WateringEventKind.SKIPPED -> "건너뛰었어요"
+}
+
 /** Shown on the home screen after tapping 완료, 미루기 or 건너뛰기 for [plantName]. */
 fun closeMessage(plantName: String, result: CloseResult): String = when (result) {
     is CloseResult.Closed ->
-        "$plantName: ${kindLabel(result.event.kind)}로 기록했어요. 다음 물주기 ${formatEpochDay(result.nextDueEpochDay)}. " +
-            "잘못 눌렀다면 식물 상세의 이력에서 정정하거나 취소할 수 있어요."
+        "$plantName 물주기를 ${closedVerb(result.event.kind)}. 다음 물주기: ${formatEpochDay(result.nextDueEpochDay)}. " +
+            "상세의 이력에서 정정하거나 취소할 수 있어요."
     CloseResult.AlreadyClosed -> MESSAGE_ALREADY_CLOSED
     CloseResult.NotDueYet -> MESSAGE_NOT_DUE_YET
     CloseResult.NoSchedule -> MESSAGE_NO_SCHEDULE

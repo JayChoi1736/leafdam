@@ -325,7 +325,7 @@ class AccountSwitchTest {
         // (a) Offline: nothing could be sent, so A stays signed in with its records.
         tap("sync-then-sign-out")
         awaitText("account-message", unsentLeftMessage(3))
-        compose.onNodeWithTag("account-email").assertTextEquals("로그인한 계정: $EMAIL_A")
+        compose.onNodeWithTag("account-email").assertTextEquals(EMAIL_A)
         assertEquals(USER_A to USER_A, unsent.sends.last())
         tap("sign-out-cancel")
         awaitTag("sign-out")
@@ -388,7 +388,7 @@ class AccountSwitchTest {
         tap("withdraw-confirm")
         awaitText("account-message", withdrawProblemMessage(AuthProblem.WrongCredentials, EMAIL_A))
         assertEquals("nothing was asked to be deleted", emptyList<String?>(), deletions.toList())
-        compose.onNodeWithTag("account-email").assertTextEquals("로그인한 계정: $EMAIL_A")
+        compose.onNodeWithTag("account-email").assertTextEquals(EMAIL_A)
         tap("withdraw-cancel")
         awaitNoTag("withdraw-confirm")
         awaitTag("sign-out")

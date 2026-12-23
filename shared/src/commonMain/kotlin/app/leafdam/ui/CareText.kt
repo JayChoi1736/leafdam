@@ -22,8 +22,8 @@ fun careHistoryLine(completion: CareCompletion): String = buildString {
 /** Shown on the home screen after tapping 완료 on [plantName]'s [type]. */
 fun careCloseMessage(plantName: String, type: CareType, result: CareCloseResult): String = when (result) {
     is CareCloseResult.Closed ->
-        "$plantName: ${careLabel(type)} 완료로 기록했어요. 다음 ${careLabel(type)} ${formatEpochDay(result.nextDueEpochDay)}. " +
-            "잘못 눌렀다면 식물 상세에서 취소할 수 있어요."
+        "$plantName ${careLabel(type)}를 완료했어요. 다음 ${careLabel(type)}: ${formatEpochDay(result.nextDueEpochDay)}. " +
+            "상세에서 취소할 수 있어요."
     CareCloseResult.AlreadyClosed -> MESSAGE_ALREADY_CLOSED
     CareCloseResult.NotDueYet -> "아직 ${careLabel(type)} 일정이 오지 않았어요. 목록을 새로 불러왔어요."
     CareCloseResult.NoSchedule -> "${careLabel(type)} 일정이 없어 기록하지 않았어요."
