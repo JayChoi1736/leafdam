@@ -102,6 +102,7 @@ class Server:
         self.api, self.client_key, self.service_key = api.rstrip("/"), client_key, service_key
         self.rest, self.storage = f"{self.api}/rest/v1", f"{self.api}/storage/v1"
         self.read_sql = read_sql
+        self.timeout = 60
         self.password = secrets.token_urlsafe(18)
         self.created_user_ids = []
 
@@ -117,7 +118,7 @@ class Server:
         h.update(headers or {})
         request = urllib.request.Request(url, data=data, method=method, headers=h)
         try:
-            with urllib.request.urlopen(request, timeout=60) as response:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 return response.status, response.read()
         except urllib.error.HTTPError as error:
             return error.code, error.read()
@@ -234,9 +235,12 @@ class LocalStack:
         client_key, service_key = (env["PUBLISHABLE_KEY"], env["SECRET_KEY"]) if new_keys else (env["ANON_KEY"], env["SERVICE_ROLE_KEY"])
         return Server(env["API_URL"], client_key, service_key, self.sql)
 
-    def sql(self, statement, user="postgres"):
-        out = subprocess.run(["docker", "exec", "-i", f"supabase_db_{self.project}", "psql", "-U", user, "-d", "postgres",
-                              "-X", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-c", statement], capture_output=True, text=True)
+    def sql(self, statement, user="postgres", timeout=120):
+        try:
+            out = subprocess.run(["docker", "exec", "-i", f"supabase_db_{self.project}", "psql", "-U", user, "-d", "postgres",
+                                  "-X", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-c", statement], capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(f"psql gave no answer within {timeout} seconds") from None
         if out.returncode != 0:
             raise RuntimeError(f"psql failed: {out.stderr.strip()[:300]}")
         return out.stdout.strip()

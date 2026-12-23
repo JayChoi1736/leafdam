@@ -23,7 +23,7 @@ the credentials it was given, and a made-up credentials file stands in for the r
 * With SUPABASE_WORKDIR set to a running local stack, the smoke step runs for real against it,
   with the service role's SELECT on the tables revoked as on a hosted project: the rows of the
   test account are counted through `db query --read-only`. Rows left and a count that cannot be
-  read are answers of the stub.
+  read are answers of the stub. Without a stack: read-only SQL has a time limit.
 
 Prints one line per check and exits 1 if any check failed. Needs the Supabase CLI 3.
 """
@@ -63,7 +63,7 @@ S3_DIFFERS = setting("storage.s3_protocol.enabled", False, True)
 SITE_URL_UNDECLARED = setting("auth.site_url", "http://127.0.0.1:3000", "http://localhost:3000", declared=False)
 
 STUB = r'''#!/usr/bin/env python3
-import json, os, pathlib, stat, subprocess, sys
+import json, os, pathlib, stat, subprocess, sys, time
 args = sys.argv[1:]
 if args == ["--version"]:
     print("3.7.0")
@@ -99,6 +99,8 @@ elif command == "config push":
 elif command == "db query" and "LEAFDAM_ROWS" in " ".join(args) and rows == "local":
     sys.exit(subprocess.run([os.environ["STUB_REAL_CLI"], "db", "query", words[2], "--read-only",
                              "--workdir", os.environ["STUB_STACK"]], env=real).returncode)
+elif command == "db query" and "LEAFDAM_ROWS" in " ".join(args) and rows == "no answer":
+    time.sleep(5)
 elif command == "db query" and "LEAFDAM_ROWS" in " ".join(args) and rows == "denied":
     print(json.dumps({"_tag": "Error", "error": {"code": "DbQueryExecError",
                                                  "message": "failed to execute query: error: permission denied for table plants"}}))
@@ -230,6 +232,13 @@ for command in (["db", "reset", "--remote=" + REF], ["projects", "delete", REF],
     except RuntimeError:
         refusal = None
     checks.check(f"the CLI command '{' '.join(command[:3])}' is refused", refusal is not None and log.read_text() == "")
+supabase_hosted.SQL_TIMEOUT = 1
+guard.env["STUB_ROWS"] = "no answer"
+try:
+    said = guard.read_sql("select 'LEAFDAM_ROWS'")
+except RuntimeError as error:
+    said = str(error)
+checks.check("read-only SQL that gets no answer in time fails", said == "supabase db query gave no answer within 1 seconds", said)
 
 code, output, calls = hosted("migrations", SUPABASE_ACCESS_TOKEN="inherited-token", SUPABASE_DB_PASSWORD="inherited-password",
                              SUPABASE_YES="1", SUPABASE_PROJECT_ID="zzzzzzzzzzzzzzzzzzzz")
@@ -550,7 +559,7 @@ if os.environ.get("SUPABASE_WORKDIR"):
                      and stack.env["SECRET_KEY"] not in output and stack.env["PUBLISHABLE_KEY"] not in output, f"exit {code} {calls} {output[-400:]}")
         for answer, reason in (("denied", "permission denied"), ("partial", "is not complete")):
             code, output, calls = smoke(answer, "--expect-empty")
-            unread = [line for line in output.splitlines() if line.startswith("FAIL") and "not verified, the rows could not be read" in line and reason in line]
+            unread = [line for line in output.splitlines() if line.startswith("FAIL") and "[not verified: " in line and reason in line]
             checks.check(f"smoke --apply, a count that cannot be read ({answer}): the three row checks fail as not verified, with the reason",
                          code == 1 and len(unread) == 3 and "rows left" not in output, f"exit {code} {output[-600:]}")
         code, output, calls = smoke("left", "--expect-empty")
