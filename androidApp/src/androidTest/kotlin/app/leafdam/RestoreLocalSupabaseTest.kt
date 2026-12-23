@@ -94,12 +94,12 @@ private const val SYNCED = 60_000L
 /** The server tables the records of these tests live in, in the order the change queue sends them. */
 private val TABLES = listOf("plants", "watering_schedules", "care_events", "growth_records", "growth_photos")
 
-private const val RESTORED = "기록을 복원했어요. 식물 1개, 사진 1장."
-private const val NOTHING_NEW = "새로 복원할 기록이 없어요. 바꾼 것이 없어요."
+private const val RESTORED = "식물 1개, 사진 1장을 복원했어요."
+private const val NOTHING_NEW = "새로 복원할 기록이 없어 기존 기록을 유지했어요."
 private const val OTHER_ACCOUNT = "다른 계정에서 내보낸 파일이에요. 아무것도 복원하지 않았어요. 내보낸 계정으로 로그인한 뒤 다시 시도해 주세요."
 
 /**
- * "기록 복원하기" against the local Supabase (docs/export-format.md). Device X is the app on the
+ * "기록 복원" against the local Supabase (docs/export-format.md). Device X is the app on the
  * emulator: its records are exported through the account screen to a real MediaStore download, the
  * app is "reinstalled" (database, photo files and stored session deleted), X signs in again and the
  * file is restored through the screen. The system "save as" and "open" pickers are stubbed and
@@ -417,7 +417,7 @@ class RestoreLocalSupabaseTest {
         saver.answer = ok(target)
         tap("open-account")
         tap("export")
-        awaitText("account-message", "기록을 내보냈어요. 식물 1개, 사진 1장.")
+        awaitText("account-message", "식물 1개, 사진 1장을 내보냈어요.")
         tap("back")
         return target
     }
@@ -683,8 +683,8 @@ class RestoreLocalSupabaseTest {
         awaitText("detail-name", "몬스테라")
         awaitText("open-conflicts", conflictButtonLabel(1))
         tap("open-conflicts")
-        awaitText("conflict-mine-0", "이 기기 값: 몬스테라 · 장소 거실")
-        awaitText("conflict-theirs-0", "다른 기기 값: 몬스테라 델리시오사 · 장소 거실")
+        awaitText("conflict-mine-0", "이 기기: 몬스테라, 거실")
+        awaitText("conflict-theirs-0", "다른 기기: 몬스테라 델리시오사, 거실")
         tap("take-theirs-0")
         awaitText("detail-name", "몬스테라 델리시오사")
         awaitNoTag("sync-detail-plant")

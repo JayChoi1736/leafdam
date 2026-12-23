@@ -246,7 +246,7 @@ class SyncConflictTest {
         tap("save")
 
         // The later device keeps its value, marked 충돌, with the way to pick.
-        awaitText("sync-growth-0", "동기화 충돌")
+        awaitText("sync-growth-0", "다른 기기에서 바뀐 기록은 보내지 않았어요.")
         awaitText("growth-0", "물 300ml", merged = true)
         awaitText("open-conflicts", "동기화 충돌 해결 (1건)", merged = true)
         assertEquals("물 500ml", serverRow("growth_records", NOTE).getString("memo"))
@@ -254,8 +254,8 @@ class SyncConflictTest {
 
         // The conflict screen shows both whole values; the user takes the other device's.
         tap("open-conflicts")
-        awaitText("conflict-mine-0", "이 기기 값: 2027-01-10 · 물 300ml")
-        awaitText("conflict-theirs-0", "다른 기기 값: 2027-01-10 · 물 500ml")
+        awaitText("conflict-mine-0", "이 기기: 2027-01-10 · 물 300ml")
+        awaitText("conflict-theirs-0", "다른 기기: 2027-01-10 · 물 500ml")
         tap("take-theirs-0")
         awaitText("detail-name", "몬스테라")
         awaitText("growth-0", "물 500ml", merged = true)
@@ -269,12 +269,12 @@ class SyncConflictTest {
         tap("edit-plant")
         type("plant-location", "베란다")
         tap("save")
-        awaitText("sync-detail-plant", "동기화 충돌")
+        awaitText("sync-detail-plant", "다른 기기에서 바뀐 기록은 보내지 않았어요.")
         awaitText("detail-location", "장소: 베란다")
         awaitText("detail-name", "몬스테라")
         tap("open-conflicts")
-        awaitText("conflict-mine-0", "이 기기 값: 몬스테라 · 장소 베란다")
-        awaitText("conflict-theirs-0", "다른 기기 값: 몬스테라 큰 화분 · 장소 거실")
+        awaitText("conflict-mine-0", "이 기기: 몬스테라, 베란다")
+        awaitText("conflict-theirs-0", "다른 기기: 몬스테라 큰 화분, 거실")
         val firstTry = writes.last().first
         tap("keep-mine-0")
         awaitText("detail-location", "장소: 베란다")

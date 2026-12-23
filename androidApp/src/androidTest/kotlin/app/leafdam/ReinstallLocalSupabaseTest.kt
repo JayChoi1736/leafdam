@@ -98,9 +98,9 @@ private val TABLES = listOf(
     "care_events", "care_completions", "growth_records", "growth_photos",
 )
 
-private const val EXPORTED = "기록을 내보냈어요. 식물 1개, 사진 1장."
-private const val RESTORED = "기록을 복원했어요. 식물 1개, 사진 1장."
-private const val NOTHING_NEW = "새로 복원할 기록이 없어요. 바꾼 것이 없어요."
+private const val EXPORTED = "식물 1개, 사진 1장을 내보냈어요."
+private const val RESTORED = "식물 1개, 사진 1장을 복원했어요."
+private const val NOTHING_NEW = "새로 복원할 기록이 없어 기존 기록을 유지했어요."
 private const val OTHER_ACCOUNT = "다른 계정에서 내보낸 파일이에요. 아무것도 복원하지 않았어요. 내보낸 계정으로 로그인한 뒤 다시 시도해 주세요."
 
 private val SERVER_ID = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")

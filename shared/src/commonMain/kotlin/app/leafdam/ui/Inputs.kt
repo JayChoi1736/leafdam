@@ -10,7 +10,7 @@ val ERROR_INTERVAL = scheduleIntervalError("물주기", MAX_SCHEDULE_DAYS)
 val ERROR_NEXT_IN = scheduleNextInError("물주기", MAX_SCHEDULE_DAYS)
 
 /** The interval field's error for a [label] schedule (물주기, 비료, 분갈이) that takes 1..[maxDays]. */
-fun scheduleIntervalError(label: String, maxDays: Int): String = "$label 주기는 1~$maxDays 사이의 숫자(일)로 입력해 주세요."
+fun scheduleIntervalError(label: String, maxDays: Int): String = "$label 주기를 1~${maxDays}일 사이로 입력해 주세요."
 
 /** The "days until next" field's error for a [label] schedule. */
 fun scheduleNextInError(label: String, maxDays: Int): String = "다음 ${label}는 0~$maxDays 사이의 숫자(일 후)로 입력해 주세요. 0은 오늘입니다."

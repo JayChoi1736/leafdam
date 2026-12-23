@@ -30,7 +30,7 @@ class CareTextTest {
     @Test
     fun whatTheHomeScreenSaysAfterTappingDone() {
         assertEquals(
-            "몬스테라: 비료 완료로 기록했어요. 다음 비료 2027-02-10. 잘못 눌렀다면 식물 상세에서 취소할 수 있어요.",
+            "몬스테라 비료를 완료했어요. 다음 비료: 2027-02-10. 상세에서 취소할 수 있어요.",
             careCloseMessage("몬스테라", CareType.FERTILIZING, CareCloseResult.Closed(done, jan12 + 29)),
         )
         assertEquals(MESSAGE_ALREADY_CLOSED, careCloseMessage("몬스테라", CareType.REPOTTING, CareCloseResult.AlreadyClosed))
@@ -70,28 +70,30 @@ class CareTextTest {
     @Test
     fun plantDeletionNamesEveryKindOfRecord() {
         assertEquals(
-            "'몬스테라' 식물과 물주기·비료·분갈이 일정과 기록, 성장 기록을 모두 지울까요? 다른 기기에서도 지워져요.",
+            "몬스테라와 관리 일정·이력, 성장 기록을 모든 기기에서 지워요. 되돌릴 수 없어요.",
             plantDeleteQuestion("몬스테라"),
         )
+        assertEquals("선인장과 관리 일정·이력, 성장 기록을 모든 기기에서 지워요. 되돌릴 수 없어요.", plantDeleteQuestion("선인장"))
+        assertEquals("Monstera와(과) 관리 일정·이력, 성장 기록을 모든 기기에서 지워요. 되돌릴 수 없어요.", plantDeleteQuestion("Monstera"))
     }
 
     @Test
     fun scheduleFormErrorsNameTheScheduleAndItsLimit() {
-        // Watering's messages are unchanged.
-        assertEquals("물주기 주기는 1~365 사이의 숫자(일)로 입력해 주세요.", ERROR_INTERVAL)
+        // Watering is the default label.
+        assertEquals("물주기 주기를 1~365일 사이로 입력해 주세요.", ERROR_INTERVAL)
         assertEquals("다음 물주기는 0~365 사이의 숫자(일 후)로 입력해 주세요. 0은 오늘입니다.", ERROR_NEXT_IN)
         val repot = CareType.REPOTTING.maxIntervalDays
         assertEquals(ScheduleInput(1095, 1095), parseScheduleInput("1095", "1095", hasSchedule = false, maxDays = repot, label = "분갈이").input)
         assertEquals(
             ScheduleInputResult(
                 null,
-                "분갈이 주기는 1~1095 사이의 숫자(일)로 입력해 주세요.",
+                "분갈이 주기를 1~1095일 사이로 입력해 주세요.",
                 "다음 분갈이는 0~1095 사이의 숫자(일 후)로 입력해 주세요. 0은 오늘입니다.",
             ),
             parseScheduleInput("1096", "1096", hasSchedule = false, maxDays = repot, label = "분갈이"),
         )
         assertEquals(
-            "비료 주기는 1~365 사이의 숫자(일)로 입력해 주세요.",
+            "비료 주기를 1~365일 사이로 입력해 주세요.",
             parseScheduleInput("366", "0", hasSchedule = false, maxDays = CareType.FERTILIZING.maxIntervalDays, label = "비료").intervalError,
         )
         assertEquals(ScheduleInput(30, null), parseScheduleInput("30", "", hasSchedule = true, maxDays = 365, label = "비료").input)

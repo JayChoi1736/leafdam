@@ -163,7 +163,7 @@ class AuthLocalSupabaseTest {
         runBlocking { restored.supabase.postgrest.rpc("read_own_rows") } // the restored session works on the server
 
         tap("open-account")
-        compose.onNodeWithTag("account-email").assertTextEquals("로그인한 계정: $email")
+        compose.onNodeWithTag("account-email").assertTextEquals(email)
         tap("sign-out")
         awaitText("account-message", MESSAGE_SIGNED_OUT)
         compose.onNodeWithTag("sign-in").assertExists()

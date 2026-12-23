@@ -298,7 +298,7 @@ class CareLocalSupabaseTest {
         setCare("repotting", "365", "5")
         tap("back")
         tap("care-done-fertilizing-1")
-        awaitText("action-message", "비료 완료로 기록했어요")
+        awaitText("action-message", "비료를 완료했어요")
         awaitNoTag("today-care-fertilizing-1")
         tap("plant-item-1")
         awaitText("care-history-0", "비료 완료")
@@ -349,7 +349,7 @@ class CareLocalSupabaseTest {
         awaitText("care-history-0", "취소됨", timeout = 60_000)
         awaitText("detail-care-fertilizing", "다음 $today (오늘)")
         tap("back")
-        awaitText("today-care-fertilizing-1", "비료 오늘", merged = true)
+        awaitText("today-care-fertilizing-1", "오늘 비료", merged = true)
 
         // Y deletes the plant: one request carrying the care rows as children; the server deletes them together.
         runBlocking {

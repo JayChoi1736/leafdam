@@ -84,7 +84,7 @@ private val RESTORED_TABLES = listOf("plants", "watering_schedules", "watering_e
 private val LOCAL_TABLES = RESTORED_TABLES + listOf("care_schedules", "care_completions", "active_account")
 
 /**
- * "기록 복원하기" on the account screen (docs/export-format.md) through the real activity and Room
+ * "기록 복원" on the account screen (docs/export-format.md) through the real activity and Room
  * file: A's records are exported through the screen to a real MediaStore download, the app is
  * "reinstalled" (database, photo files and stored session deleted) and the file is restored through
  * the screen. The system "save as" and "open" pickers are stubbed and answer with that download, a
@@ -306,7 +306,7 @@ class AccountRestoreScreenTest {
         saver.answer = ok(target)
         tap("open-account")
         tap("export")
-        awaitText("account-message", "기록을 내보냈어요. 식물 1개, 사진 1장.")
+        awaitText("account-message", "식물 1개, 사진 1장을 내보냈어요.")
         return target
     }
 
@@ -375,7 +375,7 @@ class AccountRestoreScreenTest {
         tap("open-account")
         awaitTag("restore")
         awaitText("restore-note", NOTE_RESTORE)
-        restore(export, "기록을 복원했어요. 식물 1개, 사진 1장.")
+        restore(export, "식물 1개, 사진 1장을 복원했어요.")
         val intent = opener.launches.single()
         assertEquals(Intent.ACTION_OPEN_DOCUMENT, intent.action)
         assertEquals(
@@ -410,7 +410,7 @@ class AccountRestoreScreenTest {
 
         tap("back")
         tap("open-account")
-        restore(export, "새로 복원할 기록이 없어요. 바꾼 것이 없어요.")
+        restore(export, "새로 복원할 기록이 없어 기존 기록을 유지했어요.")
         assertEquals(once, counts())
         assertEquals(5, countRows(context, "SELECT COUNT(*) FROM sync_queue WHERE user_id = '$USER_A'"))
         assertEquals(before, recordValues())
@@ -450,7 +450,7 @@ class AccountRestoreScreenTest {
         }
 
         tap("open-account")
-        restore(export, "기록을 복원했어요. 식물 1개, 사진 1장.")
+        restore(export, "식물 1개, 사진 1장을 복원했어요.")
         tap("back")
         assertHomeShows(1)
     }
@@ -495,7 +495,7 @@ class AccountRestoreScreenTest {
         }
 
         tap("open-account")
-        restore(export, "기록을 복원했어요. 식물 1개, 사진 1장.")
+        restore(export, "식물 1개, 사진 1장을 복원했어요.")
         assertEquals(emptyList<String>(), context.cacheDir.walkTopDown().filter { it.isFile && it.extension == "zip" }.map { it.name }.toList())
         tap("back")
         assertHomeShows(1, 2)

@@ -366,7 +366,8 @@ class DeleteConflictLocalSupabaseTest {
         // Only X is asked; until it picks it keeps P1 with E1, E2 and E9, and the server has no E9.
         // E9 (the newest, first in the history) may wait for a retry if the first send met the
         // network still coming up; it joins the plant's conflict once sent.
-        afterReconnect { has("sync-history-0", "동기화 충돌") && has("sync-detail-plant", "동기화 충돌") }
+        val conflictLine = "다른 기기에서 바뀐 기록은 보내지 않았어요."
+        afterReconnect { has("sync-history-0", conflictLine) && has("sync-detail-plant", conflictLine) }
         awaitText("open-conflicts", "동기화 충돌 해결 (1건)", merged = true)
         awaitTag("history-2")
         assertEquals(before.map { it.getString("id") }.sorted(), ids(rows(token, "care_events")))

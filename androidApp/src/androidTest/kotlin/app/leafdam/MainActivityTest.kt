@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
@@ -16,7 +17,10 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -164,7 +168,7 @@ class MainActivityTest {
         launch()
         compose.onNodeWithTag(APP_ROOT_TAG).assertIsDisplayed()
         compose.onNodeWithText(APP_NAME).assertIsDisplayed()
-        compose.onNodeWithText("오늘 할 일 · 2027-01-12").assertIsDisplayed()
+        compose.onNode(hasText("오늘 할 일") and hasText("2027-01-12")).assertIsDisplayed()
         text("today-empty").assertIsDisplayed()
         text("plants-empty").assertIsDisplayed()
     }
@@ -218,7 +222,7 @@ class MainActivityTest {
         text("detail-interval").assertTextEquals("주기: 3일마다")
         text("detail-next-due").assertTextEquals("다음 물주기: 2027-01-12 (오늘)")
         tap("back")
-        text("today-item-1").assertTextContains("몬스테라 델리시오사").assertTextContains("물주기 오늘 · 2027-01-12 (오늘)")
+        text("today-item-1").assertTextContains("몬스테라 델리시오사").assertTextContains("오늘 물주기")
 
         // Change the schedule: every 5 days, next in 2 days. It leaves today's list.
         tap("plant-item-1")
@@ -259,29 +263,29 @@ class MainActivityTest {
         launch()
         addPlant("몬스테라", "")
         setSchedule(1, "3", "0") // due 2027-01-12, today in Seoul
-        text("today-item-1").assertTextContains("물주기 오늘 · 2027-01-12 (오늘)")
+        text("today-item-1").assertTextContains("오늘 물주기")
 
         // Same instant in Los Angeles is 2027-01-11: not due yet (WD-1 current zone).
         zone.set(TimeZone.of("America/Los_Angeles"))
         leaveAndReturn()
-        compose.onNodeWithText("오늘 할 일 · 2027-01-11").assertIsDisplayed()
+        compose.onNode(hasText("오늘 할 일") and hasText("2027-01-11")).performScrollTo().assertIsDisplayed()
         text("today-empty").assertIsDisplayed()
         text("plant-item-1").assertTextContains("다음 물주기 2027-01-12 (내일)")
 
         // Back to Seoul: due again. The stored date never moved.
         zone.set(TimeZone.of("Asia/Seoul"))
         leaveAndReturn()
-        text("today-item-1").assertTextContains("물주기 오늘 · 2027-01-12 (오늘)")
+        text("today-item-1").assertTextContains("오늘 물주기")
 
         // Two days later and still open: stays in the list as overdue (WD-6).
         now.set(ms("2027-01-14T01:00:00Z"))
         leaveAndReturn()
-        compose.onNodeWithText("오늘 할 일 · 2027-01-14").assertIsDisplayed()
-        text("today-item-1").assertTextContains("물주기 연체 · 2027-01-12 (2일 지남)")
+        compose.onNode(hasText("오늘 할 일") and hasText("2027-01-14")).performScrollTo().assertIsDisplayed()
+        text("today-item-1").assertTextContains("물주기 · 예정일 2027-01-12, 2일 지남")
 
         // Survives a restart unchanged.
         restart()
-        text("today-item-1").assertTextContains("물주기 연체 · 2027-01-12 (2일 지남)")
+        text("today-item-1").assertTextContains("물주기 · 예정일 2027-01-12, 2일 지남")
     }
 
     /** Waits for Room work started by a tap: until the node [tag] shows [value]. */
@@ -310,21 +314,21 @@ class MainActivityTest {
         setSchedule(1, "3", "0") // due 01-11
         setSchedule(2, "3", "1") // due 01-12
         setSchedule(3, "3", "2") // due 01-13
-        compose.onNodeWithText("오늘 할 일 · 2027-01-11").assertIsDisplayed()
-        text("today-item-1").assertTextContains("물주기 오늘 · 2027-01-11 (오늘)")
+        compose.onNode(hasText("오늘 할 일") and hasText("2027-01-11")).performScrollTo().assertIsDisplayed()
+        text("today-item-1").assertTextContains("오늘 물주기")
         compose.onNodeWithTag("today-item-2").assertDoesNotExist()
         text("plant-item-2").assertTextContains("다음 물주기 2027-01-12 (내일)")
         text("plant-item-3").assertTextContains("다음 물주기 2027-01-13 (2일 후)")
 
         // Midnight passes with the list open: no resume, no restart, no broadcast (MN-01).
         now.set(ms("2027-01-11T15:00:00Z")) // Seoul 2027-01-12 00:00:00
-        waitForText("today-item-2", "물주기 오늘 · 2027-01-12 (오늘)")
+        waitForText("today-item-2", "오늘 물주기")
         assertEquals(Lifecycle.State.RESUMED, scenario!!.state)
-        compose.onNodeWithText("오늘 할 일 · 2027-01-12").assertIsDisplayed()
-        text("today-item-1").assertTextContains("물주기 연체 · 2027-01-11 (1일 지남)") // WD-6: stays until closed
+        compose.onNode(hasText("오늘 할 일") and hasText("2027-01-12")).performScrollTo().assertIsDisplayed()
+        text("today-item-1").assertTextContains("물주기 · 예정일 2027-01-11, 1일 지남") // WD-6: stays until closed
         compose.onNodeWithTag("today-item-3").assertDoesNotExist()
         text("plant-item-1").assertTextContains("다음 물주기 2027-01-11 (1일 지남)")
-        text("plant-item-2").assertTextContains("다음 물주기 2027-01-12 (오늘)")
+        text("plant-item-2").assertTextContains("다음 물주기: 오늘")
         text("plant-item-3").assertTextContains("다음 물주기 2027-01-13 (내일)")
     }
 
@@ -346,16 +350,16 @@ class MainActivityTest {
         waitForText("detail-next-due", "(내일)")
         text("detail-next-due").assertTextEquals("다음 물주기: 2027-01-12 (내일)")
         tap("back")
-        compose.onNodeWithText("오늘 할 일 · 2027-01-11").assertIsDisplayed()
+        compose.onNode(hasText("오늘 할 일") and hasText("2027-01-11")).performScrollTo().assertIsDisplayed()
         text("today-empty").assertIsDisplayed()
         text("plant-item-1").assertTextContains("다음 물주기 2027-01-12 (내일)")
 
         // Back to Seoul while the list stays open.
         zone.set(TimeZone.of("Asia/Seoul"))
         shell("cmd alarm set-timezone Asia/Seoul")
-        waitForText("today-item-1", "물주기 오늘 · 2027-01-12 (오늘)")
+        waitForText("today-item-1", "오늘 물주기")
         assertEquals(Lifecycle.State.RESUMED, scenario!!.state)
-        compose.onNodeWithText("오늘 할 일 · 2027-01-12").assertIsDisplayed()
+        compose.onNode(hasText("오늘 할 일") and hasText("2027-01-12")).performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -367,12 +371,12 @@ class MainActivityTest {
         for (id in 1L..3L) setSchedule(id, "3", "0") // all due 2027-01-12, today in Seoul
 
         tap("done-1")
-        waitForText("action-message", "몬스테라: 완료로 기록했어요. 다음 물주기 2027-01-15.")
+        waitForText("action-message", "몬스테라 물주기를 완료했어요. 다음 물주기: 2027-01-15.")
         waitForGone("today-item-1")
         tap("snooze-2")
-        waitForText("action-message", "스투키: 미루기로 기록했어요. 다음 물주기 2027-01-13.")
+        waitForText("action-message", "스투키 물주기를 미뤘어요. 다음 물주기: 2027-01-13.")
         tap("skip-3")
-        waitForText("action-message", "고무나무: 건너뛰기로 기록했어요. 다음 물주기 2027-01-15.")
+        waitForText("action-message", "고무나무 물주기를 건너뛰었어요. 다음 물주기: 2027-01-15.")
         waitForGone("today-item-3")
         text("today-empty").assertIsDisplayed()
         text("plant-item-1").assertTextContains("다음 물주기 2027-01-15 (3일 후)")
@@ -392,7 +396,7 @@ class MainActivityTest {
         // The snoozed one is due the next day in Seoul.
         now.set(ms("2027-01-12T23:00:00Z"))
         leaveAndReturn()
-        text("today-item-2").assertTextContains("물주기 오늘 · 2027-01-13 (오늘)")
+        text("today-item-2").assertTextContains("오늘 물주기")
     }
 
     @Test
@@ -457,11 +461,11 @@ class MainActivityTest {
         text("detail-next-due").assertTextEquals("다음 물주기: 2027-01-12 (오늘)")
         compose.onNodeWithTag("edit-event").assertDoesNotExist()
         tap("back")
-        text("today-item-1").assertTextContains("물주기 오늘 · 2027-01-12 (오늘)")
+        text("today-item-1").assertTextContains("오늘 물주기")
 
         // Kept after restart; the reopened watering can be recorded again a minute later.
         restart()
-        text("today-item-1").assertTextContains("물주기 오늘 · 2027-01-12 (오늘)")
+        text("today-item-1").assertTextContains("오늘 물주기")
         now.addAndGet(60_000)
         tap("skip-1")
         waitForGone("today-item-1")
@@ -716,5 +720,73 @@ class MainActivityTest {
         tap("plant-item-2")
         text("history-empty").assertIsDisplayed()
         text("growth-empty").assertIsDisplayed()
+    }
+
+    /** docs/design.md, Section: the rule is drawn 24dp under the element before it, on home and on the detail. */
+    @Test
+    fun aSectionRuleSitsTwentyFourDpUnderTheElementBeforeIt() {
+        launch()
+        addPlant("몬스테라", "거실")
+        assertEquals(24f, dpBetween(text("today-empty"), sectionRule("내 식물")), 1f)
+        // With server settings the way to the account stands between the title and the first section.
+        if (compose.onAllNodesWithTag("open-account").fetchSemanticsNodes().isEmpty()) {
+            assertEquals(24f, dpBetween(compose.onNode(isHeading() and hasText(APP_NAME)), sectionRule("오늘 할 일")), 1f)
+        }
+        tap("plant-item-1")
+        assertEquals(24f, dpBetween(text("detail-location"), sectionRule("물주기 일정")), 1f)
+        assertEquals(24f, dpBetween(text("add-growth"), sectionRule("식물 삭제")), 1f)
+        tap("back")
+        setSchedule(1, "7", "0")
+        tap("done-1")
+        assertEquals(24f, dpBetween(text("action-message"), sectionRule("오늘 할 일")), 1f)
+    }
+
+    /** docs/design.md, Title: the next element starts 12dp under a screen's title. */
+    @Test
+    fun theNextElementStartsTwelveDpUnderAScreenTitle() {
+        launch()
+        addPlant("몬스테라", "거실")
+        tap("plant-item-1")
+        assertEquals(12f, dpBetween(text("detail-name"), text("detail-location")), 1f)
+    }
+
+    private fun sectionRule(section: String) = compose.onNode(isHeading() and hasText(section))
+
+    /** Places before clipping, since the lower element may still be under the screen's lower edge. */
+    private fun dpBetween(elementAbove: SemanticsNodeInteraction, elementBelow: SemanticsNodeInteraction): Float {
+        val above = elementAbove.fetchSemanticsNode()
+        val below = elementBelow.fetchSemanticsNode()
+        return (below.positionInRoot.y - above.positionInRoot.y - above.size.height) / context.resources.displayMetrics.density
+    }
+
+    /** docs/design.md, BackButton: a 24dp chevron pointing left before the label, which is all a screen reader gets. */
+    @Test
+    fun theWayBackShowsAChevronPointingLeftBeforeItsLabel() {
+        launch()
+        addPlant("몬스테라", "거실")
+        tap("plant-item-1")
+        val back = text("back").assertTextEquals("목록으로")
+        val shot = back.captureToImage().asAndroidBitmap()
+        val dp = context.resources.displayMetrics.density
+        val paper = shot.getPixel(0, 0) shr 16 and 0xFF
+
+        /** Whether something is drawn within 1dp of the point [x] dp from the left edge and [y] dp under the middle. */
+        fun drawn(x: Int, y: Int): Boolean {
+            val reach = dp.toInt()
+            val centerX = (x * dp).toInt()
+            val centerY = shot.height / 2 + (y * dp).toInt()
+            return (centerX - reach..centerX + reach).any { px ->
+                (centerY - reach..centerY + reach).any { py -> kotlin.math.abs((shot.getPixel(px, py) shr 16 and 0xFF) - paper) > 64 }
+            }
+        }
+        // The icon box starts after the button's 12dp inset: the point is at 21dp, both ends at 27dp, 6dp up and down.
+        assertEquals(
+            "point, upper end, lower end, then the three places a chevron pointing right would use",
+            listOf(true, true, true, false, false, false),
+            listOf(drawn(21, 0), drawn(27, -6), drawn(27, 6), drawn(27, 0), drawn(21, -6), drawn(21, 6)),
+        )
+
+        tap("back")
+        waitForTag("plant-item-1")
     }
 }

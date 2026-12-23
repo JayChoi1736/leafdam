@@ -4,6 +4,8 @@
 agp = "9.1.1"
 kotlin = "2.4.10"
 compose-multiplatform = "1.11.1"
+# Material 3 has its own version line; the template pairs this one with Compose Multiplatform 1.11.1.
+compose-material3 = "1.11.0-alpha07"
 androidx-activity = "1.13.0"
 androidx-test-runner = "1.7.0"
 android-compileSdk = "37"
@@ -27,7 +29,9 @@ androidx-fragment = "1.5.7"
 [libraries]
 androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "androidx-activity" }
 androidx-test-runner = { module = "androidx.test:runner", version.ref = "androidx-test-runner" }
+compose-components-resources = { module = "org.jetbrains.compose.components:components-resources", version.ref = "compose-multiplatform" }
 compose-foundation = { module = "org.jetbrains.compose.foundation:foundation", version.ref = "compose-multiplatform" }
+compose-material3 = { module = "org.jetbrains.compose.material3:material3", version.ref = "compose-material3" }
 compose-runtime = { module = "org.jetbrains.compose.runtime:runtime", version.ref = "compose-multiplatform" }
 compose-ui = { module = "org.jetbrains.compose.ui:ui", version.ref = "compose-multiplatform" }
 compose-ui-test-junit4 = { module = "org.jetbrains.compose.ui:ui-test-junit4", version.ref = "compose-multiplatform" }

@@ -285,7 +285,7 @@ class AccountExportScreenTest {
         answer(target)
         tap("open-account")
         tap("export")
-        awaitText("account-message", "기록을 내보냈어요. 식물 1개, 사진 1장.")
+        awaitText("account-message", "식물 1개, 사진 1장을 내보냈어요.")
         assertEquals(1, saver.launches.size)
         val intent = saver.launches.single()
         assertEquals(Intent.ACTION_CREATE_DOCUMENT, intent.action)
@@ -384,7 +384,7 @@ class AccountExportScreenTest {
             tap("open-account")
             tap("export") // no answer set: the real picker opens, in Downloads, with the suggested name
             saveInTheSystemPicker()
-            awaitText("account-message", "기록을 내보냈어요. 식물 1개, 사진 0장.")
+            awaitText("account-message", "식물 1개, 사진 0장을 내보냈어요.")
 
             val entries = ZipInputStream(shell("cat $saved").inputStream()).use { zip ->
                 generateSequence { zip.nextEntry }.map { it.name to zip.readBytes() }.toList()
