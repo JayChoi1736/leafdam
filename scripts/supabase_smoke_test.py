@@ -10,8 +10,18 @@ a fault. The row counts of those checks, which are SQL, fail or time out in psql
   expected status with another error, and HTTP 500 with the expected body: each of those checks
   fails as "not verified", the smoke test exits 1, every other check passes and the test accounts
   are removed.
-* The expected status and error code with another message fails the checks whose code has other
-  causes (a broken signed URL, a revoked session) as "not verified", and no other check.
+* A fault that changes only some answers (CHECKS_FAILED_BY) fails the checks that get a changed
+  answer as "not verified", and no other check:
+  - HTTP 400 alone proves only the refusals whose status is 400.
+  - The body's statusCode is the status of a Storage answer only. HTTP 400 with the real status in
+    statusCode proves Storage's refusals and none of Auth's or the Data API's.
+  - A Storage refusal passes with its status as the HTTP status, and not with a statusCode of 503.
+    A statusCode that is not three digits is no status.
+  - An error code or a message in the field where another API puts it is not read.
+  - The expected status and error code with another message fails the checks whose code has other
+    causes (a broken signed URL, a revoked session).
+  - B's rows without one of the tables that hold A's rows do not show that B reads none of them.
+  The removal of the test accounts reads back that each auth user is gone and fails with that check.
 * HTTP 200 where a refusal is expected fails the check as allowed, not as "not verified".
 * Accounts whose deletion fails are reported as left, by the check of the removal and by the checks
   that the server is empty, and are removed afterwards.
@@ -46,8 +56,21 @@ NEGATIVE = REFUSED + ("B reads its own plant and none of A's rows",
                       "the photo bucket is empty",
                       "no auth user is left")
 UNPROVEN = ("HTTP 503", "no answer", "cut connection", "HTTP 429", "another error", "HTTP 500 with the expected body")
-SEVERAL_CAUSES = {"the signed URL no longer opens after it expired",
-                  "A's other device is refused on its next request (401 account_deleted)"}
+EXPIRED = "the signed URL no longer opens after it expired"
+SEVERAL_CAUSES = {EXPIRED, "A's other device is refused on its next request (401 account_deleted)"}
+DATA_API_CHECKS = {"B's table request is refused (403)", "A's other device is refused on its next request (401 account_deleted)"}
+STORAGE_404_CHECKS = {"B cannot download A's photo (404)", "B cannot get a signed URL of A's photo (404)", "the photo has no public URL"}
+USER_GONE_CHECKS = {"A's auth user is gone", "the test accounts and their objects are removed"}
+CHECKS_FAILED_BY = {"HTTP 400 alone": DATA_API_CHECKS | STORAGE_404_CHECKS | USER_GONE_CHECKS,
+                    "HTTP 400 with the status in statusCode": DATA_API_CHECKS | USER_GONE_CHECKS,
+                    "Storage's status as the HTTP status": set(),
+                    "Storage's statusCode 503": STORAGE_404_CHECKS | {EXPIRED},
+                    "the error code in another API's field": {*REFUSED} | USER_GONE_CHECKS,
+                    "the message in another API's field": SEVERAL_CAUSES,
+                    "another message": SEVERAL_CAUSES,
+                    "B's rows without a table": {"B reads its own plant and none of A's rows", "B is untouched"}}
+OTHER_APIS_FIELD = {"the error code in another API's field": {"error_code": "code", "code": "error_code"},
+                    "the message in another API's field": {"msg": "message", "message": "msg"}}
 TIMEOUT = 1
 
 stack = LocalStack()
@@ -85,8 +108,8 @@ class Proxy(http.server.BaseHTTPRequestHandler):
             if fault == "another error":
                 text = json.dumps({"statusCode": str(storage_status((status, text))), "code": "TenantNotFound",
                                    "error": "fixture", "message": "fixture: another error"}).encode()
-            elif fault == "another message" and status >= 400:
-                text = json.dumps(json.loads(text) | {"message": "fixture: another message"}).encode()
+            elif fault in CHECKS_FAILED_BY:
+                status, text = other_answer(fault, self.path, status, text)
             self.reply(500 if fault == "HTTP 500 with the expected body" else status, text)
 
     do_GET = do_POST = do_DELETE = answer
@@ -100,6 +123,31 @@ class Proxy(http.server.BaseHTTPRequestHandler):
 
     def log_message(self, *args):
         pass
+
+
+def other_answer(fault, path, status, text):
+    """The stack's answer (its status and body) as a fault of CHECKS_FAILED_BY changes it."""
+    if fault == "B's rows without a table":
+        if status == 200 and path.endswith("/rpc/read_own_rows"):
+            text = json.dumps({table: rows for table, rows in json.loads(text).items() if table != "growth_photos"}).encode()
+        return status, text
+    if status < 400:
+        return status, text
+    error = json.loads(text)
+    if fault == "another message":
+        error["message"] = "fixture: another message"
+    elif fault == "HTTP 400 alone":
+        status = 400
+        error.pop("statusCode", None)
+    elif fault == "HTTP 400 with the status in statusCode":
+        status, error = 400, {"statusCode": str(status)} | error
+    elif fault in OTHER_APIS_FIELD:
+        error = {OTHER_APIS_FIELD[fault].get(name, name): value for name, value in error.items()}
+    elif fault.startswith("Storage's") and "statusCode" in error:
+        status = int(error["statusCode"])
+        if fault == "Storage's statusCode 503":
+            error["statusCode"] = "503"
+    return status, json.dumps(error).encode()
 
 
 def read_sql(statement):
@@ -139,6 +187,8 @@ checks.need("without a fault the smoke test passes through the proxy", code == 0
             f"exit {code}: {[line for line in control.values() if line.startswith('FAIL')]}")
 order = list(control)
 checks.need("every check named here is a check of the smoke test", set(NEGATIVE) <= set(order), str(set(NEGATIVE) - set(order)))
+read = [storage_status((400, json.dumps({"statusCode": stated}).encode())) for stated in ("404", 404, 404.9, " 4_04 ", "abc", True)]
+checks.check("a Storage statusCode is a status only when it is three digits", read == [404, 404, None, None, None, None], str(read))
 
 results = {fault: run(fault, order) for fault in (*UNPROVEN, "HTTP 200")}
 for name in NEGATIVE:
@@ -153,10 +203,13 @@ for fault, (code, lines, left) in results.items():
 allowed = {name: results["HTTP 200"][1].get(name, "did not run") for name in REFUSED}
 checks.check("HTTP 200 where a refusal is expected fails the check as allowed",
              all(line.startswith("FAIL") and "not verified" not in line for line in allowed.values()), str(allowed))
-code, lines, _ = run("another message", order)
-failed = {name: line for name, line in lines.items() if line.startswith("FAIL")}
-checks.check("another message with the expected status and code fails the checks whose code has several causes, and only those",
-             code == 1 and set(failed) == SEVERAL_CAUSES and all("[not verified" in line for line in failed.values()), f"exit {code}: {failed}")
+for fault, unproven in CHECKS_FAILED_BY.items():
+    code, lines, left = run(fault, order)
+    failed = {name: line for name, line in lines.items() if line.startswith("FAIL")}
+    checks.check(f"{fault}: {len(unproven)} checks fail as not verified, every other check passes",
+                 code == bool(unproven) and set(failed) == unproven and all("[not verified" in line for line in failed.values())
+                 and set(order) <= set(lines) and left == "0",
+                 f"exit {code}, accounts and objects left: {left}, failed: {failed}, passed: {sorted(unproven - set(failed))}")
 code, lines, left = run("failed deletion", order)
 failed = {name: line for name, line in lines.items() if line.startswith("FAIL")}
 checks.check("a test account that could not be deleted fails the removal and the empty checks as left, and is removed afterwards",
