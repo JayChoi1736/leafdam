@@ -140,11 +140,14 @@ internal fun HomeScreen(
         }
         message?.let { AppText(it, Modifier.testTag("action-message")) }
         // N-1: the notice sits above today's list and never replaces it.
-        if (notifications.blocked && data.schedules.isNotEmpty()) {
+        val notice = notifications.blocked && data.schedules.isNotEmpty()
+        if (notice) {
             AppText(MESSAGE_NOTIFICATIONS_BLOCKED, Modifier.testTag("notifications-blocked"), TextRole.Supporting)
             ActionButton("알림 설정 열기", "notification-settings", onClick = notifications.onOpenSettings)
         }
-        Section("오늘 할 일", detail = formatEpochDay(today.epochDay))
+        // AccountSummary shows nothing without an account or while it loads.
+        val titleRightAbove = (accountState == null || accountState == AccountState.Loading) && message == null && !notice
+        Section("오늘 할 일", detail = formatEpochDay(today.epochDay), afterTitle = titleRightAbove)
         if (tasks.isEmpty()) {
             AppText("오늘 물 줄 식물이 없어요.", Modifier.testTag("today-empty"), TextRole.Supporting)
         }

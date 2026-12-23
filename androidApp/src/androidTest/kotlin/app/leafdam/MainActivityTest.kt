@@ -735,6 +735,10 @@ class MainActivityTest {
         tap("plant-item-1")
         assertEquals(24f, dpBetween(text("detail-location"), "물주기 일정"), 1f)
         assertEquals(24f, dpBetween(text("add-growth"), "식물 삭제"), 1f)
+        tap("back")
+        setSchedule(1, "7", "0")
+        tap("done-1")
+        assertEquals(24f, dpBetween(text("action-message"), "오늘 할 일"), 1f)
     }
 
     /** Places before clipping, since the rule may still be under the screen's lower edge. */
