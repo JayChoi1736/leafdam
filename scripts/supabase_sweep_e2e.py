@@ -170,8 +170,7 @@ try:
 finally:
     clear_fault()
     unconfigure()
-    if not server.remove_accounts():
-        checks.check("the test accounts are removed", False)
+    checks.absent("the test accounts are removed", server.remove_accounts)
 
 checks.check("afterwards nothing is scheduled and Vault holds no sweep entry",
              sql(f"select (select count(*) from cron.job) + (select count(*) from vault.secrets where name in {VAULT_NAMES})") == "0")

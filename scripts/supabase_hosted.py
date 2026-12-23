@@ -42,6 +42,7 @@ import supabase_smoke
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 NAMES = ("SUPABASE_ACCESS_TOKEN", "SUPABASE_PROJECT_REF", "SUPABASE_DB_PASSWORD")
 FUNCTION = "delete-account"
+SQL_TIMEOUT = 120
 
 HOSTED_SETTINGS = {
     "auth": ("enable_signup", "enable_anonymous_sign_ins", "minimum_password_length", "jwt_expiry",
@@ -119,9 +120,10 @@ class Hosted:
             text = text.replace(secret, "[redacted]")
         return text
 
-    def cli(self, *args, workdir=ROOT, quiet=False):
+    def cli(self, *args, workdir=ROOT, quiet=False, timeout=None):
         """Runs one allowed CLI command and returns its standard output; prints what it wrote,
-        redacted, unless quiet. Raises RuntimeError when the command fails."""
+        redacted, unless quiet. Raises RuntimeError when the command fails or takes longer than
+        timeout seconds."""
         words = tuple(arg for arg in args if not arg.startswith("-"))
         if words[:1] not in ALLOWED and words[:2] not in ALLOWED:
             raise Refusal(f"not a command this script runs on a hosted project: supabase {' '.join(words[:2])}")
@@ -129,8 +131,11 @@ class Hosted:
             raise Refusal(f"refused flag: {', '.join(sorted(FORBIDDEN_FLAGS & set(args)))}")
         if words[:2] == ("storage", "cp") and not words[2].startswith("ss:///"):
             raise Refusal("storage cp only downloads from the project")
-        done = subprocess.run([supabase_bin(), *args, "--workdir", str(workdir)], env=self.env, cwd=ROOT,
-                              capture_output=True, text=True)
+        try:
+            done = subprocess.run([supabase_bin(), *args, "--workdir", str(workdir)], env=self.env, cwd=ROOT,
+                                  capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(f"supabase {' '.join(words[:2])} gave no answer within {timeout} seconds") from None
         if not quiet:
             print(self.redact(done.stdout + done.stderr), end="", flush=True)
         if done.returncode != 0:
@@ -143,7 +148,7 @@ class Hosted:
         return f"--remote={self.ref}"
 
     def read_sql(self, statement):
-        return self.cli("db", "query", statement, self.remote(), "--read-only", quiet=True)
+        return self.cli("db", "query", statement, self.remote(), "--read-only", quiet=True, timeout=SQL_TIMEOUT)
 
 
 def hosted_config():

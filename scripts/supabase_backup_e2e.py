@@ -197,7 +197,6 @@ try:
 finally:
     shutil.rmtree(backups, ignore_errors=True)
     clear_fault()
-    if not server.remove_accounts():
-        checks.check("the source stack's test accounts are removed", False)
+    checks.absent("the source stack's test accounts are removed", server.remove_accounts)
 
 sys.exit(checks.finish())

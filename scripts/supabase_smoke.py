@@ -8,9 +8,13 @@ the other device is refused on its next request, and A's rows, photo object and 
 Both accounts and their objects are removed at the end, also after a failure. With --expect-empty
 every account table, the bucket and the user list must then be empty (a server without real users).
 
+A check that something is refused, gone or empty passes only on the answer that proves it
+(Checks.absent): the refusal the server gives for that reason, with its status and error code, or
+an empty list or count. A server error, no answer in time or any other answer fails the check as
+"not verified", apart from access that was allowed and data that is left.
+
 Rows are counted as read-only SQL, not through the Data API: on a hosted project the service
-role may have no SELECT on the tables. A count that cannot be read fails its check as
-"not verified", apart from "rows left".
+role may have no SELECT on the tables.
 
 --local tests the local stack with its URL and keys (`supabase status`; SUPABASE_WORKDIR names a
 stack configured in another directory); --legacy-keys uses its anon and service_role keys. The
@@ -19,6 +23,7 @@ token. One line per check; exit 1 when a check failed. Python standard library o
 """
 import argparse
 import base64
+import http.client
 import json
 import os
 import pathlib
@@ -28,6 +33,7 @@ import shutil
 import subprocess
 import sys
 import time
+import typing
 import urllib.error
 import urllib.request
 import uuid
@@ -54,13 +60,15 @@ class Checks:
         if not self.check(name, ok, detail):
             raise SystemExit(1)
 
-    def no_rows(self, name, read_counts):
+    def absent(self, name, find):
+        """Records a check that something is refused, gone or empty. find() returns None when the
+        server's answer proves that, else what it found. Whatever it raises (another error, no
+        answer, an answer it cannot read) proves neither: the check then fails as "not verified"."""
         try:
-            counts = read_counts()
-        except RuntimeError as error:
-            return self.check(name, False, f"not verified, the rows could not be read: {error}")
-        left = {table: count for table, count in counts.items() if count}
-        return self.check(name, not left, f"rows left: {left}")
+            found = find()
+        except Exception as error:
+            return self.check(name, False, f"not verified: {error if isinstance(error, RuntimeError) else repr(error)}")
+        return self.check(name, found is None, found)
 
     def finish(self):
         self.emit(f"{self.total - self.failed}/{self.total} checks passed")
@@ -88,11 +96,59 @@ def storage_status(response):
         return 400
 
 
-def message(text):
+def error_field(text, *names):
+    """The first of these fields that a JSON error body has, else None."""
     try:
-        return json.loads(text).get("message")
-    except (ValueError, AttributeError):
+        body = json.loads(text)
+        return next((body[name] for name in names if name in body), None)
+    except (ValueError, TypeError):
         return None
+
+
+def message(text):
+    return error_field(text, "message", "msg")
+
+
+class Refusal(typing.NamedTuple):
+    """The answer that proves a refusal: its status (storage_status), its error code and, where
+    the code has other causes too, its message."""
+    statuses: tuple
+    code: str
+    message: str | None = None
+
+
+# As local Supabase answers (docs/supabase-hosted.md). Supabase's list of Storage error codes gives
+# InvalidJWT the status 401, the local stack 400.
+NO_TABLE_ACCESS = Refusal((403,), "42501")
+ACCOUNT_DELETED = Refusal((401,), "PT401", "account_deleted")
+NO_SUCH_OBJECT = Refusal((404,), "NoSuchKey")
+NO_PUBLIC_BUCKET = Refusal((404,), "NoSuchBucket")
+URL_EXPIRED = Refusal((400, 401), "InvalidJWT", '"exp" claim timestamp check failed')
+WRONG_CREDENTIALS = Refusal((400,), "invalid_credentials")
+NO_SUCH_USER = Refusal((404,), "user_not_found")
+
+
+def refused(response, refusal):
+    """None when the response is this refusal, else the success it is. Raises RuntimeError for any
+    other answer, which proves neither."""
+    status, text = response
+    if 200 <= status < 300:
+        return f"allowed: HTTP {status}"
+    code, said = error_field(text, "error_code", "code"), message(text)
+    if storage_status(response) in refusal.statuses and code == refusal.code and refusal.message in (None, said):
+        return None
+    raise RuntimeError(f"HTTP {status} {code} {said!r:.120} instead of {refusal.code}")
+
+
+def read_answer(response, what, valid):
+    """The JSON of a 200 answer for which valid(JSON) holds. Raises RuntimeError for any other answer."""
+    status, text = response
+    try:
+        if status == 200 and valid(answer := json.loads(text)):
+            return answer
+    except ValueError:
+        pass
+    raise RuntimeError(f"{what} could not be read: HTTP {status} {message(text)!r:.120}")
 
 
 class Server:
@@ -118,12 +174,14 @@ class Server:
         h.update(headers or {})
         request = urllib.request.Request(url, data=data, method=method, headers=h)
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+            try:
+                response = urllib.request.urlopen(request, timeout=self.timeout)
+            except urllib.error.HTTPError as error:
+                response = error
+            with response:
                 return response.status, response.read()
-        except urllib.error.HTTPError as error:
-            return error.code, error.read()
-        except OSError as error:
-            raise RuntimeError(f"the server cannot be reached: {getattr(error, 'reason', error)}") from None
+        except (OSError, http.client.HTTPException) as error:
+            raise RuntimeError(f"no answer from the server: {getattr(error, 'reason', error)}") from None
 
     def create_account(self, who, user_id=None):
         """A confirmed account through the admin API (no mail), with the given id if any.
@@ -138,18 +196,26 @@ class Server:
         self.created_user_ids.append(user_id)
         return email, user_id
 
+    def request_session(self, email):
+        return self.call("POST", f"{self.api}/auth/v1/token?grant_type=password", body={"email": email, "password": self.password})
+
     def sign_in(self, email):
-        """A new session, as one more device signing in. None when refused."""
-        status, text = self.call("POST", f"{self.api}/auth/v1/token?grant_type=password",
-                                 body={"email": email, "password": self.password})
-        return json.loads(text) if status == 200 else None
+        """A new session, as one more device signing in. None when the server knows no such address
+        and password."""
+        response = self.request_session(email)
+        if refused(response, WRONG_CREDENTIALS) is None:
+            return None
+        return read_answer(response, "the session", lambda answer: isinstance(answer, dict) and "access_token" in answer)
 
     def sync(self, token, table, row_data, base=None, op="upsert"):
         return self.call("POST", f"{self.rest}/rpc/sync_write", token,
                          {"request_id": new_id(), "table_name": table, "op": op, "base_version": base, "row_data": row_data})
 
+    def request_own_rows(self, token):
+        return self.call("POST", f"{self.rest}/rpc/read_own_rows", token, {})
+
     def read_own(self, token):
-        status, text = self.call("POST", f"{self.rest}/rpc/read_own_rows", token, {})
+        status, text = self.request_own_rows(token)
         return status, (json.loads(text) if status == 200 else text)
 
     def add_records(self, user_id, token, photo, mime="image/jpeg", same_id=None):
@@ -181,9 +247,13 @@ class Server:
             return status, {}
 
     def objects(self, user_id):
-        status, text = self.call("POST", f"{self.storage}/object/list/{BUCKET}", service=True,
-                                 body={"prefix": f"{user_id}/", "limit": 1000})
-        return [f"{user_id}/{entry['name']}" for entry in json.loads(text)] if status == 200 else None
+        return [f"{user_id}/{name}" for name in self.names_in_bucket(f"{user_id}/")]
+
+    def names_in_bucket(self, prefix):
+        listing = self.call("POST", f"{self.storage}/object/list/{BUCKET}", service=True, body={"prefix": prefix, "limit": 1000})
+        entries = read_answer(listing, "the photo objects",
+                              lambda answer: isinstance(answer, list) and all(isinstance(entry, dict) and "name" in entry for entry in answer))
+        return [entry["name"] for entry in entries]
 
     def row_counts(self, user_id=None):
         """{schema.table: rows} for every public and private table with a user_id column: the
@@ -202,23 +272,35 @@ class Server:
             raise RuntimeError(f"the answer holds {len(counts)} tables and is not complete")
         return counts
 
+    def rows_left(self, user_id=None):
+        left = {table: count for table, count in self.row_counts(user_id).items() if count}
+        return f"rows left: {left}" if left else None
+
     def user_exists(self, user_id):
-        status = self.call("GET", f"{self.api}/auth/v1/admin/users/{user_id}", service=True)[0]
-        if status not in (200, 404):
-            raise RuntimeError(f"the auth user could not be read (HTTP {status})")
-        return status == 200
+        return refused(self.call("GET", f"{self.api}/auth/v1/admin/users/{user_id}", service=True), NO_SUCH_USER) is not None
+
+    def has_users(self):
+        users = self.call("GET", f"{self.api}/auth/v1/admin/users?per_page=1", service=True)
+        return read_answer(users, "the auth users", lambda answer: isinstance(answer, dict) and isinstance(answer.get("users"), list))["users"] != []
 
     def remove_accounts(self):
-        clean = True
-        for user_id in self.created_user_ids:
-            names = self.objects(user_id)
-            if names:
-                self.call("DELETE", f"{self.storage}/object/{BUCKET}", service=True, body={"prefixes": names})
-            status, _ = self.call("DELETE", f"{self.api}/auth/v1/admin/users/{user_id}", service=True)
-            clean = clean and status in (200, 404) and self.objects(user_id) == []
-        if clean:
-            self.created_user_ids = []
-        return clean
+        """Deletes the created accounts and their objects. None when none of them is there any more,
+        else what is left. Raises RuntimeError when that could not be read for one of them, after
+        trying them all."""
+        unread = None
+        for user_id in list(self.created_user_ids):
+            try:
+                names = self.objects(user_id)
+                if names:
+                    self.call("DELETE", f"{self.storage}/object/{BUCKET}", service=True, body={"prefixes": names})
+                self.call("DELETE", f"{self.api}/auth/v1/admin/users/{user_id}", service=True)
+                if not self.objects(user_id) and not self.user_exists(user_id):
+                    self.created_user_ids.remove(user_id)
+            except RuntimeError as error:
+                unread = error
+        if unread:
+            raise unread
+        return f"accounts or objects left: {len(self.created_user_ids)}" if self.created_user_ids else None
 
 
 class LocalStack:
@@ -286,35 +368,37 @@ def run(server, checks, expect_empty):
     checks.check("A's two devices hold different sessions", session_id(x["access_token"]) != session_id(y["access_token"]))
 
     path = server.add_records(a_id, y["access_token"], photo)
+    b_plant = new_id()
+    server.sync(b["access_token"], "plants", {"id": b_plant, "user_id": b_id, "name": "스투키"})
     status, own = server.read_own(y["access_token"])
     checks.check("A syncs a plant, a growth record and a photo and reads them back",
                  status == 200 and len(own["plants"]) == 1 and len(own["growth_photos"]) == 1, f"HTTP {status}")
     try:
         counted = server.row_counts(a_id)
     except RuntimeError as error:
-        counted = f"not verified, the rows could not be read: {error}"
+        counted = f"not verified: {error}"
     checks.check("read-only SQL counts A's plant, growth record and photo rows",
                  isinstance(counted, dict) and [counted.get(f"public.{table}") for table in ("plants", "growth_records", "growth_photos")] == [1, 1, 1],
                  str(counted))
+    checks.check("the service key lists A's photo object", server.objects(a_id) == [path])
     status, text = server.call("GET", f"{server.storage}/object/authenticated/{BUCKET}/{path}", x["access_token"])
     checks.check("A's other device downloads the same photo bytes", status == 200 and text == photo, f"HTTP {status}")
 
-    b_plant = new_id()
-    server.sync(b["access_token"], "plants", {"id": b_plant, "user_id": b_id, "name": "스투키"})
+    def other_than_bs_plant():
+        rows = read_answer(server.request_own_rows(b["access_token"]), "B's rows",
+                        lambda answer: isinstance(answer, dict) and all(isinstance(rows, list) for rows in answer.values()))
+        read = {table: [row["id"] for row in rows[table]] for table in rows if rows[table]}
+        return None if read == {"plants": [b_plant]} else f"B reads {read}"
 
-    def only_bs_plant():
-        status, rows = server.read_own(b["access_token"])
-        return status == 200 and [p["id"] for p in rows["plants"]] == [b_plant] and rows["growth_photos"] == []
-
-    checks.check("B reads its own plant and none of A's rows", only_bs_plant())
-    status, _ = server.call("GET", f"{server.rest}/plants?select=id", b["access_token"])
-    checks.check("B's table request is refused (403)", status == 403, f"HTTP {status}")
-    got = storage_status(server.call("GET", f"{server.storage}/object/authenticated/{BUCKET}/{path}", b["access_token"]))
-    checks.check("B cannot download A's photo (404)", got == 404, f"status {got}")
-    got = storage_status(server.call("POST", f"{server.storage}/object/sign/{BUCKET}/{path}", b["access_token"], {"expiresIn": 60}))
-    checks.check("B cannot get a signed URL of A's photo (404)", got == 404, f"status {got}")
-    status, _ = server.call("GET", f"{server.storage}/object/public/{BUCKET}/{path}")
-    checks.check("the photo has no public URL", status != 200, f"HTTP {status}")
+    checks.absent("B reads its own plant and none of A's rows", other_than_bs_plant)
+    checks.absent("B's table request is refused (403)",
+                  lambda: refused(server.call("GET", f"{server.rest}/plants?select=id", b["access_token"]), NO_TABLE_ACCESS))
+    checks.absent("B cannot download A's photo (404)", lambda: refused(
+        server.call("GET", f"{server.storage}/object/authenticated/{BUCKET}/{path}", b["access_token"]), NO_SUCH_OBJECT))
+    checks.absent("B cannot get a signed URL of A's photo (404)", lambda: refused(
+        server.call("POST", f"{server.storage}/object/sign/{BUCKET}/{path}", b["access_token"], {"expiresIn": 60}), NO_SUCH_OBJECT))
+    checks.absent("the photo has no public URL",
+                  lambda: refused(server.call("GET", f"{server.storage}/object/public/{BUCKET}/{path}"), NO_PUBLIC_BUCKET))
 
     status, text = server.call("POST", f"{server.storage}/object/sign/{BUCKET}/{path}", y["access_token"], {"expiresIn": 3})
     checks.need("A gets a signed URL for 3 seconds", status == 200, f"HTTP {status}")
@@ -322,27 +406,23 @@ def run(server, checks, expect_empty):
     status, text = server.call("GET", signed)
     checks.check("the signed URL opens the photo without a session", status == 200 and text == photo, f"HTTP {status}")
     time.sleep(6)
-    status, _ = server.call("GET", signed)
-    checks.check("the signed URL no longer opens after it expired", status != 200, f"HTTP {status}")
+    checks.absent("the signed URL no longer opens after it expired", lambda: refused(server.call("GET", signed), URL_EXPIRED))
 
     status, got = server.delete_account(x["access_token"])
     checks.check("A deletes its account: 200 deleted", status == 200 and got == {"status": "deleted"}, f"HTTP {status} {got}")
-    status, text = server.read_own(y["access_token"])
-    checks.check("A's other device is refused on its next request (401 account_deleted)",
-                 status == 401 and message(text) == "account_deleted", f"HTTP {status}")
-    checks.check("A cannot sign in again", server.sign_in(a_email) is None)
-    checks.no_rows("no row of A is left in any table", lambda: server.row_counts(a_id))
-    checks.check("no photo object of A is left", server.objects(a_id) == [], str(server.objects(a_id)))
-    checks.check("A's auth user is gone", not server.user_exists(a_id))
-    checks.check("B is untouched", only_bs_plant())
+    checks.absent("A's other device is refused on its next request (401 account_deleted)",
+                  lambda: refused(server.request_own_rows(y["access_token"]), ACCOUNT_DELETED))
+    checks.absent("A cannot sign in again", lambda: refused(server.request_session(a_email), WRONG_CREDENTIALS))
+    checks.absent("no row of A is left in any table", lambda: server.rows_left(a_id))
+    checks.absent("no photo object of A is left", lambda: server.objects(a_id) or None)
+    checks.absent("A's auth user is gone", lambda: "the auth user exists" if server.user_exists(a_id) else None)
+    checks.absent("B is untouched", other_than_bs_plant)
 
-    checks.check("the test accounts and their objects are removed", server.remove_accounts())
+    checks.absent("the test accounts and their objects are removed", server.remove_accounts)
     if expect_empty:
-        checks.no_rows("every account table is empty", server.row_counts)
-        status, text = server.call("POST", f"{server.storage}/object/list/{BUCKET}", service=True, body={"prefix": "", "limit": 10})
-        checks.check("the photo bucket is empty", status == 200 and json.loads(text) == [], f"HTTP {status}")
-        status, text = server.call("GET", f"{server.api}/auth/v1/admin/users?per_page=1", service=True)
-        checks.check("no auth user is left", status == 200 and json.loads(text).get("users") == [], f"HTTP {status}")
+        checks.absent("every account table is empty", server.rows_left)
+        checks.absent("the photo bucket is empty", lambda: "the bucket has objects" if server.names_in_bucket("") else None)
+        checks.absent("no auth user is left", lambda: "an auth user exists" if server.has_users() else None)
 
 
 def smoke(server, expect_empty, emit=print):
@@ -355,12 +435,8 @@ def smoke(server, expect_empty, emit=print):
         pass
     except Exception as error:
         checks.check("the run finishes", False, f"{type(error).__name__}: {error}")
-    try:
-        removed = not server.created_user_ids or server.remove_accounts()
-    except Exception:
-        removed = False
-    if not removed:
-        checks.check("the test accounts and their objects are removed after a failure", False)
+    if server.created_user_ids:
+        checks.absent("the test accounts and their objects are removed after a failure", server.remove_accounts)
     return checks.finish()
 
 

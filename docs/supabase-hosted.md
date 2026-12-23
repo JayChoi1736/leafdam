@@ -39,15 +39,31 @@ SUPABASE_DB_PASSWORD=    # 프로젝트 DB 비밀번호
 - 모든 CLI 호출은 `--remote=<ref>`로 대상을 명시한다. 스크립트가 실행하는 CLI 명령은 정해져 있다. `db reset`, 프로젝트·함수·비밀값·객체 삭제, `--prune`, 이력 수정(`migration repair`)은 단계 이름으로도 CLI 명령으로도 거부한다.
 - `function`: `delete-account`는 플랫폼의 JWT 검사 없이 배포한다(`supabase/config.toml`의 `verify_jwt = false`). 정리 비밀값이 JWT가 아니기 때문이다. 함수는 호출자를 직접 확인한다. 계정의 세션은 PostgREST가 검증하고, 그 밖에는 정리 비밀값이나 서비스 키와 같은 bearer만 받는다.
 - `smoke`: 메일을 보내지 않는다. Auth admin API로 확인된 계정 두 개를 만들고, 동기화, 사진, 다른 계정 차단, 서명 URL 만료, 탈퇴를 확인한 뒤 계정과 객체를 지운다. 탈퇴한 시험 계정의 세션 id는 `private.withdrawn_sessions`에 남는다([withdrawal.md](withdrawal.md)).
-- `smoke`의 행 수 확인: 배포한 프로젝트에서 서비스 역할로 Data API의 표를 읽으면 403(`42501`)이었다(2026-12-22 운영 기록). 서비스 역할에 표 SELECT 권한이 없기 때문이다. 그래서 `supabase db query --read-only`로 센다. `user_id` 열이 있는 `public`, `private`의 표가 대상이다. 권한은 넓히지 않는다. 결과는 셋으로 갈린다.
+- `smoke`의 행 수 확인: 배포한 프로젝트에서 서비스 역할로 Data API의 표를 읽으면 403(`42501`)이었다(2026-12-22 운영 기록). 서비스 역할에 표 SELECT 권한이 없기 때문이다. 그래서 `supabase db query --read-only`로 센다. `user_id` 열이 있는 `public`, `private`의 표가 대상이다. 권한은 넓히지 않는다. 탈퇴 전에는 시험 계정의 식물, 기록, 사진 행이 1개씩 세어지는지와 사진 객체가 목록에 나오는지도 확인한다. 탈퇴 뒤의 0행과 빈 목록이 못 봐서 나온 답이 아니라는 근거다.
+
+#### smoke가 거부와 삭제를 확인하는 방법
+
+막혔는지, 지워졌는지, 비었는지를 보는 검사는 서버가 그것을 증명하는 답을 했을 때만 통과한다. 장애나 엉뚱한 오류는 증명이 아니다. 결과는 셋이고, `PASS`가 아니면 `smoke`는 종료 코드 1로 끝난다.
 
 | 결과 | 출력 |
 | --- | --- |
-| 0행 | `PASS` |
-| 행이 남음 | `FAIL ... [rows left: {'public.plants': 1}]` |
-| 셀 수 없음(권한 오류, CLI 실패, 표가 빠진 답) | `FAIL ... [not verified, the rows could not be read: <이유>]` |
+| 아래 표의 거부, 0행, 빈 목록 | `PASS` |
+| 허용됨, 데이터가 남음 | `FAIL ... [allowed: HTTP 200]`, `FAIL ... [rows left: {'public.plants': 1}]` |
+| 확인 못 함: 5xx, 60초(SQL은 120초) 안에 답 없음, 끊긴 연결, 표에 없는 다른 오류, SQL 실패, 표가 빠진 답 | `FAIL ... [not verified: <받은 답>]` |
 
-"셀 수 없음"은 빈 상태를 확인하지 못한 것이다. 이유를 고친 뒤 `smoke`를 다시 실행한다. 탈퇴 전에는 시험 계정의 식물, 기록, 사진 행이 1개씩 세어지는지도 확인한다. 같은 경로가 행을 볼 수 있다는 근거다.
+"확인 못 함"이면 받은 답의 원인을 고친 뒤 `smoke`를 다시 실행한다.
+
+| 검사 | 통과하는 거부 |
+| --- | --- |
+| 다른 계정의 표 요청 | 403 `42501` |
+| 다른 계정의 사진 다운로드와 서명 URL 요청 | 404 `NoSuchKey` |
+| 사진의 공개 URL | 404 `NoSuchBucket` |
+| 만료된 서명 URL | 400이나 401 `InvalidJWT`, 메시지 `"exp" claim timestamp check failed` |
+| 탈퇴한 계정의 다른 기기 | 401 `PT401`, 메시지 `account_deleted` |
+| 탈퇴한 계정의 로그인 | 400 `invalid_credentials` |
+| 지워진 Auth 사용자 조회 | 404 `user_not_found` |
+
+로컬 스택(CLI 3.7.0)의 답을 [Auth](https://supabase.com/docs/guides/auth/debugging/error-codes), [Storage](https://supabase.com/docs/guides/storage/debugging/error-codes), [Data API](https://supabase.com/docs/guides/api/rest/postgrest-error-codes) 오류 코드 문서와 맞춰 정했다(2026-12-23 확인). Storage는 404를 HTTP 400으로 보내고 본문의 `statusCode`에 404를 적는다. `InvalidJWT`는 문서에 401, 로컬에서 400이라 둘 다 받는다. `PT401`은 이 저장소의 마이그레이션이 정한 코드다. 실제 프로젝트의 답으로는 확인하지 않았다. 답이 표와 다르면 통과하지 않고 받은 답을 출력한다.
 
 ### 올리는 설정
 
@@ -192,8 +208,9 @@ shasum -a 256 androidApp/build/outputs/apk/debug/androidApp-debug.apk
 
 | 무엇 | 어디서 | 실행 |
 | --- | --- | --- |
-| 자격 증명 없음·권한·빠진 값·잘못된 ref 거부, 이 문서의 자격 증명 예시(비운 채로는 거부, 채우면 주석을 빼고 읽음), 위험한 단계와 CLI 명령 거부, 환경 변수 무시, 단계별 CLI 명령과 `--apply` 없는 실행, 올리는 설정, `config`가 보고서를 읽고 올리거나 거부하는 경우, 설치된 CLI가 가짜 Management API에 보내는 쓰기, CA 인증서 없는 Python 거부, 비밀값 파일 권한과 출력, 호스팅 백업 명령과 탈퇴 계정 제외(외래 키, id가 같은 다른 계정의 행 보존), 설치된 CLI에 있는 명령·플래그인지 | `scripts/supabase_hosted_test.py` (가짜 CLI, `config`는 설치된 CLI도) | `python3 scripts/supabase_hosted_test.py`. `SUPABASE_WORKDIR=<스택>`을 주면 `smoke` 단계를 로컬 스택에 실제로 돌린다. 이때 서비스 역할의 표 SELECT 권한을 잠시 빼서 호스팅과 같게 하고, 행 수 확인의 세 결과(0행, 행이 남음, 셀 수 없음)를 본다 |
+| 자격 증명 없음·권한·빠진 값·잘못된 ref 거부, 이 문서의 자격 증명 예시(비운 채로는 거부, 채우면 주석을 빼고 읽음), 위험한 단계와 CLI 명령 거부, 환경 변수 무시, 단계별 CLI 명령과 `--apply` 없는 실행, 올리는 설정, `config`가 보고서를 읽고 올리거나 거부하는 경우, 설치된 CLI가 가짜 Management API에 보내는 쓰기, CA 인증서 없는 Python 거부, 비밀값 파일 권한과 출력, 호스팅 백업 명령과 탈퇴 계정 제외(외래 키, id가 같은 다른 계정의 행 보존), 설치된 CLI에 있는 명령·플래그인지 | `scripts/supabase_hosted_test.py` (가짜 CLI, `config`는 설치된 CLI도) | `python3 scripts/supabase_hosted_test.py`. `SUPABASE_WORKDIR=<스택>`을 주면 `smoke` 단계를 로컬 스택에 실제로 돌린다. 이때 서비스 역할의 표 SELECT 권한을 잠시 빼서 호스팅과 같게 하고, 행 수 확인의 세 결과(0행, 행이 남음, 확인 못 함)를 본다 |
 | 서버 smoke(새 키와 이전 키) | `scripts/supabase_smoke.py` | `SUPABASE_WORKDIR=<스택> python3 scripts/supabase_smoke.py --local`. 이전 키는 `--legacy-keys`를 붙인다 |
+| `smoke`의 거부·삭제·빈 상태 검사 16개에 503, 답 없음, 끊긴 연결, 429, 같은 상태 코드의 다른 오류를 넣으면 모두 "not verified"로 실패하고 종료 코드 1, 거부 대신 200이면 허용으로 실패, 오류가 없으면 통과 | `scripts/supabase_smoke_test.py` (로컬 스택 앞의 `127.0.0.1` 프록시) | `SUPABASE_WORKDIR=<계정 없는 스택> python3 scripts/supabase_smoke_test.py` |
 | 설정 전에는 요청 없음, 202로 남은 탈퇴를 예약 작업만으로 마무리, 이후 실행은 요청 없음, 다시 설정해도 작업·Vault 항목 하나씩, 틀린 비밀값 거부 | `scripts/supabase_sweep_e2e.py` | 스택의 `supabase/functions/.env`에 `WITHDRAWAL_SWEEP_SECRET=<32자 이상>`을 넣고 스택을 시작한 뒤 `SUPABASE_WORKDIR=<스택> python3 scripts/supabase_sweep_e2e.py` |
 | 정리 함수의 권한, 설정 전 무동작, 설정 덮어쓰기, 요청에 API 키가 없는지 | `supabase/tests/database/withdrawal_sweep.test.sql` (19개) | `supabase test db` |
 | 백업 권한과 내용, 탈퇴한 계정 셋(삭제 대기, 8일째 삭제 대기, 삭제 완료)의 주소·사진·행이 백업에 없음, 탈퇴한 계정의 id와 같은 id를 가진 다른 계정의 식물·기록·사진이 백업과 복원에 남음, 다른 스택으로 복원한 뒤 모든 표의 행과 사진 바이트 비교, 복원한 계정 로그인, 손상된 백업과 두 번째 복원 거부, 6일 이상 지난 백업 삭제 | `scripts/supabase_backup_e2e.py` | `SUPABASE_WORKDIR=<원본 스택> RESTORE_WORKDIR=<빈 스택> python3 scripts/supabase_backup_e2e.py` |
