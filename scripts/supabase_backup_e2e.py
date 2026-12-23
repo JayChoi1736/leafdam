@@ -15,11 +15,12 @@ with its own project id and ports and no account yet (a fresh `supabase start` o
   and removes an expired backup that was lying there. A directory inside the repository is refused.
   No file of the backup holds the address or the photo bytes of the three deleted accounts. Their
   id shows only in lines that also hold A's id: A's rows, the path of A's photo and its checksum.
-* `restore-local` loads it into the restore stack: every table has the rows the source had with A
-  and B alone, plus the session ids of the deleted accounts (private.withdrawn_sessions, which name
-  no account). A and B sign in with their passwords and read the same records, every photo object
-  has the same bytes and type, and B still cannot read A's photo. A second restore and a damaged
-  backup are refused.
+* `restore-local` loads it into the restore stack, which has a table the backup does not hold that
+  refers to one it replaces (a hosted project's dump has no storage.iceberg_* tables). Every table
+  has the rows the source had with A and B alone, plus the session ids of the deleted accounts
+  (private.withdrawn_sessions, which name no account). A and B sign in with their passwords and
+  read the same records, every photo object has the same bytes and type, and B still cannot read
+  A's photo. A second restore and a damaged backup are refused.
 * `prune` removes backups made 6 or more days ago, so that none passes 7 days before the next day's
   run, and keeps younger ones and everything else.
 
@@ -51,6 +52,7 @@ checks.need("the restore stack has no account yet", target.sql("select count(*) 
 server = source.server()
 backups = pathlib.Path(tempfile.mkdtemp(prefix="leafdam-backup-e2e-"))
 FAULT = "e2e_backup_fail_photo_delete"
+NOT_IN_BACKUP = "e2e_backup_table_not_in_backup"
 DELETED = {"waiting": "waits to be deleted", "waiting-8-days": "has waited 8 days to be deleted", "finished": "was deleted"}
 
 
@@ -164,8 +166,11 @@ try:
     status, said = tool("restore-local", str(damaged), workdir=target.workdir)
     checks.check("a backup that does not match its checksums is refused", status == 2 and target.sql("select count(*) from auth.users") == "0", said)
     shutil.rmtree(damaged)
+    target.sql(f"create table storage.{NOT_IN_BACKUP} (bucket_id text references storage.buckets (id)); "
+               f"insert into storage.{NOT_IN_BACKUP} values ('{BUCKET}')", user="supabase_admin")
     status, said = tool("restore-local", str(backup), workdir=target.workdir)
-    checks.need("restore-local loads the backup into the restore stack", status == 0, f"exit {status}: {said}")
+    checks.need("restore-local loads the backup into the restore stack, which has a table the backup does not hold that refers to one it replaces",
+                status == 0 and target.sql(f"select count(*) from storage.{NOT_IN_BACKUP}", user="supabase_admin") == "0", f"exit {status}: {said}")
     after = fingerprints(target)
     checks.check("every table has the rows the source had with A and B alone, and the session ids of the deleted accounts", after == before,
                  str({name: (before[name], after.get(name)) for name in before if before[name] != after.get(name)}))
@@ -197,6 +202,7 @@ try:
 finally:
     shutil.rmtree(backups, ignore_errors=True)
     clear_fault()
+    target.sql(f"drop table if exists storage.{NOT_IN_BACKUP}", user="supabase_admin")
     checks.absent("the source stack's test accounts are removed", server.remove_accounts)
 
 sys.exit(checks.finish())

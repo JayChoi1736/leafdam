@@ -1,6 +1,6 @@
 # 호스팅 Supabase: 배포, 탈퇴 정리, 백업
 
-잎담 서버를 Supabase Cloud 무료 플랜(서울, `ap-northeast-2`)에 올리는 절차다. 스크립트는 로컬 Supabase, 가짜 CLI, `127.0.0.1`의 가짜 Management API로만 검증했다([테스트](#테스트)). 호스팅 프로젝트 생성과 실제 배포는 이 문서의 단계를 따라 따로 한다.
+잎담 서버를 Supabase Cloud 무료 플랜(도쿄, `ap-northeast-1`)에 올리는 절차다. 리전은 프로젝트를 만든 뒤에 바꿀 수 없다. 2026-12-23에 이 단계로 도쿄 프로젝트에 처음 배포했다. 자동 테스트는 로컬 Supabase, 가짜 CLI, `127.0.0.1`의 가짜 Management API로 돈다([테스트](#테스트)).
 
 범위 밖: 도메인, 외부 SMTP, Google OAuth 클라이언트, 유료 플랜과 부가 기능, Play 출시. 로컬 개발은 [supabase-local.md](supabase-local.md)다.
 
@@ -73,7 +73,7 @@ SUPABASE_DB_PASSWORD=    # 프로젝트 DB 비밀번호
 
 Storage는 404를 HTTP 400으로 보내고 본문의 `statusCode`에 404를 적는다. 그래서 Storage의 답만 `statusCode`로 읽는다. `statusCode`가 세 자리 숫자가 아니거나, HTTP 상태가 400도 아니고 `statusCode`와도 다르면 통과하지 않는다. Auth나 Data API의 답에 `statusCode`가 있어도 읽지 않는다. HTTP 400에 `statusCode` 404를 담은 Auth의 답은 "확인 못 함"이다.
 
-로컬 스택(CLI 3.7.0)의 답을 [Auth](https://supabase.com/docs/guides/auth/debugging/error-codes), [Storage](https://supabase.com/docs/guides/storage/debugging/error-codes), [Data API](https://supabase.com/docs/guides/api/rest/postgrest-error-codes) 오류 코드 문서와 맞춰 정했다(2026-12-23 확인). `InvalidJWT`는 문서에 401, 로컬에서 400이라 둘 다 받는다. `PT401`은 이 저장소의 마이그레이션이 정한 코드다. 실제 프로젝트의 답으로는 확인하지 않았다. 답이 표와 다르면 통과하지 않고 받은 답을 출력한다.
+로컬 스택(CLI 3.7.0)의 답을 [Auth](https://supabase.com/docs/guides/auth/debugging/error-codes), [Storage](https://supabase.com/docs/guides/storage/debugging/error-codes), [Data API](https://supabase.com/docs/guides/api/rest/postgrest-error-codes) 오류 코드 문서와 맞춰 정했다(2026-12-23 확인). `InvalidJWT`는 문서에 401, 로컬에서 400이라 둘 다 받는다. `PT401`은 이 저장소의 마이그레이션이 정한 코드다. 도쿄 프로젝트에서 `smoke`가 이 표의 답으로 통과했다(2026-12-23, 27/27). 답이 표와 다르면 통과하지 않고 받은 답을 출력한다.
 
 ### 올리는 설정
 
@@ -106,7 +106,7 @@ Storage는 404를 HTTP 400으로 보내고 본문의 `statusCode`에 404를 적�
 
 올린 뒤의 확인이 실패하면 종료 코드 1이다. "still differs in"은 올렸는데도 값이 다르다는 뜻이고, "the push ran, but the difference could not be read afterwards"는 올린 결과를 읽지 못했다는 뜻이다. 두 경우 모두 `config`를 `--apply` 없이 다시 실행해 남은 차이를 본다.
 
-이 절의 보고서 구조는 CLI 3.7.0을 `127.0.0.1`의 가짜 Management API에 붙여 확인했다(2026-12-22). 실제 프로젝트의 응답으로는 확인하지 않았다. 새 프로젝트를 흉내 낸 예에서 CLI가 보낸 쓰기는 `PATCH /v1/projects/<ref>/config/storage` 한 건이고 본문은 `{"features":{"s3Protocol":{"enabled":false}}}`다.
+이 절의 보고서 구조는 CLI 3.7.0을 `127.0.0.1`의 가짜 Management API에 붙여 확인했다(2026-12-22). 새 프로젝트를 흉내 낸 예에서 CLI가 보낸 쓰기는 `PATCH /v1/projects/<ref>/config/storage` 한 건이고 본문은 `{"features":{"s3Protocol":{"enabled":false}}}`다. 도쿄 프로젝트의 첫 배포(2026-12-23)에서도 `config --apply`가 올린 값은 `storage.s3_protocol.enabled` 하나였다. 파일이 선언하지 않은 설정 10개는 그대로 남았다.
 
 `site_url`은 프로젝트 기본값으로 남는다. 가입 확인 링크는 확인을 마친 뒤 `site_url`로 이동하는데, 그 주소에 잎담 페이지가 없다. 확인 뒤에는 앱으로 돌아가 로그인한다. 이 동작은 호스팅 프로젝트에서 아직 확인하지 않았다. 도메인이 정해지면 `site_url`을 설정한다.
 
@@ -161,7 +161,7 @@ SUPABASE_WORKDIR=<빈 로컬 스택> scripts/supabase_backup.py restore-local <�
   2. `user_id` 열이 그 계정인 행. 표마다 같다.
   3. `storage` 스키마의 행 가운데 소유자(`owner`, `owner_id`)가 그 계정이거나, `growth-photos` 버킷에서 경로가 `<계정 id>/`로 시작하는 행. 서버가 탈퇴 때 지우는 사진 객체(`public.withdrawal_objects`)와 끝나지 않은 업로드가 여기에 든다. 사진 파일은 행이 남은 것만 백업에 둔다. 남은 계정의 폴더에 탈퇴한 계정 소유의 파일이 있으면 받은 뒤 지운다.
   4. 위 행을 외래 키로 가리키는 행. `backup`이 `supabase db query --read-only`로 DB의 외래 키를 읽어 따라간다. 세션의 `auth.mfa_amr_claims`처럼 `user_id` 열이 없는 표가 여기에 든다. 값이 비어 있는(null) 키는 따라가지 않는다.
-- **판단할 수 없으면 백업을 남기지 않는다:** 외래 키 목록을 전부 읽지 못했을 때, 덤프에 `auth.users`나 `private.withdrawals`가 없을 때, 덤프의 표가 가리키는 표가 덤프에 없을 때 `backup`은 종료 코드 1로 끝나고 만들던 백업을 지운다. 마지막 경우는 로컬 스택에서는 생기지 않았다. 실제 프로젝트에서는 확인하지 않았다.
+- **판단할 수 없으면 백업을 남기지 않는다:** 외래 키 목록을 전부 읽지 못했을 때, 덤프에 `auth.users`나 `private.withdrawals`가 없을 때, 덤프의 표가 가리키는 표가 덤프에 없을 때 `backup`은 종료 코드 1로 끝나고 만들던 백업을 지운다. 마지막 경우는 로컬 스택과 도쿄 프로젝트의 백업(2026-12-23)에서 생기지 않았다.
 - **예약:** 이 저장소는 예약을 설치하지 않는다. 배포 뒤 운영 쪽에서 `backup`을 하루 한 번 실행하도록 건다.
 
 ### 로컬 복원
@@ -169,7 +169,7 @@ SUPABASE_WORKDIR=<빈 로컬 스택> scripts/supabase_backup.py restore-local <�
 `restore-local`은 로컬 스택에만 쓴다. 계정이 하나도 없는 스택이어야 한다(`supabase start` 직후나 `supabase db reset` 뒤).
 
 1. `SHA256SUMS`와 파일을 대조한다. 다르면 거부한다.
-2. `data.sql`을 한 트랜잭션으로 넣는다. 마이그레이션이 만든 행(버킷)은 덤프의 행으로 바뀐다.
+2. `data.sql`을 한 트랜잭션으로 넣는다. 마이그레이션이 만든 행(버킷)은 덤프의 행으로 바뀐다. 덤프에 없는 표라도 바뀌는 표를 외래 키로 가리키면 비운다. 호스팅 프로젝트의 덤프에는 로컬 스택에만 있는 `storage.iceberg_namespaces`, `storage.iceberg_tables`가 없다.
 3. 사진 객체를 Storage API로 같은 이름과 형식으로 올린다.
 
 복원한 스택의 마이그레이션이 백업한 프로젝트와 같아야 한다. 열이 다르면 넣는 중에 실패하고 아무것도 남지 않는다.
@@ -223,6 +223,6 @@ shasum -a 256 androidApp/build/outputs/apk/debug/androidApp-debug.apk
 | `smoke`의 거부·삭제·빈 상태 검사 16개에 503, 답 없음, 끊긴 연결, 429, 같은 상태 코드의 다른 오류, 기대한 본문을 담은 500을 넣으면 모두 "not verified"로 실패하고 종료 코드 1, 거부 대신 200이면 허용으로 실패, 오류가 없으면 통과. 일부 답만 바꾸면 그 답을 받는 검사만 "not verified"로 실패: HTTP 400만으로는 상태가 400인 거부만 통과, 본문 `statusCode`에 원래 상태를 적은 HTTP 400은 Storage의 거부만 통과, `statusCode`가 503인 Storage의 답, 다른 API의 필드에 적은 오류 코드와 메시지, 표 하나가 빠진 다른 계정의 행. Storage가 상태를 HTTP 상태로 보내면 통과 | `scripts/supabase_smoke_test.py` (로컬 스택 앞의 `127.0.0.1` 프록시) | `SUPABASE_WORKDIR=<계정 없는 스택> python3 scripts/supabase_smoke_test.py` |
 | 설정 전에는 요청 없음, 202로 남은 탈퇴를 예약 작업만으로 마무리, 이후 실행은 요청 없음, 다시 설정해도 작업·Vault 항목 하나씩, 틀린 비밀값 거부 | `scripts/supabase_sweep_e2e.py` | 스택의 `supabase/functions/.env`에 `WITHDRAWAL_SWEEP_SECRET=<32자 이상>`을 넣고 스택을 시작한 뒤 `SUPABASE_WORKDIR=<스택> python3 scripts/supabase_sweep_e2e.py` |
 | 정리 함수의 권한, 설정 전 무동작, 설정 덮어쓰기, 요청에 API 키가 없는지 | `supabase/tests/database/withdrawal_sweep.test.sql` (19개) | `supabase test db` |
-| 백업 권한과 내용, 탈퇴한 계정 셋(삭제 대기, 8일째 삭제 대기, 삭제 완료)의 주소·사진·행이 백업에 없음, 탈퇴한 계정의 id와 같은 id를 가진 다른 계정의 식물·기록·사진이 백업과 복원에 남음, 다른 스택으로 복원한 뒤 모든 표의 행과 사진 바이트 비교, 복원한 계정 로그인, 손상된 백업과 두 번째 복원 거부, 6일 이상 지난 백업 삭제 | `scripts/supabase_backup_e2e.py` | `SUPABASE_WORKDIR=<원본 스택> RESTORE_WORKDIR=<빈 스택> python3 scripts/supabase_backup_e2e.py` |
+| 백업 권한과 내용, 탈퇴한 계정 셋(삭제 대기, 8일째 삭제 대기, 삭제 완료)의 주소·사진·행이 백업에 없음, 탈퇴한 계정의 id와 같은 id를 가진 다른 계정의 식물·기록·사진이 백업과 복원에 남음, 다른 스택으로 복원한 뒤 모든 표의 행과 사진 바이트 비교, 덤프에 없는 표가 바뀌는 표를 가리키는 스택으로 복원, 복원한 계정 로그인, 손상된 백업과 두 번째 복원 거부, 6일 이상 지난 백업 삭제 | `scripts/supabase_backup_e2e.py` | `SUPABASE_WORKDIR=<원본 스택> RESTORE_WORKDIR=<빈 스택> python3 scripts/supabase_backup_e2e.py` |
 
 모든 스크립트는 마지막 줄이 `ALL PASS`이고, 실패가 있으면 exit 1이다.

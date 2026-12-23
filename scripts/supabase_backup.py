@@ -215,14 +215,16 @@ def backup(local):
 
 def load_rows(stack, dump):
     """Replaces the rows of every table in the dump, in one transaction as the local superuser.
-    Triggers stay off, so tables load in the dump's order and the rows the migrations seeded go."""
+    Triggers stay off, so tables load in the dump's order and the rows the migrations seeded go.
+    A table the dump does not hold is emptied when it refers to one that is replaced: the local
+    stack has storage.iceberg_namespaces and storage.iceberg_tables, a hosted project does not."""
     with open(dump, encoding="utf-8") as lines:
         tables = [header.group(1) for header in map(COPY.match, lines) if header]
     with tempfile.TemporaryFile() as errors, open(dump, "rb") as data:
         psql = subprocess.Popen(["docker", "exec", "-i", f"supabase_db_{stack.project}", "psql", "-U", "supabase_admin",
                                  "-d", "postgres", "-X", "-q", "-v", "ON_ERROR_STOP=1", "--single-transaction"],
                                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=errors)
-        psql.stdin.write(f"set session_replication_role = replica;\ntruncate {', '.join(tables)};\n".encode())
+        psql.stdin.write(f"set session_replication_role = replica;\ntruncate {', '.join(tables)} cascade;\n".encode())
         shutil.copyfileobj(data, psql.stdin)
         psql.stdin.close()
         if psql.wait() != 0:
