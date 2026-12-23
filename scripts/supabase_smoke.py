@@ -9,9 +9,10 @@ Both accounts and their objects are removed at the end, also after a failure. Wi
 every account table, the bucket and the user list must then be empty (a server without real users).
 
 A check that something is refused, gone or empty passes only on the answer that proves it
-(Checks.absent): the refusal the server gives for that reason, with its status and error code, or
-an empty list or count. A server error, no answer in time or any other answer fails the check as
-"not verified", apart from access that was allowed and data that is left.
+(Checks.absent): the refusal the server gives for that reason, with its status and error code read
+as the API that answers words them (Api), or an empty list or count. A server error, no answer in
+time or any other answer fails the check as "not verified", apart from access that was allowed and
+data that is left.
 
 Rows are counted as read-only SQL, not through the Data API: on a hosted project the service
 role may have no SELECT on the tables.
@@ -42,6 +43,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 SUPABASE = os.environ.get("SUPABASE_BIN") or shutil.which("supabase") or os.path.expanduser("~/.local/bin/supabase")
 BUCKET = "growth-photos"
 STAMP = "2026-12-21T09:00:00+09:00"
+RECORD_TABLES = ("plants", "growth_records", "growth_photos")
 
 
 class Checks:
@@ -86,14 +88,16 @@ def session_id(access_token):
 
 
 def storage_status(response):
-    """Storage answers most refusals with HTTP 400 and the real status in the body's statusCode."""
+    """The status of a Storage answer. Storage answers most refusals with HTTP 400 and the real
+    status in the body's statusCode. None when that field is no status or the HTTP status is
+    another one."""
     status, text = response
-    if status != 400:
+    stated = error_field(text, "statusCode")
+    if stated is None:
         return status
-    try:
-        return int(json.loads(text).get("statusCode", 400))
-    except (ValueError, TypeError, AttributeError):
-        return 400
+    if not re.fullmatch("[0-9]{3}", str(stated)):
+        return None
+    return int(stated) if status in (400, int(stated)) else None
 
 
 def error_field(text, *names):
@@ -109,9 +113,23 @@ def message(text):
     return error_field(text, "message", "msg")
 
 
+class Api(typing.NamedTuple):
+    """How one of the server's APIs words an error: the body fields with its error code and its
+    message. status_in_body: the status of its answers is storage_status, not the HTTP status."""
+    code: str
+    message: str
+    status_in_body: bool = False
+
+
+DATA_API = Api("code", "message")
+AUTH = Api("error_code", "msg")
+STORAGE = Api("code", "message", status_in_body=True)
+
+
 class Refusal(typing.NamedTuple):
-    """The answer that proves a refusal: its status (storage_status), its error code and, where
-    the code has other causes too, its message."""
+    """The answer that proves a refusal: the API that gives it, its status, its error code and,
+    where the code has other causes too, its message."""
+    api: Api
     statuses: tuple
     code: str
     message: str | None = None
@@ -119,26 +137,30 @@ class Refusal(typing.NamedTuple):
 
 # As local Supabase answers (docs/supabase-hosted.md). Supabase's list of Storage error codes gives
 # InvalidJWT the status 401, the local stack 400.
-NO_TABLE_ACCESS = Refusal((403,), "42501")
-ACCOUNT_DELETED = Refusal((401,), "PT401", "account_deleted")
-NO_SUCH_OBJECT = Refusal((404,), "NoSuchKey")
-NO_PUBLIC_BUCKET = Refusal((404,), "NoSuchBucket")
-URL_EXPIRED = Refusal((400, 401), "InvalidJWT", '"exp" claim timestamp check failed')
-WRONG_CREDENTIALS = Refusal((400,), "invalid_credentials")
-NO_SUCH_USER = Refusal((404,), "user_not_found")
+NO_TABLE_ACCESS = Refusal(DATA_API, (403,), "42501")
+ACCOUNT_DELETED = Refusal(DATA_API, (401,), "PT401", "account_deleted")
+NO_SUCH_OBJECT = Refusal(STORAGE, (404,), "NoSuchKey")
+NO_PUBLIC_BUCKET = Refusal(STORAGE, (404,), "NoSuchBucket")
+URL_EXPIRED = Refusal(STORAGE, (400, 401), "InvalidJWT", '"exp" claim timestamp check failed')
+WRONG_CREDENTIALS = Refusal(AUTH, (400,), "invalid_credentials")
+NO_SUCH_USER = Refusal(AUTH, (404,), "user_not_found")
 
 
 def refused(response, refusal):
-    """None when the response is this refusal, else the success it is. Raises RuntimeError for any
-    other answer, which proves neither."""
+    """None when the response is this refusal, read as its API words it, else the success it is.
+    Raises RuntimeError for any other answer, which proves neither."""
     status, text = response
     if 200 <= status < 300:
         return f"allowed: HTTP {status}"
-    code, said = error_field(text, "error_code", "code"), message(text)
-    if storage_status(response) in refusal.statuses and code == refusal.code and refusal.message in (None, said):
+    api = refusal.api
+    if ((storage_status(response) if api.status_in_body else status) in refusal.statuses
+            and error_field(text, api.code) == refusal.code
+            and refusal.message in (None, error_field(text, api.message))):
         return None
+    said = {name: value for name in ("statusCode", "error_code", "code", "message", "msg")
+            if (value := error_field(text, name)) is not None}
     wanted = f"{' or '.join(map(str, refusal.statuses))} {refusal.code} {refusal.message or ''}".rstrip()
-    raise RuntimeError(f"HTTP {status} {code} {said!r:.120} instead of {wanted}")
+    raise RuntimeError(f"HTTP {status} {said!r:.200} instead of {wanted}")
 
 
 def read_answer(response, what, valid):
@@ -222,7 +244,7 @@ class Server:
     def add_records(self, user_id, token, photo, mime="image/jpeg", same_id=None):
         """A plant with a growth record and an uploaded photo, all three with the id same_id if
         given. Returns the photo's object path, or raises."""
-        ids = {table: same_id or new_id() for table in ("plants", "growth_records", "growth_photos")}
+        ids = {table: same_id or new_id() for table in RECORD_TABLES}
         path = f"{user_id}/{ids['growth_photos']}"
         status, text = self.call("POST", f"{self.storage}/object/{BUCKET}/{path}", token, raw=photo,
                                  headers={"Content-Type": mime, "x-upsert": "false", "cache-control": "max-age=60"})
@@ -379,15 +401,15 @@ def run(server, checks, expect_empty):
     except RuntimeError as error:
         counted = f"not verified: {error}"
     checks.check("read-only SQL counts A's plant, growth record and photo rows",
-                 isinstance(counted, dict) and [counted.get(f"public.{table}") for table in ("plants", "growth_records", "growth_photos")] == [1, 1, 1],
+                 isinstance(counted, dict) and [counted.get(f"public.{table}") for table in RECORD_TABLES] == [1, 1, 1],
                  str(counted))
     checks.check("the service key lists A's photo object", server.objects(a_id) == [path])
     status, text = server.call("GET", f"{server.storage}/object/authenticated/{BUCKET}/{path}", x["access_token"])
     checks.check("A's other device downloads the same photo bytes", status == 200 and text == photo, f"HTTP {status}")
 
     def other_than_bs_plant():
-        rows = read_answer(server.request_own_rows(b["access_token"]), "B's rows",
-                        lambda answer: isinstance(answer, dict) and all(isinstance(rows, list) for rows in answer.values()))
+        rows = read_answer(server.request_own_rows(b["access_token"]), "B's rows", lambda answer: isinstance(answer, dict)
+                           and set(RECORD_TABLES) <= answer.keys() and all(isinstance(rows, list) for rows in answer.values()))
         read = {table: [row["id"] for row in rows[table]] for table in rows if rows[table]}
         return None if read == {"plants": [b_plant]} else f"B reads {read}"
 
