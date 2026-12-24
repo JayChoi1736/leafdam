@@ -15,8 +15,11 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 OUT = ROOT / "build" / "public-pages"
 PAGES = ("privacy-policy.html", "withdrawal-request.html")
 SETTING = "LEAFDAM_CONTACT_EMAIL"
-# Only characters that need no escaping in HTML or in a mailto: link.
-ADDRESS = re.compile(r"[A-Za-z0-9._+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+")
+# Only characters that need no escaping in HTML or in a mailto: link, with the dots, hyphens and
+# lengths that RFC 5321 allows. Mail to any other address may not arrive.
+LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+ADDRESS = re.compile(r"(?!.{255})(?=.{1,64}@)[A-Za-z0-9_+-]+(?:\.[A-Za-z0-9_+-]+)*"
+                     rf"@(?:{LABEL}\.)+(?=[A-Za-z]){LABEL}")
 
 
 def main():
