@@ -5,6 +5,8 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -158,9 +160,11 @@ class SmallScreenTest {
                 compose.onNodeWithTag("account-password").assertIsFocused()
                 compose.awaitAboveKeyboard(app, "account-password", "account-password-error", "sign-in")
 
-                compose.type("account-password", "123456")
-                compose.onNodeWithTag("sign-in").performClick()
-                compose.awaitWhole("account-message")
+                repeat(2) { // the same words again are as new as the first time
+                    compose.type("account-password", "123456")
+                    compose.onNodeWithTag("sign-in").performClick()
+                    compose.awaitWhole("account-message")
+                }
                 compose.tap("back")
             }
         }
@@ -184,6 +188,85 @@ class SmallScreenTest {
             compose.tap("add-growth")
             compose.tap("save")
             compose.awaitAboveKeyboard(app, "growth-memo", "growth-memo-error", "save")
+        }
+    }
+
+    @Test
+    fun aFailedSaveIsToldInSightAndTheFormGoesOnFromThere() = onSmallScreen {
+        launched {
+            compose.addPlant("몬스테라")
+            compose.setWatering(1, 7, TODAY)
+
+            // The longest schedule form: the day was changed, so it offers the saved one.
+            compose.tap("edit-schedule")
+            compose.pickInterval(14)
+            compose.pickDay("schedule-next-day", TODAY + 3)
+            whileWritesFail("watering_schedules") {
+                repeat(2) { // the same words again are as new as the first time
+                    compose.node("interval-14") // up here the end of the form is out of sight
+                    compose.tap("save")
+                    compose.awaitWhole("save-error")
+                }
+            }
+            compose.node("interval-14").assertIsSelected()
+            compose.node("schedule-next-day").assertTextEquals("1월 15일 (금)", "3일 뒤")
+            compose.tap("save")
+            compose.awaitText("detail-interval", "14일마다")
+
+            compose.tap("edit-plant")
+            compose.type("plant-location", "거실")
+            whileWritesFail("plants") {
+                compose.tap("save")
+                compose.awaitWhole("save-error")
+            }
+            compose.node("plant-location").assertTextEquals("거실")
+            compose.tap("save")
+            compose.awaitText("detail-location", "거실")
+
+            val memo = List(20) { "새 잎" }.joinToString("\n")
+            compose.tap("add-growth")
+            compose.type("growth-memo", memo)
+            whileWritesFail("growth_records") {
+                compose.tap("save")
+                compose.awaitWhole("growth-message")
+            }
+            compose.node("growth-memo").assertTextEquals(memo)
+            compose.tap("save")
+            compose.awaitText("growth-0", memo)
+        }
+    }
+
+    @Test
+    fun aFailedAnswerOnThePlantPagesIsToldInSight() = onSmallScreen {
+        launched {
+            compose.addPlant("몬스테라")
+            compose.openPlant(1)
+            for ((type, interval) in listOf("fertilizing" to 30, "repotting" to 12)) {
+                compose.tap("edit-care-$type")
+                compose.saveSchedule(interval, TODAY + 1)
+                compose.awaitText("detail-care-interval-$type", "${interval}일마다")
+            }
+
+            // The second of two suggestions, its button far below what the page says.
+            compose.tap("open-suggestions")
+            compose.tap("soil-compacted")
+            whileWritesFail("care_schedules") {
+                compose.tap("suggestion-approve-repotting")
+                compose.awaitWhole("suggestion-message")
+            }
+            compose.tap("suggestion-approve-repotting")
+            compose.awaitText("suggestion-message", "분갈이 주기를 9일로")
+            compose.awaitWhole("suggestion-message")
+            compose.tap("back")
+
+            whileWritesFail("plants") {
+                compose.tap("delete-plant")
+                compose.tap("confirm-delete-plant")
+                compose.awaitWhole("plant-message")
+            }
+            compose.tap("delete-plant")
+            compose.tap("confirm-delete-plant")
+            compose.awaitTag("plants-empty")
         }
     }
 

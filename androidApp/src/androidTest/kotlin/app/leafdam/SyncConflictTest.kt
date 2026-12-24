@@ -242,6 +242,34 @@ class SyncConflictTest {
     }
 
     @Test
+    fun aPickThatCannotBeSavedSaysSoInSightAndCanBeMadeAgain() = onSmallScreen {
+        signInAndOpenThePlant()
+        compose.awaitText("growth-0", "흙 마름")
+        changeElsewhere("plants", PLANT, "name", "몬스테라 큰 화분")
+        changeElsewhere("growth_records", NOTE, "memo", "물 500ml")
+        compose.tap("growth-0")
+        compose.type("growth-memo", "물 300ml")
+        compose.tap("save")
+        compose.tap("edit-plant")
+        compose.type("plant-location", "베란다")
+        compose.tap("save")
+        compose.awaitText("open-conflicts", "동기화 충돌 해결 (2건)")
+
+        // The second of two conflicts, its buttons far below what the page says.
+        compose.tap("open-conflicts")
+        compose.awaitTag("take-theirs-1")
+        whileWritesFail("plants", "growth_records") {
+            compose.tap("take-theirs-1")
+            compose.awaitWhole("conflict-message")
+        }
+        compose.tap("take-theirs-1")
+        compose.awaitGone("take-theirs-1")
+        compose.tap("take-theirs-0")
+        compose.awaitText("detail-name", "몬스테라 큰 화분")
+        compose.awaitText("growth-0", "물 500ml")
+    }
+
+    @Test
     fun twoCompletionsOfOneDayShowTheNoticeAndOneIsDeletedHereAndOnTheServer() {
         fun watered(id: String, at: String) = JSONObject().put("id", id).put("plant_id", PLANT).put("request_id", id).put("kind", "completed")
             .put("occurred_at", at).put("recorded_on", "2027-01-12").put("recorded_zone_id", "Asia/Seoul")

@@ -12,6 +12,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.room.useWriterConnection
 import androidx.test.platform.app.InstrumentationRegistry
 import app.leafdam.data.AccountPartitions
 import app.leafdam.data.Partition
@@ -208,4 +209,14 @@ internal fun ComposeTestRule.signInAs(email: String, password: String, userId: S
     val database = LeafdamEnvironment.database(InstrumentationRegistry.getInstrumentation().targetContext)
     waitUntil("the partition of $userId", WAIT_MILLIS) { runBlocking { AccountPartitions(database).active() } == Partition.Account(userId) }
     awaitSignedIn(email)
+}
+
+/** Runs [block] while every write to [tables] fails, as on a phone without free space. */
+internal fun whileWritesFail(vararg tables: String, block: () -> Unit) {
+    val database = LeafdamEnvironment.database(InstrumentationRegistry.getInstrumentation().targetContext)
+    fun run(sql: String) = runBlocking { database.useWriterConnection { connection -> connection.usePrepared(sql) { it.step() } } }
+    val writes = tables.flatMap { table -> listOf("INSERT", "UPDATE", "DELETE").map { it to table } }
+    writes.forEach { (write, table) -> run("CREATE TRIGGER refuse_${write}_$table BEFORE $write ON $table BEGIN SELECT RAISE(ABORT, 'no space'); END") }
+    block()
+    writes.forEach { (write, table) -> run("DROP TRIGGER refuse_${write}_$table") }
 }
