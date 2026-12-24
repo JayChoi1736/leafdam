@@ -37,6 +37,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.contentType
@@ -57,6 +58,7 @@ import app.leafdam.resources.leafdam_ic_eye
 import app.leafdam.resources.leafdam_ic_eye_off
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.takeWhile
 
 /**
  * A text field under its [label]. [error] is shown below it and read with it. The keyboard's action
@@ -92,16 +94,24 @@ internal fun LabeledField(
     var typed by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
     val current = if (typed.text == value) typed else TextFieldValue(value, TextRange(value.length))
     SideEffect { typed = current }
-    // The page follows what is typed: the line with the cursor must not go on behind the keyboard.
+    // The page follows the cursor while text is typed and while the keyboard opens under it. Not when the
+    // window comes back from a sheet or the photo picker: what was chosen there is what to look at then.
     val text = remember { BringIntoViewRequester() }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
-    val aroundCursor = with(LocalDensity.current) { Spacing.md.toPx() }
-    LaunchedEffect(typed) {
+    val density = LocalDensity.current
+    val keyboard = WindowInsets.ime
+    val window = LocalWindowInfo.current
+    LaunchedEffect(focused, typed.text, typed.selection) {
         if (!focused) return@LaunchedEffect
-        withFrameNanos {} // until it is laid out
-        val shown = layout ?: return@LaunchedEffect
-        val cursor = typed.selection.end.coerceAtMost(shown.layoutInput.text.length)
-        text.bringIntoView(shown.getCursorRect(cursor).inflate(aroundCursor))
+        var highest = -1
+        snapshotFlow { if (window.isWindowFocused) keyboard.getBottom(density) else null }.takeWhile { it != null }.collectLatest { height ->
+            if (height == null || height <= highest) return@collectLatest
+            highest = height
+            withFrameNanos {} // until it is laid out
+            val shown = layout ?: return@collectLatest
+            val cursor = typed.selection.end.coerceAtMost(shown.layoutInput.text.length)
+            text.bringIntoView(shown.getCursorRect(cursor).inflate(with(density) { Spacing.md.toPx() }))
+        }
     }
     val (borderWidth, borderColor) = when {
         error != null -> Dimens.emphasis to colors.error
