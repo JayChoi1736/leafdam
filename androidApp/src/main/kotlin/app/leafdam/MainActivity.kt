@@ -26,10 +26,13 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import app.leafdam.auth.AccountState
 import app.leafdam.auth.Accounts
 import app.leafdam.auth.GoogleIdTokens
 import app.leafdam.auth.KeystoreSecretStore
 import app.leafdam.auth.ServerConfig
+import app.leafdam.chatgpt.AndroidChatGpts
+import app.leafdam.chatgpt.Endpoints
 import app.leafdam.data.AccountPartitions
 import app.leafdam.data.AndroidAccountExports
 import app.leafdam.data.AndroidGrowthPhotos
@@ -76,8 +79,14 @@ object LeafdamEnvironment {
     @Volatile
     var httpEngine: HttpClientEngine? = null
 
+    /** Where ChatGPT requests go: OpenAI, unless a debug build was made for the fake server. Tests point it at theirs. */
+    @Volatile
+    var openAi: Endpoints =
+        if (BuildConfig.DEBUG && BuildConfig.FAKE_OPENAI_URL.isNotBlank()) Endpoints.fake(BuildConfig.FAKE_OPENAI_URL) else Endpoints.OPENAI
+
     private var database: LeafdamDatabase? = null
     private var accounts: Accounts? = null
+    private var chatGpts: AndroidChatGpts? = null
     private var changeQueue: ChangeQueue? = null
 
     @Synchronized
@@ -110,6 +119,18 @@ object LeafdamEnvironment {
         changeQueue = null
         accounts?.let { runBlocking { it.close() } }
         accounts = null
+    }
+
+    /** The ChatGPT connections (docs/chatgpt-symptom.md). Making them reads and sends nothing. */
+    @Synchronized
+    fun chatGpts(context: Context): AndroidChatGpts =
+        chatGpts ?: AndroidChatGpts(context, openAi, BuildConfig.VERSION_NAME).also { chatGpts = it }
+
+    /** Drops them as a process restart would; what is stored stays (tests). */
+    @Synchronized
+    fun closeChatGpts() {
+        chatGpts?.close()
+        chatGpts = null
     }
 
     /**
@@ -158,6 +179,12 @@ class MainActivity : ComponentActivity() {
         if (accounts != null) {
             lifecycleScope.launch { followAccounts(accounts.state, AccountPartitions(database), sendOnSignIn) { photos.delete(it) } }
         }
+        // A deleted account's ChatGPT tokens go at once, before the user has read the notice (docs/chatgpt-symptom.md).
+        val chatGpts = LeafdamEnvironment.chatGpts(this)
+        if (accounts != null) {
+            lifecycleScope.launch { accounts.state.collect { if (it is AccountState.Deleted) chatGpts.forget(it.account.userId) } }
+        }
+        followSignInPages(chatGpts)
         // Sync without a live subscription (SV-3): each time the app comes to the screen, the device gets a
         // connection or an account signs in, everything waiting goes out and then the server's changes come in
         // (docs/sync-pull.md), then the files of photos this device lacks (docs/photo-storage.md); while on
@@ -210,6 +237,7 @@ class MainActivity : ComponentActivity() {
                 google,
                 unsent,
                 exports,
+                chatGpts,
             )
         }
     }

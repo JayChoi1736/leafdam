@@ -94,6 +94,7 @@ internal fun PlantDetailScreen(
     sync: SyncStatuses,
     unsent: UnsentChanges,
     clock: AppClock,
+    showSymptom: Boolean = false,
 ) {
     var reload by remember { mutableIntStateOf(0) }
     val data = produceState<DetailData?>(null, plantId, refreshKey, reload) {
@@ -215,6 +216,7 @@ internal fun PlantDetailScreen(
                     navigator.open(Screen.Conflicts(plantId))
                 }
             }
+            if (showSymptom) ActionButton("증상 살펴보기", "open-symptom") { navigator.open(Screen.Symptom(plantId)) }
             Section("물주기 일정")
             val schedule = data.schedule
             if (schedule == null) {

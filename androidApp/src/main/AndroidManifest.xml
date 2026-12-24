@@ -9,6 +9,9 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Sync starts again when the device gets a connection back (docs/sync-push.md). -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Keeps the app running while the browser is in front during a ChatGPT sign-in (ChatGptSignInService). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
     <!-- No app data goes to OS backup or device transfer; a new device restores from the server (AB-11). -->
     <application
@@ -26,6 +29,30 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- The "앱으로 돌아가기" link of the page the browser shows after a ChatGPT sign-in. It carries no result. -->
+        <activity
+            android:name=".ChatGptReturnActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="chatgpt"
+                    android:scheme="${applicationId}" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name=".ChatGptSignInService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Receives the ChatGPT sign-in result from the browser on 127.0.0.1 while the browser is in front" />
+        </service>
 
         <receiver
             android:name=".ReminderAlarmReceiver"

@@ -115,6 +115,7 @@ internal fun AccountScreen(
     forgetDeleted: suspend (String) -> Boolean = { true },
     exports: AccountExports? = null,
     exportName: String = "",
+    showChatGpt: Boolean = false,
 ) {
     if (accounts == null) {
         ScreenColumn {
@@ -254,6 +255,7 @@ internal fun AccountScreen(
                         ActionButton("기록 복원", "restore", enabled = !busy, divider = true) { open() }
                         AppText(NOTE_RESTORE, Modifier.testTag("restore-note"), TextRole.Supporting)
                     }
+                    if (showChatGpt) ActionButton("ChatGPT 연결", "open-chatgpt", enabled = !busy, divider = true) { navigator.open(Screen.ChatGpt) }
                     ActionButton("계정 탈퇴", "withdraw-open", enabled = !busy, style = ButtonStyle.Destructive) {
                         withdrawing = true
                         password = ""

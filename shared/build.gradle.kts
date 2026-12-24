@@ -73,6 +73,10 @@ kotlin {
             // Fake Supabase server for Accounts tests.
             implementation(libs.ktor.client.mock)
         }
+        // Sign-in and requests over real HTTP against the fake OpenAI server (docs/chatgpt-symptom.md).
+        getByName("androidHostTest").dependencies {
+            implementation(project(":fakeOpenAi"))
+        }
         getByName("androidDeviceTest").dependencies {
             implementation(kotlin("test"))
             implementation(libs.androidx.test.runner)
