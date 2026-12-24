@@ -4,6 +4,10 @@
 **/build/
 !src/**/build/
 local.properties
+*.jks
+*.keystore
+*.p12
+*.pfx
 .idea
 .DS_Store
 captures

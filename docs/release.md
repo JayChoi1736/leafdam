@@ -40,7 +40,47 @@ promote workflow가 실패하면 `./scripts/release_promote.sh vX.Y.Z-rc.N`으�
 
 - 태그: 정식은 `vX.Y.Z`, 후보는 `vX.Y.Z-rc.N`이다.
 - `versionCode = X*10000 + Y*100 + Z`이다(0.0.1 → 1, 1.2.3 → 10203). minor와 patch는 100 미만이어야 한다. `scripts/set_version.sh X.Y.Z`가 두 값을 함께 바꾼다.
-- APK는 아직 서명하지 않는다. Play 업로드용 서명은 업로드 키를 정한 뒤 추가한다.
+- RC와 GitHub Release의 APK는 서명하지 않는다. Play에는 이 APK 대신 [서명한 AAB](#play-제출용-aab)를 올린다.
+
+## Play 제출용 AAB
+
+Play에 올릴 AAB는 `release` 빌드를 업로드 키로 서명해 로컬에서 만든다. 키는 빌드할 때 환경 변수로만 넘긴다. 저장소에는 아무 값도 없다.
+
+| 환경 변수 | 값 |
+|-----------|----|
+| `LEAFDAM_UPLOAD_STORE_FILE` | 키스토어 파일(PKCS12 또는 JKS)의 절대 경로 |
+| `LEAFDAM_UPLOAD_STORE_PASSWORD` | 키스토어 비밀번호 |
+| `LEAFDAM_UPLOAD_KEY_ALIAS` | 키 별칭 |
+| `LEAFDAM_UPLOAD_KEY_PASSWORD` | 키 비밀번호. PKCS12는 키스토어 비밀번호와 같고, 그래도 넘긴다 |
+
+- 키스토어는 저장소 밖에 둔다.
+- 서버 설정과 달리 Gradle 속성과 `local.properties`는 읽지 않는다. 저장소의 `gradle.properties`는 git이 추적하는 파일이라, 거기에 적은 비밀번호가 커밋될 수 있다.
+
+### 만들기
+
+1. 버전이 맞춰진 커밋을 체크아웃한다. `sign-off/vX.Y.Z-rc.N` 브랜치나 `vX.Y.Z` 태그다. Play는 이미 올린 `versionCode`를 다시 받지 않는다([Version your app](https://developer.android.com/studio/publish/versioning)). 같은 버전의 `rc.N+1`은 `versionCode`가 같으므로, 한 번 올린 뒤에는 버전을 올린다.
+2. 서버 설정(`LEAFDAM_SUPABASE_URL` 등)을 [auth-client.md](auth-client.md)대로 넘긴다. 비어 있어도 빌드는 되지만 계정 기능이 꺼진 앱이 나온다.
+3. 키를 넘기고 빌드한다.
+   ```sh
+   export LEAFDAM_UPLOAD_STORE_FILE=<키스토어의 절대 경로>
+   export LEAFDAM_UPLOAD_KEY_ALIAS=<별칭>
+   read -rs LEAFDAM_UPLOAD_STORE_PASSWORD && export LEAFDAM_UPLOAD_STORE_PASSWORD
+   read -rs LEAFDAM_UPLOAD_KEY_PASSWORD && export LEAFDAM_UPLOAD_KEY_PASSWORD
+   ./gradlew :androidApp:verifyReleaseBundle
+   ```
+4. 출력된 버전이 올리려는 버전인지, `Upload certificate SHA-256`이 Play Console에 등록한 업로드 키 인증서와 같은지 본다. 결과는 `androidApp/build/outputs/bundle/release/androidApp-release.aab`다.
+
+`verifyReleaseBundle`은 AAB를 만들어 서명한 뒤 그 파일을 다시 읽는다. 모든 파일이 업로드 키로 서명됐는지, 패키지 이름과 `versionName`, `versionCode`가 `release` 빌드의 값과 같은지 확인하고, 하나라도 다르면 실패한다. `bundleRelease`는 같은 AAB를 만들지만 이 확인을 하지 않는다.
+
+### 키가 없거나 틀릴 때
+
+두 태스크는 앱 모듈을 컴파일하기 전에 `checkUploadKey`로 키를 열어 본다. 값이 빠졌거나 키가 열리지 않으면 종료 코드 1로 끝나고 새 AAB를 만들지 않는다. 디버그 키나 무서명으로 대신하지 않는다. 오류에는 고칠 환경 변수의 이름만 나오고 값은 나오지 않는다. 전에 만든 AAB는 같은 자리에 남아 있으므로, 실패한 뒤에 그 파일을 올리지 않는다.
+
+APK에는 키가 필요 없다. `assembleDebug`([설치용 APK](supabase-hosted.md#설치용-apk))와 `assembleRelease`(서명 없는 RC APK)는 키 없이 빌드된다. 네 값을 모두 넘기면 `assembleRelease`도 `checkUploadKey`를 거쳐 업로드 키로 서명한 APK를 만든다.
+
+### 테스트
+
+`python3 scripts/play_bundle_test.py`. 일회용 키를 임시 디렉터리에 만들어 위의 성공과 실패를 실제 빌드로 확인하고, 빌드 로그에 환경 변수로 넘긴 값이 없는지 본다. JDK 17 이상과 Android SDK가 필요하다. `androidApp-release.aab`는 일회용 키로 다시 만들고 끝날 때 지우므로, 올릴 AAB가 그 자리에 있으면 먼저 옮긴다. 마지막 줄이 `ALL PASS`이고, 실패가 있으면 exit 1이다. CI에서는 실행하지 않는다.
 
 ## `GH_PAT` secret
 
