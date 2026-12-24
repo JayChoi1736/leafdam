@@ -5,6 +5,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.ComposeTestRule
@@ -71,6 +72,15 @@ private fun ComposeTestRule.isWhole(tag: String): Boolean =
 internal fun ComposeTestRule.awaitWhole(tag: String) {
     awaitTag(tag)
     waitUntil("all of '$tag' on the screen", 10_000) { isWhole(tag) }
+}
+
+/** Waits until the lower edge of the field tagged [tag] is in sight: the cursor is there after typing. */
+internal fun ComposeTestRule.awaitEnd(tag: String) {
+    waitUntil("the end of '$tag' on the screen", 10_000) {
+        val field = onNodeWithTag(tag).fetchSemanticsNode()
+        val seen = field.boundsInWindow
+        seen.height > 0 && seen.bottom >= field.positionInWindow.y + field.size.height - 1
+    }
 }
 
 /** Waits until the keyboard is open and everything tagged [tags] is whole on the screen above it. */
@@ -188,6 +198,46 @@ class SmallScreenTest {
             compose.tap("add-growth")
             compose.tap("save")
             compose.awaitAboveKeyboard(app, "growth-memo", "growth-memo-error", "save")
+        }
+    }
+
+    @Test
+    fun aGrowthFormOpensInItsMemoAndMovesTheCursorNoMoreAfterThat() = onSmallScreen {
+        launched { app ->
+            fun chooseADayAndNoPhoto(day: Long) {
+                compose.pickDay("growth-date", day)
+                compose.tap("pick-photo")
+                compose.tap("sheet-close")
+                compose.awaitGone("photo-sheet")
+            }
+            compose.addPlant("몬스테라")
+            compose.openPlant(1)
+            compose.tap("add-growth")
+            compose.awaitAboveKeyboard(app, "growth-memo", "save")
+            compose.onNodeWithTag("growth-memo").assertIsFocused().performTextInput("새 잎")
+
+            // Back in the memo, which may be out of sight below the pickers; more lines than fit above the keyboard.
+            chooseADayAndNoPhoto(TODAY - 1)
+            val memo = "새 잎" + "\n물 300ml".repeat(12)
+            compose.onNodeWithTag("growth-memo").assertIsFocused().performTextInput(memo.removePrefix("새 잎"))
+            compose.awaitEnd("growth-memo")
+            compose.awaitAboveKeyboard(app, "save")
+
+            app.recreate()
+            compose.awaitTag("growth-memo")
+            compose.waitForIdle()
+            compose.onNodeWithTag("growth-memo").assertIsNotFocused()
+            chooseADayAndNoPhoto(TODAY - 2)
+            compose.onNodeWithTag("growth-memo").assertIsNotFocused().assertTextEquals(memo)
+            compose.tap("save")
+
+            compose.awaitText("growth-0", "1월 10일")
+            compose.tap("growth-0")
+            compose.awaitAboveKeyboard(app, "save")
+            compose.awaitEnd("growth-memo")
+            compose.onNodeWithTag("growth-memo").assertIsFocused().performTextInput(", 끝")
+            compose.tap("save")
+            compose.awaitText("growth-0", "$memo, 끝")
         }
     }
 
