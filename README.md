@@ -11,6 +11,8 @@ PR CI 검사와 명령: [docs/ci.md](docs/ci.md)
 
 계정별 로컬 구획과 계정 전환·로그아웃: [docs/account-partition.md](docs/account-partition.md)
 
+ChatGPT 연결과 증상 살펴보기, 가짜 OpenAI 서버: [docs/chatgpt-symptom.md](docs/chatgpt-symptom.md)
+
 개인정보 처리방침(공개 전 초안, 브라우저로 연다): [docs/privacy-policy.html](docs/privacy-policy.html)
 
 ## 라이선스
