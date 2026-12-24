@@ -90,8 +90,19 @@ with tempfile.TemporaryDirectory(prefix="leafdam-public-pages-") as directory:
         checks.check(f"an address that is {label} fails the build and names the setting",
                      done.returncode != 0 and "LEAFDAM_CONTACT_EMAIL is not set" in done.stderr, done)
         checks.check(f"an address that is {label} leaves no output", not out.exists())
+    longest_local, longest_label = "a" * 64, "b" * 63
+    for address in ("qa+leafdam@example.org", "first.last@mail-1.example.co.kr",
+                    f"{longest_local}@{longest_label}.example.org"):
+        done = build(address)
+        checks.check(f"the address {address} is accepted",
+                     done.returncode == 0
+                     and f"mailto:{address}?" in (out / "withdrawal-request.html").read_text(encoding="utf-8"), done)
     for address in ("not-an-address", "a@example", "a@example.com?cc=b@example.com", "a@example.com,b@example.com",
-                    '"><script>@example.com', "{{LEAFDAM_CONTACT_EMAIL}}"):
+                    '"><script>@example.com', "{{LEAFDAM_CONTACT_EMAIL}}",
+                    "qa..withdrawal@example.org", ".qa@example.org", "qa.@example.org", "qa@example..org",
+                    "qa@.example.org", "qa@example.org.", "qa@-example.org", "qa@example-.org", "qa@example.-org",
+                    "qa@example.org-", "qa@192.0.2.1", f"{longest_local}a@example.org",
+                    f"qa@{longest_label}b.example.org", "qa@" + "example." * 32 + "org"):
         build(ADDRESS)
         done = build(address)
         checks.check(f"the address {address} is refused",
