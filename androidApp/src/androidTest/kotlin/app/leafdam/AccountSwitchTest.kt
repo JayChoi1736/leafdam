@@ -1,16 +1,10 @@
 package app.leafdam
 
 import android.system.Os
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
-import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextClearance
-import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import app.leafdam.auth.AuthProblem
@@ -45,6 +39,7 @@ import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.time.Instant
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
 import org.junit.After
@@ -59,7 +54,9 @@ private const val USER_A = "11111111-1111-1111-1111-111111111111"
 private const val USER_B = "22222222-2222-2222-2222-222222222222"
 private const val EMAIL_A = "a@leafdam.test"
 private const val EMAIL_B = "b@leafdam.test"
+private const val PASSWORD = "local-only-pw"
 private const val WRONG_PASSWORD = "wrong-password"
+private val TODAY = LocalDate.parse("2027-01-12").toEpochDays()
 
 /**
  * Two accounts on one device through the real activity and Room file (docs/account-partition.md):
@@ -103,6 +100,10 @@ class AccountSwitchTest {
         return "$header.$payload.c2ln"
     }
 
+    /** Holds the answer to a sign-out while set. */
+    @Volatile
+    private var logoutGate: CompletableDeferred<Unit>? = null
+
     /** Every delete-account request: the Authorization header it carried. */
     private val deletions = CopyOnWriteArrayList<String?>()
 
@@ -113,7 +114,10 @@ class AccountSwitchTest {
     private val fakeServer = MockEngine { request ->
         val body = (request.body as? OutgoingContent.ByteArrayContent)?.bytes()?.decodeToString().orEmpty()
         when {
-            request.url.encodedPath.endsWith("/logout") -> respond("", HttpStatusCode.NoContent)
+            request.url.encodedPath.endsWith("/logout") -> {
+                logoutGate?.await()
+                respond("", HttpStatusCode.NoContent)
+            }
             request.url.encodedPath.endsWith("/functions/v1/delete-account") -> {
                 deletions += request.headers[HttpHeaders.Authorization]
                 respond("""{"status":"deleted"}""", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
@@ -184,74 +188,43 @@ class AccountSwitchTest {
         launch()
     }
 
-    private fun tap(tag: String) {
-        awaitTag(tag)
-        compose.onNodeWithTag(tag).performScrollTo().performClick()
-    }
-
-    private fun type(tag: String, text: String) {
-        awaitTag(tag)
-        compose.onNodeWithTag(tag).performScrollTo().performTextClearance()
-        compose.onNodeWithTag(tag).performTextInput(text)
-    }
-
-    private fun awaitTag(tag: String) {
-        compose.waitUntil(10_000) { compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
-    }
-
-    private fun awaitNoTag(tag: String) {
-        compose.waitUntil(10_000) { compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isEmpty() }
-    }
-
-    private fun awaitText(tag: String, expected: String) {
-        compose.waitUntil(10_000) {
-            compose.onAllNodesWithTag(tag).fetchSemanticsNodes().any { node ->
-                node.config.getOrNull(SemanticsProperties.Text)?.joinToString("") == expected
-            }
-        }
-    }
-
     private fun addPlant(name: String, expectedId: Long) {
-        tap("add-plant")
-        type("plant-name", name)
-        tap("save")
-        awaitTag("plant-item-$expectedId")
+        compose.addPlant(name)
+        compose.awaitTag("plant-item-$expectedId")
     }
 
     private fun activePartition(): Partition =
         kotlinx.coroutines.runBlocking { AccountPartitions(LeafdamEnvironment.database(context)).active() }
 
-    /** From home: signs in and waits until the device shows that account's partition. */
+    /** Signs in from 설정 and waits until the device shows that account's partition. */
     private fun signIn(email: String) {
-        tap("open-account")
-        type("account-email-input", email)
-        type("account-password", "local-only-pw")
-        tap("sign-in")
-        awaitText("account-summary", "로그인: $email")
+        compose.openAccount()
+        compose.typeAccount(email, PASSWORD)
+        compose.submitSignIn()
         val userId = mapOf(EMAIL_A to USER_A, EMAIL_B to USER_B).getValue(email)
         compose.waitUntil(10_000) { activePartition() == Partition.Account(userId) }
+        compose.awaitSignedIn(email)
     }
 
-    /** From home: signs out with nothing waiting and goes back to home. */
+    /** Signs out from 설정 with nothing waiting; no plant is shown after that. */
     private fun signOut() {
-        tap("open-account")
-        tap("sign-out")
-        awaitText("account-message", MESSAGE_SIGNED_OUT)
+        compose.openAccount()
+        compose.tap("sign-out")
+        compose.awaitText("account-message", MESSAGE_SIGNED_OUT)
         assertEquals(Partition.Guest, activePartition())
-        tap("back")
-        assertHomeShows()
+        compose.tap("back")
+        compose.awaitSignedOut()
+        assertPlantsShown()
     }
 
-    private fun shownPlants(): Set<Long> =
-        (1L..3L).filter { compose.onAllNodesWithTag("plant-item-$it").fetchSemanticsNodes().isNotEmpty() }.toSet()
+    private fun shownPlants(): Set<Long> = (1L..3L).filter { compose.isShown("plant-item-$it") }.toSet()
 
-    /** Waits until home has loaded and shows exactly these plants (by id), then checks it stays so. */
-    private fun assertHomeShows(vararg plantIds: Long) {
+    /** Waits until 내 식물 has loaded and shows exactly these plants (by id), then checks it stays so. */
+    private fun assertPlantsShown(vararg plantIds: Long) {
         val expected = plantIds.toSet()
+        compose.openTab(Tab.PLANTS)
         compose.waitUntil(10_000) {
-            val loaded = compose.onAllNodesWithTag("add-plant").fetchSemanticsNodes().isNotEmpty() &&
-                (expected.isNotEmpty() || compose.onAllNodesWithTag("plants-empty").fetchSemanticsNodes().isNotEmpty())
-            loaded && shownPlants() == expected
+            compose.isShown("add-plant") && (expected.isNotEmpty() || compose.isShown("plants-empty")) && shownPlants() == expected
         }
         compose.waitForIdle()
         assertEquals(expected, shownPlants())
@@ -268,42 +241,95 @@ class AccountSwitchTest {
         addPlant("고무나무", 1) // before any sign-in
 
         signIn(EMAIL_A)
-        assertHomeShows(1) // A takes over what was made before signing in
+        assertPlantsShown(1) // A takes over what was made before signing in
         addPlant("몬스테라", 2)
-        tap("plant-item-2")
-        tap("edit-schedule")
-        type("schedule-interval", "3")
-        type("schedule-next-in", "0")
-        tap("save")
-        tap("back")
-        tap("done-2") // watering history for A's plant
-        awaitTag("action-message")
-        awaitTag("today-empty")
+        compose.setWatering(2, 3, TODAY)
+        compose.openTab(Tab.TODAY)
+        compose.tap("done-2") // watering history for A's plant
+        compose.awaitText("snackbar", "몬스테라 물주기를 완료했어요. 다음 물주기는 1월 15일이에요.")
+        compose.awaitText("today-empty", "오늘 할 일이 없어요.")
 
         signOut()
-        assertHomeShows()
-        compose.onNodeWithTag("today-empty").assertExists()
-        compose.onNodeWithTag("open-account").assertTextEquals("로그인 · 가입")
+        compose.openTab(Tab.TODAY)
+        compose.awaitText("today-empty", "아직 식물이 없어요.")
 
         signIn(EMAIL_B)
-        assertHomeShows()
-        compose.onNodeWithTag("today-empty").assertExists()
+        assertPlantsShown()
+        compose.openTab(Tab.TODAY)
+        compose.awaitText("today-empty", "아직 식물이 없어요.")
         addPlant("스투키", 3)
-        assertHomeShows(3)
+        assertPlantsShown(3)
         signOut()
 
         signIn(EMAIL_A)
-        assertHomeShows(1, 2)
-        tap("plant-item-2")
-        awaitText("detail-name", "몬스테라")
-        awaitTag("history-0")
-        tap("back")
+        assertPlantsShown(1, 2)
+        compose.openPlant(2)
+        compose.awaitText("detail-name", "몬스테라")
+        compose.awaitTag("history-0")
+        compose.tap("back")
 
         // A restart restores A's session and opens on A's records, never B's.
         restart()
-        awaitText("account-summary", "로그인: $EMAIL_A")
-        assertHomeShows(1, 2)
+        compose.awaitSignedIn(EMAIL_A)
+        assertPlantsShown(1, 2)
         assertEverySendUsedItsOwnSession()
+    }
+
+    /** The draft on screen is the guest's; by the time the new activity draws, account A's records are shown. */
+    @Test
+    fun aSwitchWhileTheActivityIsMadeAnewLeavesNoDraftOfTheLastPartition() {
+        launch()
+        compose.openTab(Tab.PLANTS)
+        compose.tap("add-plant")
+        compose.type("plant-name", "손님 식물")
+        scenario!!.onActivity { activity ->
+            activity.recreate()
+            kotlinx.coroutines.runBlocking { AccountPartitions(LeafdamEnvironment.database(context)).show(Partition.Account(USER_A)) }
+        }
+        compose.awaitTag("today-date")
+        assertPlantsShown()
+        compose.tap("add-plant")
+        assertEquals(listOf(""), compose.textsOf("plant-name"))
+    }
+
+    /** The account screen closes by itself after signing in, back to where it was opened, also once A's records are shown. */
+    @Test
+    fun signingInFromSettingsLeadsBackToSettings() {
+        launch()
+        compose.openAccount()
+        compose.typeAccount(EMAIL_A, PASSWORD)
+        compose.submitSignIn()
+        compose.waitUntil(10_000) { activePartition() == Partition.Account(USER_A) }
+        // The switch reaches the screens a moment after the database.
+        val settled = System.currentTimeMillis() + 1_000
+        compose.waitUntil(5_000) { System.currentTimeMillis() > settled }
+        compose.onNodeWithTag("tab-settings").assertIsSelected()
+        compose.awaitText("open-account", EMAIL_A)
+    }
+
+    @Test
+    fun signingOutEndsTheSessionAlsoWhenTheScreenIsLeftMeanwhile() {
+        launch()
+        signIn(EMAIL_A)
+        addPlant("몬스테라", 1)
+        val gate = CompletableDeferred<Unit>()
+        logoutGate = gate
+        compose.openAccount()
+        compose.tap("sign-out")
+        compose.waitUntil(10_000) { activePartition() == Partition.Guest }
+        compose.tap("back")
+        compose.mainClock.advanceTimeBy(1_000)
+        assertTrue("back waits for the sign-out", compose.isShown("back"))
+
+        scenario!!.recreate()
+        gate.complete(Unit)
+        compose.awaitTag("sign-in")
+        compose.tap("back")
+        compose.awaitSignedOut()
+        assertPlantsShown()
+        restart()
+        compose.awaitSignedOut()
+        assertPlantsShown()
     }
 
     @Test
@@ -314,53 +340,54 @@ class AccountSwitchTest {
         addPlant("몬스테라", 1)
 
         // ACC-04: the count is shown before anything happens, and syncing first is the main action.
-        tap("open-account")
-        tap("sign-out")
-        awaitText("unsent-notice", unsentNotice(3))
+        compose.openAccount()
+        compose.tap("sign-out")
+        compose.awaitText("unsent-notice", unsentNotice(3))
         compose.onNodeWithTag("sign-out-anyway-note").assertTextEquals(NOTE_SIGN_OUT_ANYWAY)
         val sync = compose.onNodeWithTag("sync-then-sign-out").fetchSemanticsNode().boundsInRoot.top
         val anyway = compose.onNodeWithTag("sign-out-anyway").fetchSemanticsNode().boundsInRoot.top
         assertTrue("동기화 후 로그아웃 comes first", sync < anyway)
 
         // (a) Offline: nothing could be sent, so A stays signed in with its records.
-        tap("sync-then-sign-out")
-        awaitText("account-message", unsentLeftMessage(3))
+        compose.tap("sync-then-sign-out")
+        compose.awaitText("account-message", unsentLeftMessage(3))
         compose.onNodeWithTag("account-email").assertTextEquals(EMAIL_A)
         assertEquals(USER_A to USER_A, unsent.sends.last())
-        tap("sign-out-cancel")
-        awaitTag("sign-out")
+        compose.tap("sign-out-cancel")
+        compose.awaitTag("sign-out")
 
         // (b) Signing out anyway keeps A's 3 changes on this device, out of sight.
-        tap("sign-out")
-        tap("sign-out-anyway")
-        awaitText("account-message", MESSAGE_SIGNED_OUT)
-        tap("back")
-        assertHomeShows()
+        compose.tap("sign-out")
+        compose.tap("sign-out-anyway")
+        compose.awaitText("account-message", MESSAGE_SIGNED_OUT)
+        compose.tap("back")
+        compose.awaitSignedOut()
+        assertPlantsShown()
         assertEquals(3, unsent.waiting[USER_A])
 
         // B signs in and out: nothing of A is shown or sent with B's session; B had nothing waiting, so no question.
         unsent.online = true
         signIn(EMAIL_B)
-        assertHomeShows()
+        assertPlantsShown()
         signOut()
         assertEquals(3, unsent.waiting[USER_A])
         assertTrue(unsent.sends.none { it.first == USER_A && it.second != USER_A })
 
         // A signs in again: A's records are back and A's changes go out with A's session (ACC-06).
         signIn(EMAIL_A)
-        assertHomeShows(1)
+        assertPlantsShown(1)
         compose.waitUntil(10_000) { unsent.waiting[USER_A] == 0 }
         assertEverySendUsedItsOwnSession()
 
         // With a connection "동기화 후 로그아웃" sends and then signs out.
         unsent.waiting[USER_A] = 2
-        tap("open-account")
-        tap("sign-out")
-        awaitText("unsent-notice", unsentNotice(2))
-        tap("sync-then-sign-out")
-        awaitText("account-message", MESSAGE_SIGNED_OUT)
+        compose.openAccount()
+        compose.tap("sign-out")
+        compose.awaitText("unsent-notice", unsentNotice(2))
+        compose.tap("sync-then-sign-out")
+        compose.awaitText("account-message", MESSAGE_SIGNED_OUT)
         assertEquals(0, unsent.waiting[USER_A])
-        awaitNoTag("sign-out")
+        compose.awaitGone("sign-out")
         assertEverySendUsedItsOwnSession()
     }
 
@@ -381,48 +408,50 @@ class AccountSwitchTest {
         assertEquals(1, localRowsOf(context, USER_A).first)
         assertTrue("A has changes waiting", localRowsOf(context, USER_A).second > 0)
 
-        tap("open-account")
-        tap("withdraw-open")
-        awaitText("withdraw-warning", WITHDRAW_WARNING)
-        type("withdraw-password", WRONG_PASSWORD)
-        tap("withdraw-confirm")
-        awaitText("account-message", withdrawProblemMessage(AuthProblem.WrongCredentials, EMAIL_A))
+        compose.openAccount()
+        compose.tap("withdraw-open")
+        compose.awaitText("withdraw-warning", WITHDRAW_WARNING)
+        compose.type("withdraw-password", WRONG_PASSWORD)
+        compose.tap("withdraw-confirm")
+        compose.awaitText("account-message", withdrawProblemMessage(AuthProblem.WrongCredentials, EMAIL_A))
         assertEquals("nothing was asked to be deleted", emptyList<String?>(), deletions.toList())
         compose.onNodeWithTag("account-email").assertTextEquals(EMAIL_A)
-        tap("withdraw-cancel")
-        awaitNoTag("withdraw-confirm")
-        awaitTag("sign-out")
+        compose.tap("withdraw-cancel")
+        compose.awaitGone("withdraw-confirm")
+        compose.awaitTag("sign-out")
         assertEquals(1, localRowsOf(context, USER_A).first)
 
-        tap("withdraw-open")
-        type("withdraw-password", "local-only-pw")
-        tap("withdraw-confirm")
-        awaitText("account-deleted", deletedMessage(ReauthAccount(USER_A, EMAIL_A)))
+        compose.tap("withdraw-open")
+        compose.type("withdraw-password", PASSWORD)
+        compose.tap("withdraw-confirm")
+        compose.awaitText("account-deleted", deletedMessage(ReauthAccount(USER_A, EMAIL_A)))
         assertEquals(listOf<String?>("Bearer ${jwt(USER_A)}"), deletions.toList())
         compose.waitUntil(10_000) { localRowsOf(context, USER_A) == (0 to 0) }
         assertEquals(Partition.Guest, activePartition())
         assertEquals("B's plant stays", 1, localRowsOf(context, USER_B).first)
 
-        // Until it is acknowledged the notice stays, also on home after a restart.
+        // Until it is acknowledged the notice stays, also on 오늘 after a restart.
         restart()
-        awaitText("account-deleted-notice", deletedMessage(ReauthAccount(USER_A, EMAIL_A)))
-        assertHomeShows()
-        tap("deleted-ack")
-        awaitText("open-account", "로그인 · 가입")
-        awaitNoTag("account-deleted-notice")
+        compose.awaitText("account-deleted-notice", deletedMessage(ReauthAccount(USER_A, EMAIL_A)))
+        assertPlantsShown()
+        compose.openTab(Tab.TODAY)
+        compose.tap("deleted-ack")
+        compose.awaitGone("account-deleted-notice")
+        compose.awaitSignedOut()
+        compose.onNodeWithTag("account-deleted-notice").assertDoesNotExist()
         restart()
-        awaitText("open-account", "로그인 · 가입")
-        assertHomeShows()
+        compose.awaitSignedOut()
+        assertPlantsShown()
 
         signIn(EMAIL_B)
-        assertHomeShows(1)
+        assertPlantsShown(1)
         assertEquals(listOf<String?>("Bearer ${jwt(USER_A)}"), deletions.toList())
     }
 
     /**
      * ACC-08: storage refuses to delete a photo file of the deleted account (the app's photo folder
      * is read-only for a while). "확인" then keeps the notice and says the files are not all gone,
-     * on the account screen and on home after a restart, while the account's records stay out of
+     * on the account screen and on 오늘 after a restart, while the account's records stay out of
      * sight. Once storage lets go, the next start deletes the file and then the records, and "확인"
      * signs the device out.
      */
@@ -438,20 +467,19 @@ class AccountSwitchTest {
         val now = Instant.parse("2027-01-11T23:00:00Z").toEpochMilliseconds()
         kotlinx.coroutines.runBlocking {
             val photo = GrowthPhoto("p-a", "content://media/external/images/media/1", "image/png", 3, now)
-            val day = LocalDate.parse("2027-01-12").toEpochDays()
-            assertTrue(GrowthRepository(LeafdamEnvironment.database(context)).save("g-a", 1, day, "사진", photo, now) is GrowthSaveResult.Saved)
+            assertTrue(GrowthRepository(LeafdamEnvironment.database(context)).save("g-a", 1, TODAY, "사진", photo, now) is GrowthSaveResult.Saved)
             assertTrue(AndroidGrowthPhotos(context).store("p-a", byteArrayOf(1, 2, 3)))
         }
         try {
             Os.chmod(kept.path, READ_ONLY_DIR)
             assertFalse("storage refuses to delete files in the folder", File(kept, "p-a").delete())
-            tap("open-account")
-            tap("withdraw-open")
-            type("withdraw-password", "local-only-pw")
-            tap("withdraw-confirm")
-            awaitText("account-deleted", notice)
-            tap("deleted-ack")
-            awaitText("deleted-files-left", MESSAGE_DELETED_FILES_LEFT)
+            compose.openAccount()
+            compose.tap("withdraw-open")
+            compose.type("withdraw-password", PASSWORD)
+            compose.tap("withdraw-confirm")
+            compose.awaitText("account-deleted", notice)
+            compose.tap("deleted-ack")
+            compose.awaitText("deleted-files-left", MESSAGE_DELETED_FILES_LEFT)
             compose.onNodeWithTag("account-deleted").assertExists()
             assertTrue("the refused file is still there", File(kept, "p-a").isFile)
             assertEquals("A's plant stays, out of sight", 1, localRowsOf(context, USER_A).first)
@@ -459,10 +487,11 @@ class AccountSwitchTest {
             assertEquals(Partition.Guest, activePartition())
 
             restart()
-            awaitText("account-deleted-notice", notice)
-            assertHomeShows()
-            tap("deleted-ack")
-            awaitText("deleted-files-left", MESSAGE_DELETED_FILES_LEFT)
+            compose.awaitText("account-deleted-notice", notice)
+            assertPlantsShown()
+            compose.openTab(Tab.TODAY)
+            compose.tap("deleted-ack")
+            compose.awaitText("deleted-files-left", MESSAGE_DELETED_FILES_LEFT)
             assertTrue(File(kept, "p-a").isFile)
             assertEquals(1, localRowsOf(context, USER_A).first)
 
@@ -471,11 +500,12 @@ class AccountSwitchTest {
             restart()
             compose.waitUntil(10_000) { !File(kept, "p-a").exists() && localRowsOf(context, USER_A) == (0 to 0) }
             assertEquals(0, countRows(context, "SELECT COUNT(*) FROM growth_photos"))
-            awaitText("account-deleted-notice", notice)
-            tap("deleted-ack")
-            awaitText("open-account", "로그인 · 가입")
-            awaitNoTag("account-deleted-notice")
-            assertHomeShows()
+            compose.awaitText("account-deleted-notice", notice)
+            compose.tap("deleted-ack")
+            compose.awaitGone("account-deleted-notice")
+            compose.awaitSignedOut()
+            compose.onNodeWithTag("account-deleted-notice").assertDoesNotExist()
+            assertPlantsShown()
             assertEquals(listOf<String?>("Bearer ${jwt(USER_A)}"), deletions.toList())
         } finally {
             if (kept.exists()) Os.chmod(kept.path, WRITABLE_DIR)

@@ -8,16 +8,9 @@ import android.graphics.Bitmap
 import android.net.ConnectivityManager
 import android.net.Uri
 import android.provider.MediaStore
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
-import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextClearance
-import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.Lifecycle
 import androidx.room.Room
 import androidx.room.useReaderConnection
@@ -239,46 +232,6 @@ class MvpLocalSupabaseTest {
         return uri
     }
 
-    private fun tap(tag: String) {
-        awaitTag(tag)
-        compose.onNodeWithTag(tag).performScrollTo().performClick()
-    }
-
-    private fun type(tag: String, text: String) {
-        awaitTag(tag)
-        compose.onNodeWithTag(tag).performScrollTo().performTextClearance()
-        compose.onNodeWithTag(tag).performTextInput(text)
-    }
-
-    private fun awaitTag(tag: String, timeout: Long = 20_000) {
-        compose.waitUntil("a node tagged '$tag'", timeout) {
-            compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
-        }
-    }
-
-    private fun awaitNoTag(tag: String, timeout: Long = 20_000) {
-        compose.waitUntil("no node tagged '$tag'", timeout) {
-            compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isEmpty()
-        }
-    }
-
-    /** Texts under [tag]; a card's texts are merged into its node. */
-    private fun texts(tag: String): List<String> =
-        compose.onAllNodesWithTag(tag).fetchSemanticsNodes().map { node ->
-            node.config.getOrNull(SemanticsProperties.Text)?.joinToString(" | ").orEmpty()
-        } + compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().map { node ->
-            node.config.getOrNull(SemanticsProperties.Text)?.joinToString(" | ").orEmpty()
-        }
-
-    /** Waits for [tag] to read [expected]; on timeout says what it read. */
-    private fun awaitText(tag: String, expected: String, timeout: Long = 20_000) {
-        try {
-            compose.waitUntil(timeout) { texts(tag).any { expected in it } }
-        } catch (e: androidx.compose.ui.test.ComposeTimeoutException) {
-            throw AssertionError("$tag: expected '$expected', found ${texts(tag)}", e)
-        }
-    }
-
     /** Leaves the app and comes back: the app sends what waits, reads the server and fetches missing photos. */
     private fun leaveAndReturn() {
         scenario!!.moveToState(Lifecycle.State.CREATED)
@@ -286,7 +239,7 @@ class MvpLocalSupabaseTest {
     }
 
     /** Every growth record card on the plant screen, as one text. */
-    private fun growthTexts(): String = (0..9).flatMap { texts("growth-$it") }.joinToString(" / ")
+    private fun growthTexts(): String = (0..9).flatMap { compose.textsOf("growth-$it") }.joinToString(" / ")
 
     /** How many rows of each kind ("plant", "event", ...) [rows] has. */
     private fun kinds(rows: List<String>): Map<String, Int> = rows.groupingBy { it.substringBefore(' ') }.eachCount().toSortedMap()
@@ -301,27 +254,11 @@ class MvpLocalSupabaseTest {
         return Triple(email, token, id)
     }
 
-    private fun signInOnTheApp(email: String, userId: String) {
-        tap("open-account")
-        type("account-email-input", email)
-        type("account-password", password)
-        tap("sign-in")
-        awaitText("account-summary", "로그인: $email")
-        compose.waitUntil(20_000) { runBlocking { AccountPartitions(LeafdamEnvironment.database(context)).active() } == Partition.Account(userId) }
-    }
-
     private fun addPlantWithScheduleDueToday(name: String, interval: Int) {
-        tap("add-plant")
-        type("plant-name", name)
-        tap("save")
-        tap("plant-item-1")
-        tap("edit-schedule")
-        type("schedule-interval", "$interval")
-        type("schedule-next-in", "0")
-        tap("save")
-        awaitTag("detail-next-due")
-        listOf("sync-detail-plant", "sync-schedule").forEach { awaitNoTag(it, 60_000) }
-        tap("back")
+        compose.addPlant(name)
+        compose.setWatering(1, interval, today())
+        compose.awaitTag("detail-next-due", 20_000)
+        listOf("sync-detail-plant", "sync-schedule").forEach { compose.awaitGone(it, 60_000) }
     }
 
     private fun today(): Long = java.time.LocalDate.now().toEpochDay()
@@ -409,19 +346,21 @@ class MvpLocalSupabaseTest {
 
         // Device X, the app: a plant due today, watered, and a growth note with a photo; all sent.
         scenario = ActivityScenario.launch(MainActivity::class.java)
-        signInOnTheApp(email, userA)
+        compose.signInAs(email, password, userA)
         addPlantWithScheduleDueToday("몬스테라", 7)
-        tap("done-1")
-        awaitTag("today-empty")
-        tap("plant-item-1")
-        tap("add-growth")
-        type("growth-memo", "새 잎")
+        compose.openTab(Tab.TODAY)
+        compose.tap("done-1")
+        compose.awaitTag("today-empty", 20_000)
+        compose.openPlant(1)
+        compose.tap("add-growth")
+        compose.type("growth-memo", "새 잎")
         picker.answer = Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().setData(insertImage(android.graphics.Color.GREEN)))
-        tap("pick-photo")
-        awaitTag("growth-form-photo")
-        tap("save")
-        awaitTag("growth-photo-0")
-        listOf("sync-detail-plant", "sync-schedule", "sync-history-0", "sync-growth-0", "photo-sync-0").forEach { awaitNoTag(it, 60_000) }
+        compose.tap("pick-photo")
+        compose.tap("photo-gallery")
+        compose.awaitTag("growth-form-photo", 20_000)
+        compose.tap("save")
+        compose.awaitTag("growth-photo-0", 20_000)
+        listOf("sync-detail-plant", "sync-schedule", "sync-history-0", "sync-growth-0", "photo-sync-0").forEach { compose.awaitGone(it, 60_000) }
         val fromX = serverRows(token)
         assertEquals("plant, schedule, watering, note, photo", 5, fromX.size)
         assertEquals(fromX, appRows(userA))
@@ -452,14 +391,14 @@ class MvpLocalSupabaseTest {
 
         // X comes back to the app: Y's note and photo on the plant it shows, Y's plant and watering on the list.
         leaveAndReturn()
-        listOf("growth-photo-0", "growth-photo-1").forEach { awaitTag(it, 60_000) } // "-missing" until the file came
+        listOf("growth-photo-0", "growth-photo-1").forEach { compose.awaitTag(it, 60_000) } // "-missing" until the file came
         val notes = growthTexts()
         assertTrue(notes, "분갈이" in notes && "새 잎" in notes)
-        tap("back")
-        awaitText("plant-item-2", "스투키")
-        tap("plant-item-2")
-        awaitText("history-0", "완료")
-        tap("back")
+        compose.tap("back")
+        compose.awaitText("plant-item-2", "스투키", 20_000)
+        compose.tap("plant-item-2")
+        compose.awaitText("history-0", "완료", 20_000)
+        compose.tap("back")
 
         // X, Y and the server hold the same ten rows, nothing twice, both photos byte for byte.
         val everywhere = serverRows(token)
@@ -473,7 +412,7 @@ class MvpLocalSupabaseTest {
     fun changesOnBothDevicesWhileXIsOfflineMeetOnceAfterAFailedSendGoesAgain() {
         val (email, token, userA) = newAccount("mvp-offline")
         scenario = ActivityScenario.launch(MainActivity::class.java)
-        signInOnTheApp(email, userA)
+        compose.signInAs(email, password, userA)
         addPlantWithScheduleDueToday("몬스테라", 3)
         val y = Device(deviceFile).also { device = it }
         runBlocking {
@@ -484,18 +423,19 @@ class MvpLocalSupabaseTest {
         // The network goes. X completes today's watering, changes the plant and writes a note;
         // Y adds a plant and a note on the same plant. Nothing leaves either device.
         airplaneMode(true)
-        tap("done-1")
-        awaitTag("today-empty")
-        tap("plant-item-1")
-        awaitText("sync-history-0", syncLabel(SyncState.WAITING))
-        tap("edit-plant")
-        type("plant-location", "창가")
-        tap("save")
-        awaitText("sync-detail-plant", syncLabel(SyncState.WAITING))
-        tap("add-growth")
-        type("growth-memo", "오프라인 메모")
-        tap("save")
-        awaitText("sync-growth-0", syncLabel(SyncState.WAITING))
+        compose.openTab(Tab.TODAY)
+        compose.tap("done-1")
+        compose.awaitTag("today-empty", 20_000)
+        compose.openPlant(1)
+        compose.awaitText("sync-history-0", syncLabel(SyncState.WAITING), 20_000)
+        compose.tap("edit-plant")
+        compose.type("plant-location", "창가")
+        compose.tap("save")
+        compose.awaitText("sync-detail-plant", syncLabel(SyncState.WAITING), 20_000)
+        compose.tap("add-growth")
+        compose.type("growth-memo", "오프라인 메모")
+        compose.tap("save")
+        compose.awaitText("sync-growth-0", syncLabel(SyncState.WAITING), 20_000)
         runBlocking {
             val monstera = PlantRepository(y.db).getAll().single()
             PlantRepository(y.db).add("스투키")
@@ -507,22 +447,22 @@ class MvpLocalSupabaseTest {
         // The network is back. X's first watering write is refused (503); X shows it failed and sends it again by itself.
         refuseNextCareEvent = true
         airplaneMode(false)
-        awaitText("sync-history-0", syncLabel(SyncState.FAILED), 60_000)
+        compose.awaitText("sync-history-0", syncLabel(SyncState.FAILED), 60_000)
         runBlocking { assertEquals(0, y.queue.send(userA)) }
-        awaitNoTag("sync-history-0", 60_000)
-        listOf("sync-detail-plant", "sync-growth-0", "sync-growth-1").forEach { awaitNoTag(it, 60_000) }
+        compose.awaitGone("sync-history-0", 60_000)
+        listOf("sync-detail-plant", "sync-growth-0", "sync-growth-1").forEach { compose.awaitGone(it, 60_000) }
         assertEquals(2, careEventWrites.size)
         assertEquals("the resend is the same request", careEventWrites[0].first, careEventWrites[1].first)
         assertEquals(listOf(503, 200), careEventWrites.map { it.second })
 
         // Each device reads the other's changes: X on coming back to the app, Y on its next pull.
         leaveAndReturn()
-        awaitText("detail-location", "창가")
-        awaitTag("growth-1", 60_000)
+        compose.awaitText("detail-location", "창가", 20_000)
+        compose.awaitTag("growth-1", 60_000)
         val notes = growthTexts()
         assertTrue(notes, "Y 메모" in notes && "오프라인 메모" in notes)
-        tap("back")
-        awaitText("plant-item-2", "스투키")
+        compose.tap("back")
+        compose.awaitText("plant-item-2", "스투키", 20_000)
         runBlocking { checkNotNull(y.queue.pull(userA)) }
 
         // Both devices and the server: two plants, one schedule, one watering, two notes.
@@ -538,39 +478,41 @@ class MvpLocalSupabaseTest {
     fun aWrongPasswordAndASignInWithoutConnectionSaySoAndKeepEveryRecord() {
         val (email, token, userA) = newAccount("mvp-login")
         scenario = ActivityScenario.launch(MainActivity::class.java)
-        tap("add-plant")
-        type("plant-name", "몬스테라")
-        tap("save")
-        awaitTag("plant-item-1")
+        compose.addPlant("몬스테라")
+        compose.awaitTag("plant-item-1", 20_000)
 
         // A wrong password: the server's refusal, in words; the address stays typed.
-        tap("open-account")
-        type("account-email-input", email)
-        type("account-password", "wrong-$password")
-        tap("sign-in")
-        awaitText("account-message", authProblemMessage(AuthProblem.WrongCredentials, "로그인"))
+        compose.openTab(Tab.SETTINGS)
+        compose.tap("open-account")
+        compose.type("account-email-input", email)
+        compose.type("account-password", "wrong-$password")
+        compose.tap("sign-in")
+        compose.awaitText("account-message", authProblemMessage(AuthProblem.WrongCredentials, "로그인"), 20_000)
         compose.onNodeWithTag("account-email-input").assertTextEquals(email)
 
         // No connection: said so, nothing stored, the record kept through a restart.
         airplaneMode(true)
-        type("account-password", password)
-        tap("sign-in")
-        awaitText("account-message", authProblemMessage(AuthProblem.Network, "로그인"))
-        tap("back")
-        awaitTag("plant-item-1")
+        compose.type("account-password", password)
+        compose.tap("sign-in")
+        compose.awaitText("account-message", authProblemMessage(AuthProblem.Network, "로그인"), 20_000)
+        compose.openTab(Tab.PLANTS)
+        compose.awaitTag("plant-item-1", 20_000)
         scenario?.close()
         LeafdamEnvironment.closeAccounts()
         LeafdamEnvironment.closeDatabase()
         scenario = ActivityScenario.launch(MainActivity::class.java)
-        awaitText("plant-item-1", "몬스테라")
-        awaitText("open-account", "로그인 · 가입")
+        compose.openTab(Tab.PLANTS)
+        compose.awaitText("plant-item-1", "몬스테라", 20_000)
+        compose.openTab(Tab.SETTINGS)
+        compose.awaitText("open-account", "로그인 · 가입", 20_000)
         assertEquals(emptyList<String>(), File(context.filesDir, SECRET_STORE_DIR).list()?.toList().orEmpty())
 
         // The connection is back: the sign-in goes through and the record reaches the server once (AB-1).
         airplaneMode(false)
-        signInOnTheApp(email, userA)
-        awaitText("plant-item-1", "몬스테라")
-        awaitNoTag("sync-plant-1", 60_000)
+        compose.signInAs(email, password, userA)
+        compose.openTab(Tab.PLANTS)
+        compose.awaitText("plant-item-1", "몬스테라", 20_000)
+        compose.awaitGone("sync-plant-1", 60_000)
         assertEquals(
             listOf("몬스테라"),
             LocalSupabase.ownRows(token).getJSONArray("plants").objects().map { it.getString("name") },

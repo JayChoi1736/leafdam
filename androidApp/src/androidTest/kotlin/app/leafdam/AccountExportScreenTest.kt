@@ -10,16 +10,9 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import android.view.accessibility.AccessibilityNodeInfo
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
-import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextClearance
-import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ActivityScenario
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
@@ -172,58 +165,32 @@ class AccountExportScreenTest {
         scenario = ActivityScenario.launch(MainActivity::class.java)
     }
 
-    private fun tap(tag: String) {
-        awaitTag(tag)
-        compose.onNodeWithTag(tag).performScrollTo().performClick()
-    }
-
-    private fun type(tag: String, text: String) {
-        awaitTag(tag)
-        compose.onNodeWithTag(tag).performScrollTo().performTextClearance()
-        compose.onNodeWithTag(tag).performTextInput(text)
-    }
-
-    private fun awaitTag(tag: String) {
-        compose.waitUntil(10_000) { compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
-    }
-
-    private fun texts(tag: String): List<String> =
-        compose.onAllNodesWithTag(tag).fetchSemanticsNodes().mapNotNull { it.config.getOrNull(SemanticsProperties.Text)?.joinToString("") }
-
-    private fun awaitText(tag: String, expected: String) {
-        try {
-            compose.waitUntil(10_000) { expected in texts(tag) }
-        } catch (e: Throwable) {
-            throw AssertionError("'$tag' never showed \"$expected\"; found ${texts(tag)}", e)
-        }
-    }
-
     private fun activePartition(): Partition = runBlocking { AccountPartitions(LeafdamEnvironment.database(context)).active() }
 
-    /** From home: signs in and waits until the device shows that account's partition. */
+    /** Signs in from 설정 and waits until the device shows that account's partition. */
     private fun signIn(email: String) {
-        tap("open-account")
-        type("account-email-input", email)
-        type("account-password", "local-only-pw")
-        tap("sign-in")
-        awaitText("account-summary", "로그인: $email")
+        compose.openAccount()
+        compose.typeAccount(email, "local-only-pw")
+        compose.submitSignIn()
         val userId = mapOf(EMAIL_A to USER_A, EMAIL_B to USER_B).getValue(email)
         compose.waitUntil(10_000) { activePartition() == Partition.Account(userId) }
+        compose.awaitSignedIn(email)
     }
 
-    /** From home: signs out and goes back to home. */
+    /** Signs out from 설정 and goes back there. */
     private fun signOut() {
-        tap("open-account")
-        tap("sign-out")
-        awaitText("account-message", MESSAGE_SIGNED_OUT)
-        tap("back")
-        awaitTag("add-plant")
+        compose.openAccount()
+        compose.tap("sign-out")
+        compose.awaitText("account-message", MESSAGE_SIGNED_OUT)
+        compose.tap("back")
+        compose.awaitSignedOut()
     }
 
-    /** Waits until home has loaded and shows exactly these plants (by id). */
-    private fun assertHomeShows(vararg plantIds: Long) {
-        fun shown() = (1L..3L).filter { compose.onAllNodesWithTag("plant-item-$it").fetchSemanticsNodes().isNotEmpty() }.toSet()
-        compose.waitUntil(10_000) { compose.onAllNodesWithTag("add-plant").fetchSemanticsNodes().isNotEmpty() && shown() == plantIds.toSet() }
+    /** Waits until 내 식물 has loaded and shows exactly these plants (by id). */
+    private fun assertPlantsShown(vararg plantIds: Long) {
+        fun shown() = (1L..3L).filter { compose.isShown("plant-item-$it") }.toSet()
+        compose.openTab(Tab.PLANTS)
+        compose.waitUntil(10_000) { compose.isShown("add-plant") && shown() == plantIds.toSet() }
         compose.waitForIdle()
         assertEquals(plantIds.toSet(), shown())
     }
@@ -267,10 +234,10 @@ class AccountExportScreenTest {
         val photoA = ByteArray(48) { (it * 3 + 1).toByte() }
         val photoB = ByteArray(48) { (250 - it * 5).toByte() }
         launch()
-        tap("open-account")
-        awaitTag("sign-in")
+        compose.openAccount()
+        compose.awaitTag("sign-in")
         compose.onNodeWithTag("export").assertDoesNotExist()
-        tap("back")
+        compose.tap("back")
 
         signIn(EMAIL_A)
         makeRecords("몬스테라", "a", photoA)
@@ -279,13 +246,13 @@ class AccountExportScreenTest {
         makeRecords("스투키", "b", photoB)
         signOut()
         signIn(EMAIL_A)
-        assertHomeShows(1)
+        assertPlantsShown(1)
 
         val target = newTarget()
         answer(target)
-        tap("open-account")
-        tap("export")
-        awaitText("account-message", "식물 1개, 사진 1장을 내보냈어요.")
+        compose.openAccount()
+        compose.tap("export")
+        compose.awaitText("account-message", "식물 1개, 사진 1장을 내보냈어요.")
         assertEquals(1, saver.launches.size)
         val intent = saver.launches.single()
         assertEquals(Intent.ACTION_CREATE_DOCUMENT, intent.action)
@@ -318,8 +285,8 @@ class AccountExportScreenTest {
             assertEquals(content.size.toLong(), file.getLong("byte_size"))
         }
 
-        tap("back")
-        assertHomeShows(1)
+        compose.tap("back")
+        assertPlantsShown(1)
     }
 
     @Test
@@ -328,8 +295,8 @@ class AccountExportScreenTest {
         signIn(EMAIL_A)
         makeRecords("몬스테라", "a", photoBytes = null)
         saver.answer = Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
-        tap("open-account")
-        tap("export")
+        compose.openAccount()
+        compose.tap("export")
         compose.waitUntil(5_000) { saver.launches.size == 1 }
         instrumentation.waitForIdleSync()
         compose.waitForIdle()
@@ -344,12 +311,12 @@ class AccountExportScreenTest {
         signIn(EMAIL_A)
         makeRecords("몬스테라", "a", photoBytes = null)
         answer(Uri.parse("content://app.leafdam.test.missing/export.zip"))
-        tap("open-account")
-        tap("export")
-        awaitText("account-message", MESSAGE_EXPORT_FAILED)
+        compose.openAccount()
+        compose.tap("export")
+        compose.awaitText("account-message", MESSAGE_EXPORT_FAILED)
         assertEquals(1, saver.launches.size)
-        tap("back")
-        assertHomeShows(1)
+        compose.tap("back")
+        assertPlantsShown(1)
     }
 
     private fun shell(command: String): ByteArray =
@@ -381,10 +348,10 @@ class AccountExportScreenTest {
             launch()
             signIn(EMAIL_A)
             makeRecords("몬스테라", "a", photoBytes = null)
-            tap("open-account")
-            tap("export") // no answer set: the real picker opens, in Downloads, with the suggested name
+            compose.openAccount()
+            compose.tap("export") // no answer set: the real picker opens, in Downloads, with the suggested name
             saveInTheSystemPicker()
-            awaitText("account-message", "식물 1개, 사진 0장을 내보냈어요.")
+            compose.awaitText("account-message", "식물 1개, 사진 0장을 내보냈어요.")
 
             val entries = ZipInputStream(shell("cat $saved").inputStream()).use { zip ->
                 generateSequence { zip.nextEntry }.map { it.name to zip.readBytes() }.toList()

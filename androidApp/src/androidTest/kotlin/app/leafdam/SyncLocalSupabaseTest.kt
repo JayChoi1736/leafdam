@@ -1,15 +1,7 @@
 package app.leafdam
 
 import android.net.ConnectivityManager
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
-import androidx.compose.ui.test.onAllNodesWithTag
-import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextClearance
-import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import app.leafdam.auth.SECRET_STORE_DIR
@@ -38,6 +30,9 @@ import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+
+/** The local server answers slower than the fakes, and slower still on a busy host. */
+private const val WAIT = 20_000L
 
 /**
  * The change queue end to end against the local Supabase (docs/sync-push.md), on the emulator in
@@ -135,40 +130,6 @@ class SyncLocalSupabaseTest {
         launch()
     }
 
-    private fun tap(tag: String) {
-        awaitTag(tag)
-        compose.onNodeWithTag(tag).performScrollTo().performClick()
-    }
-
-    private fun type(tag: String, text: String) {
-        awaitTag(tag)
-        compose.onNodeWithTag(tag).performScrollTo().performTextClearance()
-        compose.onNodeWithTag(tag).performTextInput(text)
-    }
-
-    // Labels inside a card are merged into the card's node, so they are looked up in the unmerged tree.
-    private fun awaitTag(tag: String, timeout: Long = 20_000) {
-        compose.waitUntil(timeout) { compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
-    }
-
-    private fun awaitNoTag(tag: String, timeout: Long = 20_000) {
-        compose.waitUntil(timeout) { compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isEmpty() }
-    }
-
-    private fun textsOf(tag: String): List<String?> =
-        compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().map { node ->
-            node.config.getOrNull(SemanticsProperties.Text)?.joinToString("")
-        }
-
-    /** Waits for [tag] to read [expected]; on timeout says what it read instead. */
-    private fun awaitText(tag: String, expected: String, timeout: Long = 20_000) {
-        try {
-            compose.waitUntil(timeout) { expected in textsOf(tag) }
-        } catch (e: androidx.compose.ui.test.ComposeTimeoutException) {
-            throw AssertionError("$tag: expected '$expected', found ${textsOf(tag)}", e)
-        }
-    }
-
     private fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
 
     private fun sentTables() = sent.map { JSONObject(it).getString("table_name") }
@@ -178,59 +139,53 @@ class SyncLocalSupabaseTest {
         val email = "sync-${UUID.randomUUID().toString().take(8)}@leafdam.test"
         LocalSupabase.signUpConfirmed(email, password)
         launch()
-        tap("open-account")
-        type("account-email-input", email)
-        type("account-password", password)
-        tap("sign-in")
-        awaitText("account-summary", "로그인: $email")
+        compose.openAccount(WAIT)
+        compose.typeAccount(email, password)
+        compose.submitSignIn(WAIT)
         val token = LocalSupabase.accessToken(email, password)
         val userId = JSONObject(LocalSupabase.http("GET", "${LocalSupabase.api}/auth/v1/user", bearer = token).second).getString("id")
-        compose.waitUntil(20_000) { runBlocking { AccountPartitions(LeafdamEnvironment.database(context)).active() } == Partition.Account(userId) }
+        compose.waitUntil(WAIT) { runBlocking { AccountPartitions(LeafdamEnvironment.database(context)).active() } == Partition.Account(userId) }
+        compose.awaitSignedIn(email, WAIT)
 
         // Online: a plant with a schedule due today reaches the server right away.
-        tap("add-plant")
-        type("plant-name", "몬스테라")
-        tap("save")
-        tap("plant-item-1")
-        tap("edit-schedule")
-        type("schedule-interval", "7")
-        type("schedule-next-in", "0")
-        tap("save")
-        awaitTag("detail-next-due")
-        awaitNoTag("sync-schedule")
-        awaitNoTag("sync-detail-plant")
+        compose.addPlant("몬스테라")
+        compose.setWatering(1, 7, LeafdamEnvironment.clock.todayEpochDay())
+        compose.awaitTag("detail-next-due", WAIT)
+        compose.awaitGone("sync-schedule", WAIT)
+        compose.awaitGone("sync-detail-plant", WAIT)
         assertEquals(1, LocalSupabase.ownRows(token).getJSONArray("plants").length())
-        tap("back")
+        compose.openTab(Tab.TODAY)
 
         // Airplane mode: complete the watering, correct it to skipped, rename the plant.
         airplaneMode(true)
-        tap("done-1")
-        awaitTag("today-empty")
-        tap("plant-item-1")
-        awaitText("sync-history-0", syncLabel(SyncState.WAITING))
-        tap("edit-event")
-        tap("choose-skipped")
-        tap("confirm")
-        awaitText("sync-history-0", syncLabel(SyncState.WAITING))
-        tap("edit-plant")
-        type("plant-name", "몬스테라 큰 화분")
-        tap("save")
-        awaitText("sync-detail-plant", syncLabel(SyncState.WAITING))
-        awaitText("sync-schedule", syncLabel(SyncState.WAITING))
+        compose.tap("done-1")
+        compose.awaitTag("today-empty", WAIT)
+        compose.openPlant(1)
+        compose.awaitText("sync-history-0", syncLabel(SyncState.WAITING), WAIT)
+        compose.tap("edit-event")
+        compose.tap("choose-skipped")
+        compose.tap("confirm")
+        compose.awaitText("sync-history-0", syncLabel(SyncState.WAITING), WAIT)
+        compose.tap("edit-plant")
+        compose.type("plant-name", "몬스테라 큰 화분")
+        compose.tap("save")
+        compose.awaitText("sync-detail-plant", syncLabel(SyncState.WAITING), WAIT)
+        compose.awaitText("sync-schedule", syncLabel(SyncState.WAITING), WAIT)
         val sentOnline = sent.size
 
         // Still offline after the app is closed and opened again: the records and their state are kept.
         restart()
-        awaitText("sync-plant-1", syncLabel(SyncState.WAITING))
-        tap("plant-item-1")
-        awaitText("sync-history-0", syncLabel(SyncState.WAITING))
+        compose.openTab(Tab.PLANTS)
+        compose.awaitText("sync-plant-1", syncLabel(SyncState.WAITING), WAIT)
+        compose.openPlant(1)
+        compose.awaitText("sync-history-0", syncLabel(SyncState.WAITING), WAIT)
         assertEquals("nothing reached the server without a connection", sentOnline, sent.size)
 
         // The connection is back: each changed row goes once, and the lines go away.
         airplaneMode(false)
-        awaitNoTag("sync-history-0", 60_000)
-        awaitNoTag("sync-detail-plant", 60_000)
-        awaitNoTag("sync-schedule", 60_000)
+        compose.awaitGone("sync-history-0", 60_000)
+        compose.awaitGone("sync-detail-plant", 60_000)
+        compose.awaitGone("sync-schedule", 60_000)
         // Sent in the order the changes were made; the correction joined the completion it changed.
         assertEquals(listOf("plants", "watering_schedules", "care_events", "watering_schedules", "plants"), sentTables())
         assertEquals("one request per change, never repeated", sent.size, sent.map { JSONObject(it).getString("request_id") }.toSet().size)
@@ -250,12 +205,12 @@ class SyncLocalSupabaseTest {
         // SYNC-03a: the server writes the rename but the answer is lost; the app retries the same request after its wait.
         loseNextAnswer = true
         val before = sent.size
-        tap("edit-plant")
-        type("plant-name", "몬스테라 창가")
-        tap("save")
-        awaitText("sync-detail-plant", syncLabel(SyncState.FAILED))
+        compose.tap("edit-plant")
+        compose.type("plant-name", "몬스테라 창가")
+        compose.tap("save")
+        compose.awaitText("sync-detail-plant", syncLabel(SyncState.FAILED), WAIT)
         assertEquals("몬스테라 창가", LocalSupabase.ownRows(token).getJSONArray("plants").objects().single().getString("name"))
-        awaitNoTag("sync-detail-plant", 60_000)
+        compose.awaitGone("sync-detail-plant", 60_000)
         assertEquals("the resend is the same request_id and body", listOf(sent[before], sent[before]), sent.drop(before))
         val renamed = LocalSupabase.ownRows(token).getJSONArray("plants").objects().single()
         assertEquals("written once: version 3, not 4", 3, renamed.getInt("server_version"))

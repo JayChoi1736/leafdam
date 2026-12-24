@@ -1,15 +1,7 @@
 package app.leafdam
 
 import android.net.ConnectivityManager
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
-import androidx.compose.ui.test.onAllNodesWithTag
-import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextClearance
-import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.Lifecycle
 import androidx.room.Room
 import androidx.test.core.app.ActivityScenario
@@ -48,6 +40,9 @@ import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+
+/** The local server answers slower than the fakes, and slower still on a busy host. */
+private const val WAIT = 20_000L
 
 /**
  * Two devices of one account meeting on the local Supabase (docs/sync-pull.md). Device X is the app
@@ -157,39 +152,6 @@ class PullLocalSupabaseTest {
         assertEquals("airplane mode ${if (on) "on" else "off"}", !on, connectivity.activeNetwork != null)
     }
 
-    private fun tap(tag: String) {
-        awaitTag(tag)
-        compose.onNodeWithTag(tag).performScrollTo().performClick()
-    }
-
-    private fun type(tag: String, text: String) {
-        awaitTag(tag)
-        compose.onNodeWithTag(tag).performScrollTo().performTextClearance()
-        compose.onNodeWithTag(tag).performTextInput(text)
-    }
-
-    private fun awaitTag(tag: String, timeout: Long = 20_000) {
-        compose.waitUntil(timeout) { compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
-    }
-
-    private fun awaitNoTag(tag: String, timeout: Long = 20_000) {
-        compose.waitUntil(timeout) { compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isEmpty() }
-    }
-
-    private fun texts(tag: String, merged: Boolean): List<String> =
-        compose.onAllNodesWithTag(tag, useUnmergedTree = !merged).fetchSemanticsNodes().map { node ->
-            node.config.getOrNull(SemanticsProperties.Text)?.joinToString(" | ").orEmpty()
-        }
-
-    /** Waits for [tag] to read [expected] (a card's texts merged); on timeout says what it read. */
-    private fun awaitText(tag: String, expected: String, merged: Boolean = false, timeout: Long = 20_000) {
-        try {
-            compose.waitUntil(timeout) { texts(tag, merged).any { expected in it } }
-        } catch (e: androidx.compose.ui.test.ComposeTimeoutException) {
-            throw AssertionError("$tag: expected '$expected', found ${texts(tag, merged)}", e)
-        }
-    }
-
     private fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
 
     private fun userIdOf(token: String): String =
@@ -208,31 +170,23 @@ class PullLocalSupabaseTest {
 
         // Device X, the app: a plant with a schedule due today, watered, and a growth note; all sent.
         scenario = ActivityScenario.launch(MainActivity::class.java)
-        tap("open-account")
-        type("account-email-input", email)
-        type("account-password", password)
-        tap("sign-in")
-        awaitText("account-summary", "로그인: $email")
-        compose.waitUntil(20_000) { runBlocking { AccountPartitions(LeafdamEnvironment.database(context)).active() } == Partition.Account(userA) }
-        tap("add-plant")
-        type("plant-name", "몬스테라")
-        type("plant-location", "거실")
-        tap("save")
-        tap("plant-item-1")
-        tap("edit-schedule")
-        type("schedule-interval", "7")
-        type("schedule-next-in", "0")
-        tap("save")
-        awaitTag("detail-next-due")
-        tap("back")
-        tap("done-1")
-        awaitTag("today-empty")
-        tap("plant-item-1")
-        tap("add-growth")
-        type("growth-memo", "새 잎")
-        tap("save")
-        awaitText("growth-0", "새 잎", merged = true)
-        listOf("sync-detail-plant", "sync-schedule", "sync-history-0", "sync-growth-0").forEach { awaitNoTag(it, 60_000) }
+        compose.openAccount(WAIT)
+        compose.typeAccount(email, password)
+        compose.submitSignIn(WAIT)
+        compose.waitUntil(WAIT) { runBlocking { AccountPartitions(LeafdamEnvironment.database(context)).active() } == Partition.Account(userA) }
+        compose.awaitSignedIn(email, WAIT)
+        compose.addPlant("몬스테라", "거실")
+        compose.setWatering(1, 7, LeafdamEnvironment.clock.todayEpochDay())
+        compose.awaitTag("detail-next-due", WAIT)
+        compose.openTab(Tab.TODAY)
+        compose.tap("done-1")
+        compose.awaitTag("today-empty", WAIT)
+        compose.openPlant(1)
+        compose.tap("add-growth")
+        compose.type("growth-memo", "새 잎")
+        compose.tap("save")
+        compose.awaitText("growth-0", "새 잎", WAIT)
+        listOf("sync-detail-plant", "sync-schedule", "sync-history-0", "sync-growth-0").forEach { compose.awaitGone(it, 60_000) }
         val server = LocalSupabase.ownRows(token)
         listOf("plants", "watering_schedules", "care_events", "growth_records").forEach { assertEquals(it, 1, server.getJSONArray(it).length()) }
 
@@ -262,9 +216,9 @@ class PullLocalSupabaseTest {
         // X comes back to the screen (app entry): it reads the server and shows Y's changes.
         scenario!!.moveToState(Lifecycle.State.CREATED)
         scenario!!.moveToState(Lifecycle.State.RESUMED)
-        awaitText("detail-name", "몬스테라 큰 화분", timeout = 60_000)
-        awaitText("growth-0", "새 잎 2장", merged = true, timeout = 60_000)
-        assertNull("nothing waits on X", texts("sync-detail-plant", merged = false).firstOrNull())
+        compose.awaitText("detail-name", "몬스테라 큰 화분", 60_000)
+        compose.awaitText("growth-0", "새 잎 2장", 60_000)
+        assertEquals("nothing waits on X", emptyList<String>(), compose.textsOf("sync-detail-plant"))
 
         // The note is deleted on the server (sync_write op delete, as another client would).
         val record = LocalSupabase.ownRows(token).getJSONArray("growth_records").getJSONObject(0)
@@ -281,7 +235,7 @@ class PullLocalSupabaseTest {
         // X reconnects: the note leaves the screen; Y's next pull takes it off too, and pulling again brings nothing back.
         airplaneMode(true)
         airplaneMode(false)
-        awaitTag("growth-empty", 60_000)
+        compose.awaitTag("growth-empty", 60_000)
         runBlocking {
             assertEquals(PullResult(0, 1, 0, emptyList()), y.queue.pull(userA))
             assertEquals(PullResult(0, 0, 0, emptyList()), y.queue.pull(userA))
@@ -294,7 +248,7 @@ class PullLocalSupabaseTest {
             assertEquals(listOf("몬스테라 큰 화분"), PlantRepository(z.db).getAll().map { it.name })
             assertEquals(emptyList<Any>(), GrowthRepository(z.db).recordsFor(PlantRepository(z.db).getAll().single().id))
         }
-        awaitText("detail-name", "몬스테라 큰 화분")
+        compose.awaitText("detail-name", "몬스테라 큰 화분", WAIT)
 
         // Account B signs in on Y: none of A's rows, and A's rows can no longer be read there.
         val (emailB, tokenB, userB) = newAccount("pull-b")

@@ -9,16 +9,9 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
-import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextClearance
-import androidx.compose.ui.test.performTextInput
 import androidx.room.Room
 import androidx.room.useReaderConnection
 import androidx.test.core.app.ActivityScenario
@@ -38,7 +31,6 @@ import app.leafdam.data.GrowthRepository
 import app.leafdam.data.GrowthSaveResult
 import app.leafdam.data.LEAFDAM_DATABASE_FILE
 import app.leafdam.data.LeafdamDatabase
-import app.leafdam.data.Partition
 import app.leafdam.data.PlantRepository
 import app.leafdam.data.PullResult
 import app.leafdam.data.SupabaseSyncServer
@@ -78,6 +70,7 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
@@ -290,46 +283,6 @@ class RestoreLocalSupabaseTest {
         launch()
     }
 
-    private fun tap(tag: String) {
-        awaitTag(tag)
-        compose.onNodeWithTag(tag).performScrollTo().performClick()
-    }
-
-    private fun type(tag: String, text: String) {
-        awaitTag(tag)
-        compose.onNodeWithTag(tag).performScrollTo().performTextClearance()
-        compose.onNodeWithTag(tag).performTextInput(text)
-    }
-
-    private fun awaitTag(tag: String, timeout: Long = 20_000) {
-        compose.waitUntil("a node tagged '$tag'", timeout) {
-            compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
-        }
-    }
-
-    private fun awaitNoTag(tag: String, timeout: Long = 20_000) {
-        compose.waitUntil("no node tagged '$tag'", timeout) {
-            compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isEmpty()
-        }
-    }
-
-    /** Texts under [tag]; a card's or button's texts are merged into its node. */
-    private fun texts(tag: String): List<String> =
-        listOf(false, true).flatMap { unmerged ->
-            compose.onAllNodesWithTag(tag, useUnmergedTree = unmerged).fetchSemanticsNodes().map { node ->
-                node.config.getOrNull(SemanticsProperties.Text)?.joinToString(" | ").orEmpty()
-            }
-        }
-
-    /** Waits for [tag] to read [expected]; on timeout says what it read. */
-    private fun awaitText(tag: String, expected: String, timeout: Long = 20_000) {
-        try {
-            compose.waitUntil(timeout) { texts(tag).any { expected in it } }
-        } catch (e: androidx.compose.ui.test.ComposeTimeoutException) {
-            throw AssertionError("$tag: expected '$expected', found ${texts(tag)}", e)
-        }
-    }
-
     /** Polls [actual] until it is [expected]; on timeout fails with what it was last. */
     private fun <T> awaitValue(expected: T, timeout: Long = SYNCED, actual: () -> T) {
         val deadline = System.currentTimeMillis() + timeout
@@ -341,8 +294,6 @@ class RestoreLocalSupabaseTest {
         assertEquals(expected, last)
     }
 
-    private fun activePartition(): Partition = runBlocking { AccountPartitions(LeafdamEnvironment.database(context)).active() }
-
     private fun newAccount(prefix: String): Triple<String, String, String> {
         val email = "$prefix-${UUID.randomUUID().toString().take(8)}@leafdam.test"
         LocalSupabase.signUpConfirmed(email, password)
@@ -351,20 +302,11 @@ class RestoreLocalSupabaseTest {
         return Triple(email, token, id)
     }
 
-    /** From home: signs in through the screen and waits until the device shows that account's partition. */
-    private fun signIn(email: String, userId: String) {
-        tap("open-account")
-        type("account-email-input", email)
-        type("account-password", password)
-        tap("sign-in")
-        awaitText("account-summary", "로그인: $email")
-        compose.waitUntil(20_000) { activePartition() == Partition.Account(userId) }
-    }
-
-    /** Waits until home has loaded and shows exactly these plants (by id). */
-    private fun assertHomeShows(vararg plantIds: Long, timeout: Long = 20_000) {
-        fun shown() = (1L..3L).filter { compose.onAllNodesWithTag("plant-item-$it").fetchSemanticsNodes().isNotEmpty() }.toSet()
-        compose.waitUntil(timeout) { compose.onAllNodesWithTag("add-plant").fetchSemanticsNodes().isNotEmpty() && shown() == plantIds.toSet() }
+    /** Waits until 내 식물 has loaded and shows exactly these plants (by id). */
+    private fun assertPlantsShown(vararg plantIds: Long, timeout: Long = 20_000) {
+        compose.openTab(Tab.PLANTS)
+        fun shown() = (1L..3L).filter { compose.isShown("plant-item-$it") }.toSet()
+        compose.waitUntil(timeout) { compose.isShown("add-plant") && shown() == plantIds.toSet() }
         compose.waitForIdle()
         assertEquals(plantIds.toSet(), shown())
     }
@@ -411,14 +353,19 @@ class RestoreLocalSupabaseTest {
 
     private fun ok(uri: Uri) = Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().setData(uri))
 
-    /** From home: exports the signed-in account's records through the account screen and goes back; returns the download. */
+    private fun openAccount() {
+        compose.openTab(Tab.SETTINGS)
+        compose.tap("open-account")
+    }
+
+    /** Exports the signed-in account's records through the account screen and goes back to 설정; returns the download. */
     private fun export(): Uri {
         val target = newDownload()
         saver.answer = ok(target)
-        tap("open-account")
-        tap("export")
-        awaitText("account-message", "식물 1개, 사진 1장을 내보냈어요.")
-        tap("back")
+        openAccount()
+        compose.tap("export")
+        compose.awaitText("account-message", "식물 1개, 사진 1장을 내보냈어요.", 20_000)
+        compose.tap("back")
         return target
     }
 
@@ -426,10 +373,10 @@ class RestoreLocalSupabaseTest {
     private fun restore(source: Uri, message: String) {
         opener.answer = ok(source)
         val launches = opener.launches.size
-        awaitTag("restore")
+        compose.awaitTag("restore", 20_000)
         compose.onNodeWithTag("account-message").assertDoesNotExist()
-        tap("restore")
-        awaitText("account-message", message)
+        compose.tap("restore")
+        compose.awaitText("account-message", message, 20_000)
         assertEquals(launches + 1, opener.launches.size)
     }
 
@@ -493,7 +440,7 @@ class RestoreLocalSupabaseTest {
     fun recordsThatNeverLeftTheDeviceReachTheServerThroughTheRestore() {
         val (email, token, userX) = newAccount("restore-offline")
         launch()
-        signIn(email, userX)
+        compose.signInAs(email, password, userX)
 
         // The app's requests get no answer: the records exist only on the device and in the file.
         appOffline = true
@@ -506,11 +453,11 @@ class RestoreLocalSupabaseTest {
 
         appOffline = false
         reinstall()
-        signIn(email, userX)
-        assertHomeShows()
+        compose.signInAs(email, password, userX)
+        assertPlantsShown()
 
         val before = writes.size
-        tap("open-account")
+        openAccount()
         restore(export, RESTORED)
         awaitValue(0) { queued() }
         awaitValue(TABLES.associateWith { 1 }) { liveCounts(token) }
@@ -547,21 +494,20 @@ class RestoreLocalSupabaseTest {
         assertArrayEquals(png, objectBytes("$userX/$photoId", token))
 
         // The same file again adds nothing, here or on the server.
-        tap("back")
-        tap("open-account")
+        openAccount()
         restore(export, NOTHING_NEW)
         assertEquals(0, queued())
         assertEquals(versions, serverVersions(token))
         assertEquals(versions, deviceVersions())
-        tap("back")
-        assertHomeShows(1)
+        compose.tap("back")
+        assertPlantsShown(1)
     }
 
     @Test
     fun afterAReinstallTheServersRecordsComeInAndTheFileAddsNothingAndAnotherAccountIsRefused() {
         val (email, token, userX) = newAccount("restore-pulled")
         launch()
-        signIn(email, userX)
+        compose.signInAs(email, password, userX)
         val sent = recordsOnTheServer(token)
         val export = export()
         val ids = fileIds(export)
@@ -569,12 +515,12 @@ class RestoreLocalSupabaseTest {
 
         // The pull brings the records back.
         reinstall()
-        signIn(email, userX)
-        assertHomeShows(1, timeout = SYNCED)
+        compose.signInAs(email, password, userX)
+        assertPlantsShown(1, timeout = SYNCED)
         awaitValue(sent) { deviceVersions() }
 
         val before = writes.size
-        tap("open-account")
+        openAccount()
         restore(export, NOTHING_NEW)
         assertEquals(0, queued())
         assertEquals(sent, serverVersions(token))
@@ -582,27 +528,27 @@ class RestoreLocalSupabaseTest {
         assertEquals(emptyList<String>(), writes.drop(before))
 
         // Another account signs in on this device and gets nothing of X's file.
-        tap("sign-out")
-        awaitTag("sign-in")
-        tap("back")
+        compose.tap("sign-out")
+        compose.awaitTag("sign-in", 20_000)
+        compose.tap("back")
         val (emailY, tokenY, userY) = newAccount("restore-other")
-        signIn(emailY, userY)
-        assertHomeShows()
-        tap("open-account")
+        compose.signInAs(emailY, password, userY)
+        assertPlantsShown()
+        openAccount()
         restore(export, OTHER_ACCOUNT)
         assertEquals(TABLES.associateWith { emptyList<String>() }, serverVersions(tokenY))
         assertEquals(0, countRows(context, "SELECT COUNT(*) FROM plants WHERE user_id = '$userY'"))
         assertEquals(0, queued())
         assertEquals(sent, serverVersions(token))
-        tap("back")
-        assertHomeShows()
+        compose.tap("back")
+        assertPlantsShown()
     }
 
     @Test
     fun restoringBeforeTheServersRowsCameInWritesNothingTwice() {
         val (email, token, userX) = newAccount("restore-early")
         launch()
-        signIn(email, userX)
+        compose.signInAs(email, password, userX)
         val sent = recordsOnTheServer(token)
         val export = export()
         val photoId = fileIds(export).getValue("growth_photos")
@@ -610,13 +556,13 @@ class RestoreLocalSupabaseTest {
         // After the reinstall the app's reads of the server fail: the sign-in's pull brings nothing.
         failReads = true
         reinstall()
-        signIn(email, userX)
+        compose.signInAs(email, password, userX)
         compose.waitUntil("a failed pull", SYNCED) { failedReads.get() >= 1 }
-        assertHomeShows()
+        assertPlantsShown()
         assertEquals(TABLES.associateWith { 1 }, liveCounts(token))
 
         val before = writes.size
-        tap("open-account")
+        openAccount()
         restore(export, RESTORED)
         awaitValue(0) { queued() }
 
@@ -626,15 +572,15 @@ class RestoreLocalSupabaseTest {
         assertEquals(sent, deviceVersions())
         assertEquals(listOf(photoId), storedObjects(token, userX))
 
-        tap("back")
-        assertHomeShows(1)
-        tap("plant-item-1")
-        awaitText("detail-name", "몬스테라")
-        awaitTag("growth-0")
-        awaitTag("history-0")
+        compose.tap("back")
+        assertPlantsShown(1)
+        compose.tap("plant-item-1")
+        compose.awaitText("detail-name", "몬스테라", 20_000)
+        compose.awaitTag("growth-0", 20_000)
+        compose.awaitTag("history-0", 20_000)
         compose.waitForIdle()
-        assertEquals(0, compose.onAllNodesWithTag("open-conflicts", useUnmergedTree = true).fetchSemanticsNodes().size)
-        assertEquals(0, compose.onAllNodesWithTag("sync-detail-plant", useUnmergedTree = true).fetchSemanticsNodes().size)
+        assertFalse(compose.isShown("open-conflicts"))
+        assertFalse(compose.isShown("sync-detail-plant"))
         assertEquals(0, compose.onAllNodes(hasText("충돌", substring = true), useUnmergedTree = true).fetchSemanticsNodes().size)
     }
 
@@ -642,7 +588,7 @@ class RestoreLocalSupabaseTest {
     fun aPlantRenamedOnTheServerSinceTheExportIsOneConflictAndItsRecordsStillGo() {
         val (email, token, userX) = newAccount("restore-renamed")
         launch()
-        signIn(email, userX)
+        compose.signInAs(email, password, userX)
         val sent = recordsOnTheServer(token)
         val export = export()
         val plantId = fileIds(export).getValue("plants")
@@ -650,9 +596,9 @@ class RestoreLocalSupabaseTest {
 
         failReads = true
         reinstall()
-        signIn(email, userX)
+        compose.signInAs(email, password, userX)
         compose.waitUntil("a failed pull", SYNCED) { failedReads.get() >= 1 }
-        assertHomeShows()
+        assertPlantsShown()
 
         // Device Y renames the plant on the server.
         val y = Device().also { device = it }
@@ -669,7 +615,7 @@ class RestoreLocalSupabaseTest {
 
         // The plant waits for the user; its records settle, nothing is written.
         val before = writes.size
-        tap("open-account")
+        openAccount()
         restore(export, RESTORED)
         awaitValue(listOf("plants conflict")) { rows("SELECT table_name, state FROM sync_queue") }
         assertEquals(answeredWithTheServersRow(), writes.drop(before))
@@ -677,17 +623,15 @@ class RestoreLocalSupabaseTest {
         assertEquals(renamed, deviceVersions())
 
         // The other device's value is taken: nothing is written and nothing waits.
-        tap("back")
-        tap("plant-item-1")
-        awaitText("sync-detail-plant", syncLabel(SyncState.CONFLICT))
-        awaitText("detail-name", "몬스테라")
-        awaitText("open-conflicts", conflictButtonLabel(1))
-        tap("open-conflicts")
-        awaitText("conflict-mine-0", "이 기기: 몬스테라, 거실")
-        awaitText("conflict-theirs-0", "다른 기기: 몬스테라 델리시오사, 거실")
-        tap("take-theirs-0")
-        awaitText("detail-name", "몬스테라 델리시오사")
-        awaitNoTag("sync-detail-plant")
+        compose.openPlant(1)
+        compose.awaitText("sync-detail-plant", syncLabel(SyncState.CONFLICT), 20_000)
+        compose.awaitText("detail-name", "몬스테라", 20_000)
+        compose.awaitText("open-conflicts", conflictButtonLabel(1), 20_000)
+        compose.tap("open-conflicts")
+        compose.awaitConflict(mine = "몬스테라, 거실", theirs = "몬스테라 델리시오사, 거실")
+        compose.tap("take-theirs-0")
+        compose.awaitText("detail-name", "몬스테라 델리시오사", 20_000)
+        compose.awaitGone("sync-detail-plant", 20_000)
         assertEquals(listOf("몬스테라 델리시오사 거실"), rows("SELECT name, location FROM plants"))
         assertEquals(0, queued())
         assertEquals(renamed, serverVersions(token))

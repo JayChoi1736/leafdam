@@ -8,15 +8,7 @@ import android.graphics.Bitmap
 import android.net.ConnectivityManager
 import android.net.Uri
 import android.provider.MediaStore
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
-import androidx.compose.ui.test.onAllNodesWithTag
-import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextClearance
-import androidx.compose.ui.test.performTextInput
 import androidx.room.Room
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
@@ -56,6 +48,9 @@ import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+
+/** The local server answers slower than the fakes, and slower still on a busy host. */
+private const val WAIT = 20_000L
 
 /**
  * Growth photos end to end on the local Supabase (docs/photo-storage.md). Device X is the app on
@@ -209,38 +204,6 @@ class PhotoLocalSupabaseTest {
         return uri
     }
 
-    private fun tap(tag: String) {
-        awaitTag(tag)
-        compose.onNodeWithTag(tag).performScrollTo().performClick()
-    }
-
-    private fun type(tag: String, text: String) {
-        awaitTag(tag)
-        compose.onNodeWithTag(tag).performScrollTo().performTextClearance()
-        compose.onNodeWithTag(tag).performTextInput(text)
-    }
-
-    private fun awaitTag(tag: String, timeout: Long = 20_000) {
-        compose.waitUntil(timeout) { compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
-    }
-
-    private fun awaitNoTag(tag: String, timeout: Long = 20_000) {
-        compose.waitUntil(timeout) { compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isEmpty() }
-    }
-
-    private fun texts(tag: String): List<String> =
-        compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().map { node ->
-            node.config.getOrNull(SemanticsProperties.Text)?.joinToString(" | ").orEmpty()
-        }
-
-    private fun awaitText(tag: String, expected: String, timeout: Long = 20_000) {
-        try {
-            compose.waitUntil(timeout) { texts(tag).any { expected in it } }
-        } catch (e: androidx.compose.ui.test.ComposeTimeoutException) {
-            throw AssertionError("$tag: expected '$expected', found ${texts(tag)}", e)
-        }
-    }
-
     private fun newAccount(prefix: String): Triple<String, String, String> {
         val email = "$prefix-${UUID.randomUUID().toString().take(8)}@leafdam.test"
         LocalSupabase.signUpConfirmed(email, password)
@@ -268,42 +231,40 @@ class PhotoLocalSupabaseTest {
 
         // Device X, the app: a plant, then a note with a photo saved while uploads drop.
         scenario = ActivityScenario.launch(MainActivity::class.java)
-        tap("open-account")
-        type("account-email-input", email)
-        type("account-password", password)
-        tap("sign-in")
-        awaitText("account-summary", "로그인: $email")
-        compose.waitUntil(20_000) { runBlocking { AccountPartitions(LeafdamEnvironment.database(context)).active() } == Partition.Account(userA) }
-        tap("add-plant")
-        type("plant-name", "몬스테라")
-        tap("save")
-        tap("plant-item-1")
-        awaitNoTag("sync-detail-plant", 60_000)
+        compose.openAccount(WAIT)
+        compose.typeAccount(email, password)
+        compose.submitSignIn(WAIT)
+        compose.waitUntil(WAIT) { runBlocking { AccountPartitions(LeafdamEnvironment.database(context)).active() } == Partition.Account(userA) }
+        compose.awaitSignedIn(email, WAIT)
+        compose.addPlant("몬스테라")
+        compose.openPlant(1)
+        compose.awaitGone("sync-detail-plant", 60_000)
         dropUploads = true
-        tap("add-growth")
-        type("growth-memo", "새 잎")
+        compose.tap("add-growth")
+        compose.type("growth-memo", "새 잎")
         picker.answer = Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().setData(insertImage()))
-        tap("pick-photo")
-        awaitTag("growth-form-photo")
-        tap("save")
-        awaitTag("growth-photo-0")
+        compose.tap("pick-photo")
+        compose.tap("photo-gallery")
+        compose.awaitTag("growth-form-photo", WAIT)
+        compose.tap("save")
+        compose.awaitTag("growth-photo-0", WAIT)
 
         // P-1: the text reached the server; the photo did not, and says so, with a way to try again.
-        awaitText("photo-sync-0", "업로드 실패 · 연결되면 자동으로 다시 올려요", 60_000)
-        awaitNoTag("sync-growth-0", 60_000)
+        compose.awaitText("photo-sync-0", "업로드 실패 · 연결되면 자동으로 다시 올려요", 60_000)
+        compose.awaitGone("sync-growth-0", 60_000)
         val beforeRetry = LocalSupabase.ownRows(token)
         assertEquals("새 잎", beforeRetry.getJSONArray("growth_records").getJSONObject(0).getString("memo"))
         assertEquals("no photo metadata without its object", 0, beforeRetry.getJSONArray("growth_photos").length())
         assertEquals(0, reachedUploads.get())
         // Retried by itself after the wait; it drops again.
         compose.waitUntil(60_000) { droppedUploads.get() >= 2 }
-        awaitTag("retry-photo-0")
+        compose.awaitTag("retry-photo-0", WAIT)
 
         // The connection carries uploads again: the user asks, and it goes up once.
         dropUploads = false
-        tap("retry-photo-0")
-        awaitNoTag("photo-sync-0", 60_000)
-        awaitNoTag("retry-photo-0")
+        compose.tap("retry-photo-0")
+        compose.awaitGone("photo-sync-0", 60_000)
+        compose.awaitGone("retry-photo-0", WAIT)
         val kept = File(context.filesDir, "growth-photos").listFiles()!!.single().readBytes()
         val photo = LocalSupabase.ownRows(token).getJSONArray("growth_photos").getJSONObject(0)
         val objectPath = photo.getString("object_path")

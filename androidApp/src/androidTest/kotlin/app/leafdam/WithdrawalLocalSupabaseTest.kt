@@ -1,14 +1,6 @@
 package app.leafdam
 
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
-import androidx.compose.ui.test.onAllNodesWithTag
-import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextClearance
-import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import app.leafdam.auth.AuthProblem
@@ -38,6 +30,9 @@ import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+
+/** The local server answers slower than the fakes, and slower still on a busy host. */
+private const val WAIT = 20_000L
 
 /**
  * Immediate account deletion against the local Supabase (docs/withdrawal.md): the app is device X,
@@ -114,43 +109,10 @@ class WithdrawalLocalSupabaseTest {
         scenario = ActivityScenario.launch(MainActivity::class.java)
     }
 
-    private fun tap(tag: String) {
-        awaitTag(tag)
-        compose.onNodeWithTag(tag).performScrollTo().performClick()
-    }
-
-    private fun type(tag: String, text: String) {
-        awaitTag(tag)
-        compose.onNodeWithTag(tag).performScrollTo().performTextClearance()
-        compose.onNodeWithTag(tag).performTextInput(text)
-    }
-
-    private fun awaitTag(tag: String, timeout: Long = 20_000) {
-        compose.waitUntil(timeout) { compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
-    }
-
-    private fun textsOf(tag: String): List<String?> =
-        compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().map { node ->
-            node.config.getOrNull(SemanticsProperties.Text)?.joinToString("")
-        }
-
-    /** Waits for [tag] to read [expected]; on timeout says what it read instead. */
-    private fun awaitText(tag: String, expected: String, timeout: Long = 20_000) {
-        try {
-            compose.waitUntil(timeout) { expected in textsOf(tag) }
-        } catch (e: androidx.compose.ui.test.ComposeTimeoutException) {
-            throw AssertionError("$tag: expected '$expected', found ${textsOf(tag)}", e)
-        }
-    }
-
-    /** A button's label is merged into the button's node, so it is read from the merged tree. */
-    private fun awaitButton(tag: String, label: String) {
-        val labels = { compose.onAllNodesWithTag(tag).fetchSemanticsNodes().map { it.config.getOrNull(SemanticsProperties.Text)?.joinToString("") } }
-        try {
-            compose.waitUntil(20_000) { label in labels() }
-        } catch (e: androidx.compose.ui.test.ComposeTimeoutException) {
-            throw AssertionError("$tag: expected '$label', found ${labels()}", e)
-        }
+    /** Opens 내 식물 and waits for [tag] there. */
+    private fun awaitOnPlants(tag: String) {
+        compose.openTab(Tab.PLANTS)
+        compose.awaitTag(tag, WAIT)
     }
 
     private fun userIdOf(token: String): String =
@@ -162,26 +124,24 @@ class WithdrawalLocalSupabaseTest {
         LocalSupabase.signUpConfirmed(email, password)
         val userId = userIdOf(LocalSupabase.accessToken(email, password))
         scenario = ActivityScenario.launch(MainActivity::class.java)
-        signIn(email)
-        compose.waitUntil(20_000) { activePartition() == Partition.Account(userId) }
+        signIn(email, userId)
         return email to userId
     }
 
-    private fun signIn(email: String) {
-        tap("open-account")
-        type("account-email-input", email)
-        type("account-password", password)
-        tap("sign-in")
+    private fun signIn(email: String, userId: String) {
+        compose.openAccount(WAIT)
+        compose.typeAccount(email, password)
+        compose.submitSignIn(WAIT)
+        compose.waitUntil(WAIT) { activePartition() == Partition.Account(userId) }
+        compose.awaitSignedIn(email, WAIT)
     }
 
     private fun activePartition(): Partition = runBlocking { AccountPartitions(LeafdamEnvironment.database(context)).active() }
 
     /** Adds a plant on the app; returns once its line is shown (synced or waiting). */
     private fun addPlant(name: String, id: Long) {
-        tap("add-plant")
-        type("plant-name", name)
-        tap("save")
-        awaitTag("plant-item-$id")
+        compose.addPlant(name)
+        compose.awaitTag("plant-item-$id", WAIT)
     }
 
     /** Uploads a photo object to the account's folder with [token], as device Y. */
@@ -213,7 +173,7 @@ class WithdrawalLocalSupabaseTest {
         // X adds a plant while its requests get no answer: it waits on the device.
         appOffline = true
         addPlant("스투키", 2)
-        awaitTag("sync-plant-2")
+        compose.awaitTag("sync-plant-2", WAIT)
 
         // Y deletes the account; the photo goes first, then the records, then the user (TW-4).
         val (status, answer) = deleteAccount(y)
@@ -221,15 +181,16 @@ class WithdrawalLocalSupabaseTest {
         assertEquals("deleted", JSONObject(answer).getString("status"))
 
         // X is back online: its first request is refused, it cannot refresh and learns the account is gone.
+        // The records on screen go with it, so the app opens 오늘 by itself, where the notice is.
         val before = answered.size
         appOffline = false
-        awaitText("account-deleted-notice", deletedMessage(account), 90_000)
+        compose.awaitText("account-deleted-notice", deletedMessage(account), 90_000)
         val refused = answered.drop(before).filter { it.second == 401 }
         assertTrue("X's request was refused for its session: ${answered.drop(before)}", refused.any { it.first.startsWith("/rest/v1/rpc/") })
         assertTrue("nothing of X was written after the deletion", answered.drop(before).none { it.first.endsWith("/rpc/sync_write") && it.second == 200 })
         compose.waitUntil(10_000) { localRowsOf(context, userId) == (0 to 0) }
         assertEquals(Partition.Guest, activePartition())
-        awaitTag("plants-empty")
+        awaitOnPlants("plants-empty")
 
         // TW-1: Y's own token is refused too, and nobody signs in to the account any more.
         val (yStatus, yAnswer) = readOwnRows(y)
@@ -238,21 +199,23 @@ class WithdrawalLocalSupabaseTest {
         val (signInStatus, _) = LocalSupabase.http("POST", "${LocalSupabase.api}/auth/v1/token?grant_type=password", """{"email":"$email","password":"$password"}""")
         assertEquals(400, signInStatus)
 
-        tap("deleted-ack")
-        awaitButton("open-account", "로그인 · 가입")
+        compose.openTab(Tab.TODAY)
+        compose.tap("deleted-ack")
+        compose.awaitGone("account-deleted-notice", WAIT)
+        compose.awaitSignedOut(WAIT)
         restart()
-        awaitButton("open-account", "로그인 · 가입")
-        awaitTag("plants-empty")
+        compose.awaitSignedOut(WAIT)
+        awaitOnPlants("plants-empty")
 
         // AC-11, TW-3: the address signs up again as a new account, and nothing came back with it.
         LocalSupabase.signUpConfirmed(email, password)
         val again = LocalSupabase.accessToken(email, password)
-        assertTrue(userIdOf(again) != userId)
+        val newUserId = userIdOf(again)
+        assertTrue(newUserId != userId)
         val rows = LocalSupabase.ownRows(again)
         rows.keys().forEach { table -> assertEquals("$table of the new account", 0, rows.getJSONArray(table).length()) }
-        signIn(email)
-        awaitText("account-summary", "로그인: $email")
-        awaitTag("plants-empty")
+        signIn(email, newUserId)
+        awaitOnPlants("plants-empty")
     }
 
     @Test
@@ -262,24 +225,24 @@ class WithdrawalLocalSupabaseTest {
         compose.waitUntil(30_000) { localRowsOf(context, userId).second == 0 }
         val y = LocalSupabase.accessToken(email, password)
 
-        tap("open-account")
-        tap("withdraw-open")
-        type("withdraw-password", "wrong-$password")
-        tap("withdraw-confirm")
-        awaitText("account-message", withdrawProblemMessage(AuthProblem.WrongCredentials, email))
+        compose.openAccount(WAIT)
+        compose.tap("withdraw-open")
+        compose.type("withdraw-password", "wrong-$password")
+        compose.tap("withdraw-confirm")
+        compose.awaitText("account-message", withdrawProblemMessage(AuthProblem.WrongCredentials, email), WAIT)
         assertEquals("a wrong password deletes nothing", 200, readOwnRows(y).first)
 
         appOffline = true
-        type("withdraw-password", password)
-        tap("withdraw-confirm")
-        awaitText("account-message", withdrawProblemMessage(AuthProblem.Network, email))
+        compose.type("withdraw-password", password)
+        compose.tap("withdraw-confirm")
+        compose.awaitText("account-message", withdrawProblemMessage(AuthProblem.Network, email), WAIT)
         appOffline = false
         assertEquals("no connection deletes nothing", 1, LocalSupabase.ownRows(y).getJSONArray("plants").length())
         assertEquals(1, localRowsOf(context, userId).first)
 
-        type("withdraw-password", password)
-        tap("withdraw-confirm")
-        awaitText("account-deleted", deletedMessage(ReauthAccount(userId, email)), 30_000)
+        compose.type("withdraw-password", password)
+        compose.tap("withdraw-confirm")
+        compose.awaitText("account-deleted", deletedMessage(ReauthAccount(userId, email)), 30_000)
         assertTrue(answered.any { it == "/functions/v1/delete-account" to 200 })
 
         // TW-1: Y's first request after the deletion is refused, writes included (TW-3).
@@ -296,10 +259,13 @@ class WithdrawalLocalSupabaseTest {
         assertTrue("Y cannot upload a photo any more", uploadPhoto(y, userId) !in 200..299)
         compose.waitUntil(10_000) { localRowsOf(context, userId) == (0 to 0) }
 
-        tap("deleted-ack")
-        awaitButton("open-account", "로그인 · 가입")
-        awaitTag("plants-empty")
-        signIn(email)
-        awaitText("account-message", authProblemMessage(AuthProblem.WrongCredentials, "로그인"))
+        compose.tap("deleted-ack")
+        compose.awaitTag("tab-settings", WAIT) // the account screen closes by itself once the rest is gone
+        compose.awaitSignedOut(WAIT)
+        awaitOnPlants("plants-empty")
+        compose.openAccount(WAIT)
+        compose.typeAccount(email, password)
+        compose.tap("sign-in")
+        compose.awaitText("account-message", authProblemMessage(AuthProblem.WrongCredentials, "로그인"), WAIT)
     }
 }

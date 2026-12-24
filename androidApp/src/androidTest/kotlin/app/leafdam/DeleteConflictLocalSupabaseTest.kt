@@ -8,15 +8,7 @@ import android.graphics.Bitmap
 import android.net.ConnectivityManager
 import android.net.Uri
 import android.provider.MediaStore
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
-import androidx.compose.ui.test.onAllNodesWithTag
-import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextClearance
-import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.Lifecycle
 import androidx.room.Room
 import androidx.test.core.app.ActivityScenario
@@ -32,7 +24,6 @@ import app.leafdam.data.ChangeQueue
 import app.leafdam.data.DeleteConflicts
 import app.leafdam.data.LEAFDAM_DATABASE_FILE
 import app.leafdam.data.LeafdamDatabase
-import app.leafdam.data.Partition
 import app.leafdam.data.PlantDeleteResult
 import app.leafdam.data.PlantRepository
 import app.leafdam.data.PullResult
@@ -61,6 +52,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
@@ -80,7 +72,7 @@ private const val DAY = 86_400_000L
  * while X records E9 in real airplane mode; "식물 삭제 유지" leaves no trace of P1 or E9 anywhere,
  * "식물 되살리기" brings P1 back with E1, E2, E9 and the same ids. SYNC-07 on the plant: X's
  * offline rename of the deleted plant is part of the same pick. SYNC-08 on the plant: X deletes
- * the plant offline while Y waters it; X is asked from the home screen. A photo X sends again
+ * the plant offline while Y waters it; X is asked from 내 식물. A photo X sends again
  * after deleting its plant offline (its metadata got a 503 before) loses to Y's photo on the note
  * with a real 409 and does not hold the deletion back. Needs server settings in
  * the build; scripts/e2e_local.sh provides them and fails on a skip.
@@ -220,25 +212,6 @@ class DeleteConflictLocalSupabaseTest {
         assertEquals("airplane mode ${if (on) "on" else "off"}", !on, connectivity.activeNetwork != null)
     }
 
-    private fun tap(tag: String) {
-        awaitTag(tag)
-        compose.onNodeWithTag(tag).performScrollTo().performClick()
-    }
-
-    private fun type(tag: String, text: String) {
-        awaitTag(tag)
-        compose.onNodeWithTag(tag).performScrollTo().performTextClearance()
-        compose.onNodeWithTag(tag).performTextInput(text)
-    }
-
-    private fun awaitTag(tag: String, timeout: Long = 20_000) {
-        compose.waitUntil(timeout) { compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
-    }
-
-    private fun awaitNoTag(tag: String, timeout: Long = 20_000) {
-        compose.waitUntil(timeout) { compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isEmpty() }
-    }
-
     /**
      * Waits for [done] after the app's connection came back. The first request right after the
      * network returns can still fail while routes come up; leaving and coming back to the app
@@ -257,24 +230,7 @@ class DeleteConflictLocalSupabaseTest {
         compose.waitUntil(20_000) { done() }
     }
 
-    private fun has(tag: String, text: String? = null, merged: Boolean = false): Boolean =
-        if (text == null) count(tag) > 0 else texts(tag, merged).any { text in it }
-
-    private fun count(tag: String): Int = compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().size
-
-    private fun texts(tag: String, merged: Boolean): List<String> =
-        compose.onAllNodesWithTag(tag, useUnmergedTree = !merged).fetchSemanticsNodes().map { node ->
-            node.config.getOrNull(SemanticsProperties.Text)?.joinToString(" | ").orEmpty()
-        }
-
-    /** Waits for [tag] to read [expected] (a card's texts merged); on timeout says what it read. */
-    private fun awaitText(tag: String, expected: String, merged: Boolean = false, timeout: Long = 20_000) {
-        try {
-            compose.waitUntil(timeout) { texts(tag, merged).any { expected in it } }
-        } catch (e: androidx.compose.ui.test.ComposeTimeoutException) {
-            throw AssertionError("$tag: expected '$expected', found ${texts(tag, merged)}", e)
-        }
-    }
+    private fun has(tag: String, text: String): Boolean = compose.textsOf(tag).any { text in it }
 
     private fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
 
@@ -299,23 +255,11 @@ class DeleteConflictLocalSupabaseTest {
         val token = LocalSupabase.accessToken(email, password)
         val userId = userIdOf(token)
         scenario = ActivityScenario.launch(MainActivity::class.java)
-        tap("open-account")
-        type("account-email-input", email)
-        type("account-password", password)
-        tap("sign-in")
-        awaitText("account-summary", "로그인: $email")
-        compose.waitUntil(20_000) { runBlocking { AccountPartitions(LeafdamEnvironment.database(context)).active() } == Partition.Account(userId) }
-        tap("add-plant")
-        type("plant-name", "몬스테라")
-        type("plant-location", "거실")
-        tap("save")
-        tap("plant-item-1")
-        tap("edit-schedule")
-        type("schedule-interval", "7")
-        type("schedule-next-in", "0")
-        tap("save")
-        awaitTag("detail-next-due")
-        listOf("sync-detail-plant", "sync-schedule").forEach { awaitNoTag(it, 60_000) }
+        compose.signInAs(email, password, userId)
+        compose.addPlant("몬스테라", "거실")
+        compose.setWatering(1, 7, java.time.LocalDate.now().toEpochDay())
+        compose.awaitTag("detail-next-due", 20_000)
+        listOf("sync-detail-plant", "sync-schedule").forEach { compose.awaitGone(it, 60_000) }
 
         val y = Device().also { device = it }
         runBlocking {
@@ -333,8 +277,7 @@ class DeleteConflictLocalSupabaseTest {
         // X reads E1 and E2 on its next connection.
         airplaneMode(true)
         airplaneMode(false)
-        afterReconnect { has("history-1") }
-        tap("back")
+        afterReconnect { compose.isShown("history-1") }
         return Triple(token, userId, y)
     }
 
@@ -353,14 +296,15 @@ class DeleteConflictLocalSupabaseTest {
         }
         assertEquals(emptyList<JSONObject>(), live(token, "plants") + live(token, "care_events") + live(token, "watering_schedules"))
         airplaneMode(true)
-        tap("done-1")
-        awaitTag("today-empty")
-        tap("plant-item-1")
-        tap("edit-plant")
-        type("plant-name", "몬스테라 큰 화분")
-        tap("save")
-        awaitText("detail-name", "몬스테라 큰 화분")
-        awaitText("sync-detail-plant", "동기화 대기")
+        compose.openTab(Tab.TODAY)
+        compose.tap("done-1")
+        compose.awaitTag("today-empty", 20_000)
+        compose.openPlant(1)
+        compose.tap("edit-plant")
+        compose.type("plant-name", "몬스테라 큰 화분")
+        compose.tap("save")
+        compose.awaitText("detail-name", "몬스테라 큰 화분", 20_000)
+        compose.awaitText("sync-detail-plant", "동기화 대기", 20_000)
         airplaneMode(false)
 
         // Only X is asked; until it picks it keeps P1 with E1, E2 and E9, and the server has no E9.
@@ -368,15 +312,15 @@ class DeleteConflictLocalSupabaseTest {
         // network still coming up; it joins the plant's conflict once sent.
         val conflictLine = "다른 기기에서 바뀐 기록은 보내지 않았어요."
         afterReconnect { has("sync-history-0", conflictLine) && has("sync-detail-plant", conflictLine) }
-        awaitText("open-conflicts", "동기화 충돌 해결 (1건)", merged = true)
-        awaitTag("history-2")
+        compose.awaitText("open-conflicts", "동기화 충돌 해결 (1건)", 20_000)
+        compose.awaitTag("history-2", 20_000)
         assertEquals(before.map { it.getString("id") }.sorted(), ids(rows(token, "care_events")))
         runBlocking {
             assertEquals("the device that synced first has nothing to pick", 0, y.queue.count(userId))
             assertEquals(emptyList<Any>(), DeleteConflicts(y.db).deletedPlants())
         }
-        tap("open-conflicts")
-        awaitText("deletion-0", "몬스테라 큰 화분 · 이 기기에서 보내지 못한 기록 2건")
+        compose.tap("open-conflicts")
+        compose.awaitText("deletion-0", "몬스테라 큰 화분 · 이 기기에서 보내지 못한 기록 2건", 20_000)
         return Triple(token, userId, y)
     }
 
@@ -385,9 +329,9 @@ class DeleteConflictLocalSupabaseTest {
         val (token, userId, y) = plantDeletedWhileTheAppRecordsOffline("delete-keep")
         val versions = { rows(token, "care_events").map { it.getString("id") + "@" + it.get("server_version") }.sorted() }
         val writes = versions()
-        tap("deletion-delete-0")
-        awaitTag("plants-empty")
-        assertEquals(0, count("plant-item-1"))
+        compose.tap("deletion-delete-0")
+        compose.awaitTag("plants-empty", 20_000)
+        assertFalse(compose.isShown("plant-item-1"))
         // Nothing was sent: the tombstones are as Y left them, and E9 never reached the server.
         assertEquals(writes, versions())
         assertEquals(emptyList<JSONObject>(), live(token, "plants") + live(token, "care_events") + live(token, "watering_schedules"))
@@ -403,8 +347,8 @@ class DeleteConflictLocalSupabaseTest {
         scenario!!.moveToState(Lifecycle.State.CREATED)
         scenario!!.moveToState(Lifecycle.State.RESUMED)
         Thread.sleep(5_000)
-        awaitTag("plants-empty")
-        assertEquals(0, count("plant-item-1"))
+        compose.awaitTag("plants-empty", 20_000)
+        assertFalse(compose.isShown("plant-item-1"))
         assertEquals(writes, versions())
     }
 
@@ -413,11 +357,11 @@ class DeleteConflictLocalSupabaseTest {
         val (token, userId, y) = plantDeletedWhileTheAppRecordsOffline("delete-revive")
         val plantId = rows(token, "plants").single().getString("id")
         val history = ids(rows(token, "care_events"))
-        tap("deletion-keep-0")
-        awaitText("detail-name", "몬스테라 큰 화분")
-        listOf("sync-detail-plant", "sync-schedule", "sync-history-0", "sync-history-1", "sync-history-2").forEach { awaitNoTag(it, 60_000) }
-        awaitTag("history-2")
-        assertEquals(0, count("open-conflicts"))
+        compose.tap("deletion-keep-0")
+        compose.awaitText("detail-name", "몬스테라 큰 화분", 20_000)
+        listOf("sync-detail-plant", "sync-schedule", "sync-history-0", "sync-history-1", "sync-history-2").forEach { compose.awaitGone(it, 60_000) }
+        compose.awaitTag("history-2", 20_000)
+        assertFalse(compose.isShown("open-conflicts"))
 
         // The server has P1 back with its id, its schedule, E1, E2 and E9: three live records, no copy.
         compose.waitUntil(60_000) { live(token, "care_events").size == 3 }
@@ -455,22 +399,22 @@ class DeleteConflictLocalSupabaseTest {
             assertEquals(0, y.queue.send(userId))
         }
         airplaneMode(true)
-        tap("plant-item-1")
-        tap("delete-plant")
-        tap("confirm-delete-plant")
-        awaitTag("plants-empty")
+        compose.openPlant(1)
+        compose.tap("delete-plant")
+        compose.tap("confirm-delete-plant")
+        compose.awaitTag("plants-empty", 20_000)
         airplaneMode(false)
 
-        // The deletion waits: nothing of Y's is deleted, and X shows the held deletion on its home screen.
-        afterReconnect { has("held-delete-1") }
+        // The deletion waits: nothing of Y's is deleted, and X shows the held deletion on 내 식물.
+        afterReconnect { compose.isShown("held-delete-1") }
         assertEquals(3, live(token, "care_events").size)
         assertEquals(listOf(plantId), ids(live(token, "plants")))
         runBlocking { assertEquals(0, y.queue.count(userId)) }
-        tap("held-delete-1")
-        awaitText("deletion-0", "다른 기기의 식물: 몬스테라 · 기록 4건")
-        tap("deletion-delete-0")
-        awaitNoTag("held-delete-1", 60_000)
-        awaitTag("plants-empty")
+        compose.tap("held-delete-1")
+        compose.awaitText("deletion-0", "다른 기기의 식물: 몬스테라 · 기록 4건", 20_000)
+        compose.tap("deletion-delete-0")
+        compose.awaitGone("held-delete-1", 60_000)
+        compose.awaitTag("plants-empty", 20_000)
         compose.waitUntil(60_000) { live(token, "plants").isEmpty() }
         assertEquals(emptyList<JSONObject>(), live(token, "care_events") + live(token, "watering_schedules"))
         assertEquals(3, rows(token, "care_events").size)
@@ -538,27 +482,21 @@ class DeleteConflictLocalSupabaseTest {
         // X saves a note with a photo: the note and the photo's file go up, the photo's metadata gets a 503.
         failPhotoWrites = true
         scenario = ActivityScenario.launch(MainActivity::class.java)
-        tap("open-account")
-        type("account-email-input", email)
-        type("account-password", password)
-        tap("sign-in")
-        awaitText("account-summary", "로그인: $email")
-        compose.waitUntil(20_000) { runBlocking { AccountPartitions(LeafdamEnvironment.database(context)).active() } == Partition.Account(userId) }
-        tap("add-plant")
-        type("plant-name", "몬스테라")
-        tap("save")
-        tap("plant-item-1")
-        awaitNoTag("sync-detail-plant", 60_000)
-        tap("add-growth")
-        type("growth-memo", "새 잎")
+        compose.signInAs(email, password, userId)
+        compose.addPlant("몬스테라")
+        compose.openPlant(1)
+        compose.awaitGone("sync-detail-plant", 60_000)
+        compose.tap("add-growth")
+        compose.type("growth-memo", "새 잎")
         picker.answer = Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().setData(insertImage()))
-        tap("pick-photo")
-        awaitTag("growth-form-photo")
-        tap("save")
-        awaitTag("growth-photo-0")
-        awaitNoTag("sync-growth-0", 60_000)
+        compose.tap("pick-photo")
+        compose.tap("photo-gallery")
+        compose.awaitTag("growth-form-photo", 20_000)
+        compose.tap("save")
+        compose.awaitTag("growth-photo-0", 20_000)
+        compose.awaitGone("sync-growth-0", 60_000)
         compose.waitUntil(60_000) { 503 in photoWriteStatuses }
-        awaitText("photo-sync-0", "업로드 실패", timeout = 60_000)
+        compose.awaitText("photo-sync-0", "업로드 실패", 60_000)
         val note = live(token, "growth_records").single()
         assertEquals(emptyList<JSONObject>(), rows(token, "growth_photos"))
 
@@ -568,24 +506,24 @@ class DeleteConflictLocalSupabaseTest {
 
         // X deletes the plant offline before its photo goes again; back online, the photo gets 409.
         airplaneMode(true)
-        tap("delete-plant")
-        tap("confirm-delete-plant")
-        awaitTag("plants-empty")
+        compose.tap("delete-plant")
+        compose.tap("confirm-delete-plant")
+        compose.awaitTag("plants-empty", 20_000)
         val before = photoWriteStatuses.size
         failPhotoWrites = false
         airplaneMode(false)
 
         // The photo does not hold the deletion back: it reaches the server, which holds it for the
-        // changed note, and X is asked on its home screen; deleting anyway deletes it everywhere.
-        afterReconnect { has("held-delete-1") }
+        // changed note, and X is asked on 내 식물; deleting anyway deletes it everywhere.
+        afterReconnect { compose.isShown("held-delete-1") }
         assertEquals(listOf(409), photoWriteStatuses.drop(before))
         assertEquals(listOf(other), ids(live(token, "growth_photos")))
         assertEquals(1, live(token, "plants").size)
-        tap("held-delete-1")
-        awaitText("deletion-0", "다른 기기의 식물: 몬스테라")
-        tap("deletion-delete-0")
-        awaitNoTag("held-delete-1", 60_000)
-        awaitTag("plants-empty")
+        compose.tap("held-delete-1")
+        compose.awaitText("deletion-0", "다른 기기의 식물: 몬스테라", 20_000)
+        compose.tap("deletion-delete-0")
+        compose.awaitGone("held-delete-1", 60_000)
+        compose.awaitTag("plants-empty", 20_000)
         compose.waitUntil(60_000) { live(token, "plants").isEmpty() }
         assertEquals(emptyList<JSONObject>(), live(token, "growth_records") + live(token, "growth_photos"))
         assertEquals("X's photo never reached the server's metadata", listOf(other), ids(rows(token, "growth_photos")))

@@ -1,0 +1,215 @@
+package app.leafdam
+
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.junit4.ComposeTestRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextClearance
+import androidx.compose.ui.test.performTextInput
+import androidx.test.platform.app.InstrumentationRegistry
+import app.leafdam.data.AccountPartitions
+import app.leafdam.data.Partition
+import kotlinx.coroutines.runBlocking
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.number
+
+// How a person uses the app, for every test class that drives the real activity.
+
+/** The longest a screen may take under a busy host; a test that passes never waits this long. */
+private const val WAIT_MILLIS = 20_000L
+
+/** The texts the nodes tagged [tag] show now, those inside a card included. */
+internal fun ComposeTestRule.textsOf(tag: String): List<String> =
+    onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().flatMap { it.allTexts() }
+
+private fun SemanticsNode.allTexts(): List<String> =
+    config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } +
+        listOfNotNull(config.getOrNull(SemanticsProperties.EditableText)?.text) + children.flatMap { it.allTexts() }
+
+internal fun ComposeTestRule.isShown(tag: String): Boolean =
+    onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+
+/**
+ * Screens read Room on IO after they compose, and Compose's idle sync does not wait for that. So
+ * every helper waits for [tag] first.
+ */
+internal fun ComposeTestRule.awaitTag(tag: String, timeoutMillis: Long = WAIT_MILLIS) {
+    waitUntil("a node tagged '$tag'", timeoutMillis) { isShown(tag) }
+}
+
+internal fun ComposeTestRule.awaitGone(tag: String, timeoutMillis: Long = WAIT_MILLIS) {
+    waitUntil("no node tagged '$tag'", timeoutMillis) { !isShown(tag) }
+}
+
+/** Waits until a text under [tag] contains [value]; says what was there instead when it never does. */
+internal fun ComposeTestRule.awaitText(tag: String, value: String, timeoutMillis: Long = WAIT_MILLIS) {
+    var seen = emptyList<String>()
+    try {
+        waitUntil(timeoutMillis) {
+            seen = textsOf(tag)
+            seen.any { value in it }
+        }
+    } catch (e: Throwable) {
+        throw AssertionError("'$tag' never showed '$value'; last seen: $seen", e)
+    }
+}
+
+/** The node tagged [tag], scrolled into view when it is on a page that scrolls. */
+internal fun ComposeTestRule.node(tag: String): SemanticsNodeInteraction {
+    awaitTag(tag)
+    val node = onNodeWithTag(tag)
+    val scrolls = generateSequence(node.fetchSemanticsNode().parent) { it.parent }.any { SemanticsActions.ScrollBy in it.config }
+    return if (scrolls) node.performScrollTo() else node
+}
+
+/**
+ * Taps the button tagged [tag] once it takes taps: a list locks its buttons for a moment after a
+ * change, and the app's message covers what is behind it until it leaves.
+ */
+internal fun ComposeTestRule.tap(tag: String) {
+    awaitTag(tag)
+    waitUntil("'$tag' taking a tap", WAIT_MILLIS) { SemanticsProperties.Disabled !in onNodeWithTag(tag).fetchSemanticsNode().config }
+    val node = node(tag)
+    waitUntil("'$tag' clear of the message", WAIT_MILLIS) {
+        val messages = onAllNodesWithTag("snackbar").fetchSemanticsNodes()
+        val covered = messages.any { it.boundsInRoot.overlaps(node.fetchSemanticsNode().boundsInRoot) }
+        if (covered) mainClock.advanceTimeBy(500)
+        !covered
+    }
+    node.performClick()
+}
+
+internal fun ComposeTestRule.type(tag: String, text: String) {
+    node(tag).performTextClearance()
+    onNodeWithTag(tag).performTextInput(text)
+}
+
+/** Opens [tab] by its button in the tab bar, leaving the screens above the open tab's root first. */
+internal fun ComposeTestRule.openTab(tab: Tab) {
+    val button = "tab-${tab.name.lowercase()}"
+    waitForIdle()
+    while (!isShown(button)) tap("back")
+    tap(button)
+}
+
+/** Opens the detail of plant [plantId] from 내 식물. */
+internal fun ComposeTestRule.openPlant(plantId: Long) {
+    openTab(Tab.PLANTS)
+    tap("plant-item-$plantId")
+    awaitTag("detail-name")
+}
+
+/** Adds a plant from 내 식물 and waits until the list is back. */
+internal fun ComposeTestRule.addPlant(name: String, location: String = "") {
+    openTab(Tab.PLANTS)
+    tap("add-plant")
+    type("plant-name", name)
+    if (location.isNotEmpty()) type("plant-location", location)
+    tap("save")
+    awaitTag("tab-plants")
+}
+
+/** Picks an interval of [days] on an open schedule form: a chip when there is one, else the stepper. */
+internal fun ComposeTestRule.pickInterval(days: Int) {
+    awaitTag("interval-other")
+    if (isShown("interval-$days")) return tap("interval-$days")
+    tap("interval-other")
+    fun shown() = textsOf("interval-days").single().removeSuffix("일").toIntOrNull() ?: 0
+    awaitTag("interval-days")
+    while (shown() != days) tap(if (shown() < days) "interval-more" else "interval-less")
+    tap("interval-apply")
+    awaitGone("interval-sheet")
+}
+
+/** Opens the calendar behind [field], turns to the month of [epochDay], picks the day and applies it. */
+internal fun ComposeTestRule.pickDay(field: String, epochDay: Long) {
+    tap(field)
+    awaitTag("calendar-month")
+    val wanted = LocalDate.fromEpochDays(epochDay).let { it.year * 12 + it.month.number - 1 }
+    fun shown(): Int {
+        val (year, month) = Regex("(\\d+)년 (\\d+)월").find(textsOf("calendar-month").single())!!.destructured
+        return year.toInt() * 12 + month.toInt() - 1
+    }
+    while (shown() != wanted) {
+        tap(if (shown() < wanted) "calendar-next" else "calendar-previous")
+        waitForIdle()
+    }
+    tap("day-$epochDay")
+    tap("calendar-apply")
+    awaitGone("calendar")
+}
+
+/** Fills the open schedule form with both values and saves it. */
+internal fun ComposeTestRule.saveSchedule(intervalDays: Int, nextDueEpochDay: Long) {
+    pickInterval(intervalDays)
+    pickDay("schedule-next-day", nextDueEpochDay)
+    tap("save")
+    awaitTag("detail-name")
+}
+
+/** Gives plant [plantId] a watering schedule from its detail and leaves the detail open. */
+internal fun ComposeTestRule.setWatering(plantId: Long, intervalDays: Int, nextDueEpochDay: Long) {
+    openPlant(plantId)
+    tap("edit-schedule")
+    saveSchedule(intervalDays, nextDueEpochDay)
+}
+
+/** How long the account row must stay before the switch to other records counts as over. */
+private const val SETTLED_MILLIS = 500L
+
+/** Opens the account screen from 설정. */
+internal fun ComposeTestRule.openAccount(timeoutMillis: Long = WAIT_MILLIS) {
+    openTab(Tab.SETTINGS)
+    awaitTag("open-account", timeoutMillis)
+    tap("open-account")
+}
+
+internal fun ComposeTestRule.typeAccount(email: String, password: String) {
+    type("account-email-input", email)
+    type("account-password", password)
+}
+
+/** Signs in with what the open account screen holds and waits until that screen has closed by itself. */
+internal fun ComposeTestRule.submitSignIn(timeoutMillis: Long = WAIT_MILLIS) {
+    tap("sign-in")
+    awaitTag("tab-settings", timeoutMillis)
+}
+
+/** Waits until 설정 says that [email] is signed in. */
+internal fun ComposeTestRule.awaitSignedIn(email: String, timeoutMillis: Long = WAIT_MILLIS) =
+    awaitAccountRow(email, "로그인되어 있어요", timeoutMillis)
+
+/** Waits until 설정 says that nobody is signed in. */
+internal fun ComposeTestRule.awaitSignedOut(timeoutMillis: Long = WAIT_MILLIS) =
+    awaitAccountRow("로그인 · 가입", "로그인하면 다른 기기에서도 기록을 볼 수 있어요", timeoutMillis)
+
+/**
+ * The screens start over a moment after the account and the stored partition changed. A test that
+ * opened another tab before that would lose its screen, so the row has to stay for a while.
+ */
+private fun ComposeTestRule.awaitAccountRow(title: String, state: String, timeoutMillis: Long) {
+    openTab(Tab.SETTINGS)
+    var since: Long? = null
+    waitUntil("설정 saying '$title', '$state'", timeoutMillis) {
+        val now = System.currentTimeMillis()
+        val start = if (textsOf("open-account") == listOf(title, state)) since ?: now else null
+        since = start
+        start != null && now - start >= SETTLED_MILLIS
+    }
+}
+
+/** Signs in from 설정 and waits until the records of [userId] are the ones on screen; 설정 stays open. */
+internal fun ComposeTestRule.signInAs(email: String, password: String, userId: String) {
+    openAccount()
+    typeAccount(email, password)
+    submitSignIn()
+    val database = LeafdamEnvironment.database(InstrumentationRegistry.getInstrumentation().targetContext)
+    waitUntil("the partition of $userId", WAIT_MILLIS) { runBlocking { AccountPartitions(database).active() } == Partition.Account(userId) }
+    awaitSignedIn(email)
+}

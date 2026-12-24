@@ -9,15 +9,9 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.provider.Settings
 import android.view.accessibility.AccessibilityNodeInfo
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
-import androidx.compose.ui.test.onAllNodesWithTag
-import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextClearance
-import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import app.leafdam.data.LEAFDAM_DATABASE_FILE
@@ -74,28 +68,11 @@ class NotificationPermissionDeniedTest {
         context.getSystemService(NotificationManager::class.java).cancelAll()
     }
 
-    private fun awaitTag(tag: String) {
-        compose.waitUntil("a node tagged '$tag'", 20_000) {
-            compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
-        }
-    }
-
-    private fun tap(tag: String) {
-        awaitTag(tag)
-        compose.onNodeWithTag(tag).performScrollTo().performClick()
-    }
-
-    private fun type(tag: String, text: String) {
-        awaitTag(tag)
-        compose.onNodeWithTag(tag).performScrollTo().performTextClearance()
-        compose.onNodeWithTag(tag).performTextInput(text)
-    }
-
-    private fun text(tag: String): String {
-        awaitTag(tag)
-        return compose.onAllNodesWithTag(tag).fetchSemanticsNodes().joinToString(" | ") { node ->
-            node.config.getOrNull(SemanticsProperties.Text)?.joinToString(" ").orEmpty()
-        }
+    /** N-1: today's list shows the plant, and the notice about the reminders. */
+    private fun assertPlantAndNoticeOnToday() {
+        compose.awaitTag("notifications-blocked", 20_000)
+        compose.node("notifications-blocked").assertTextEquals(MESSAGE_NOTIFICATIONS_BLOCKED)
+        compose.node("today-item-1").assertTextContains("몬스테라")
     }
 
     /** Presses "Don't allow" in the system permission dialog, as the user would. */
@@ -119,24 +96,22 @@ class NotificationPermissionDeniedTest {
     @Test
     fun deniedAtTheFirstScheduleSaveTodayStillShowsThePlantWithTheNotice() {
         scenario = ActivityScenario.launch(MainActivity::class.java)
-        tap("add-plant")
-        type("plant-name", "몬스테라")
-        tap("save")
-        tap("plant-item-1")
-        tap("edit-schedule")
-        type("schedule-interval", "3")
-        type("schedule-next-in", "0")
-        tap("save")
+        compose.awaitTag("today-empty", 20_000)
+        compose.addPlant("몬스테라")
+        compose.openPlant(1)
+        compose.tap("edit-schedule")
+        compose.pickInterval(3)
+        compose.pickDay("schedule-next-day", LeafdamEnvironment.clock.todayEpochDay())
+        compose.tap("save") // not saveSchedule: the system dialog covers the app before the detail is back
         denyInTheSystemDialog()
 
         // N-2: the denial neither blocks nor undoes the save.
-        assertTrue(text("detail-next-due").startsWith("다음 물주기"))
+        compose.awaitText("detail-next-due", "오늘 물주기", 20_000)
         assertFalse(WateringReminders.canPost(context))
-        tap("back")
 
         // N-1: the plant is on today's list, with the notice and the way to the settings above it.
-        assertEquals(MESSAGE_NOTIFICATIONS_BLOCKED, text("notifications-blocked"))
-        assertTrue(text("today-item-1").contains("몬스테라"))
+        compose.openTab(Tab.TODAY)
+        assertPlantAndNoticeOnToday()
         val settings = Instrumentation.ActivityMonitor(
             IntentFilter(Settings.ACTION_APP_NOTIFICATION_SETTINGS),
             Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null),
@@ -144,7 +119,7 @@ class NotificationPermissionDeniedTest {
         )
         instrumentation.addMonitor(settings)
         try {
-            tap("notification-settings")
+            compose.tap("notification-settings")
             compose.waitUntil("the app's notification settings were opened", 10_000) { settings.hits == 1 }
         } finally {
             instrumentation.removeMonitor(settings)
@@ -162,8 +137,7 @@ class NotificationPermissionDeniedTest {
         LeafdamEnvironment.closeDatabase()
         assertFalse(WateringReminders.shouldAskPermission(context))
         scenario = ActivityScenario.launch(MainActivity::class.java)
-        assertEquals(MESSAGE_NOTIFICATIONS_BLOCKED, text("notifications-blocked"))
-        assertTrue(text("today-item-1").contains("몬스테라"))
+        assertPlantAndNoticeOnToday()
         assertTrue(
             "still not granted",
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED,
