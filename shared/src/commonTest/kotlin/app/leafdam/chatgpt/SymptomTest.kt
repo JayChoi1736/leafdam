@@ -14,6 +14,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
@@ -29,6 +30,7 @@ import kotlinx.serialization.json.jsonPrimitive
 
 private const val TODAY = 20_830L // 2027-01-12
 private val SEOUL = TimeZone.of("Asia/Seoul")
+private val REPLY = Reply(readAnswer("""{"verdict":"cannot_tell","summary":"답"}""")!!, null, true)
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SymptomTest {
@@ -103,14 +105,14 @@ class SymptomTest {
     }
 
     @Test
-    fun answersAreReadThroughWordsFencesAndWrongFields() {
-        val answer = assertIs<Answer.Checked>(
+    fun answersAreReadThroughWordsFencesAndExtraFields() {
+        val answer = assertNotNull(
             readAnswer(
-                """답입니다. ```json
+                """답입니다. 과습이 확실해요. ```json
                 {"verdict":"Problem_Suspected","summary":"과습일 수 있어요. 확실하지 않아요.","causes":[
                  {"name":"과습","confidence":"HIGH","evidence_from_photos":["노란 잎"],"evidence_from_records":null},
                  {"name":"빛 부족","confidence":"certain"},{"confidence":"low"},{"name":"해충"},{"name":"넷째"}],
-                 "check_next":"흙 만져 보기","do_now":[],"extra":1}
+                 "check_next":"흙 만져 보기","do_now":[],"extra":"과습이 확실해요."}
                 ```""",
             ),
         )
@@ -118,39 +120,100 @@ class SymptomTest {
         assertEquals(listOf("과습" to Confidence.HIGH, "빛 부족" to Confidence.LOW, "해충" to Confidence.LOW), answer.causes.map { it.name to it.confidence })
         assertEquals(listOf("흙 만져 보기"), answer.checkNext)
         assertEquals(emptyList(), answer.notes)
-
-        val plain = assertIs<Answer.Unstructured>(readAnswer("잘 모르겠어요."))
-        assertEquals("잘 모르겠어요." to listOf(Note.NOT_STRUCTURED), plain.text to plain.notes)
-        assertEquals(Verdict.UNKNOWN, assertIs<Answer.Checked>(readAnswer("""{"verdict":"cannot_tell"}""")).verdict)
+        assertFalse("확실해요" in answer.asText())
     }
 
     @Test
-    fun pesticideNamesAndDosesAreHiddenAndCertainWordsAreMarked() {
-        fun notes(text: String) = readAnswer("""{"verdict":"healthy","summary":"$text"}""").let { (it as Answer.Checked).summary to it.notes }
-        assertEquals("(약 이름이나 용량이라 숨김)" to listOf(Note.PESTICIDE_HIDDEN), notes("코니도를 뿌리세요."))
-        assertEquals(listOf(Note.PESTICIDE_HIDDEN), notes("살충제를 1000배로 희석하세요.").second)
-        assertEquals(listOf(Note.TOO_CERTAIN), notes("과습이 확실해요.").second)
-        assertEquals(listOf(Note.TOO_CERTAIN), notes("분명히 과습이에요.").second)
-        assertEquals(listOf(Note.TOO_CERTAIN), notes("확실한 과습이에요.").second)
-        val split = assertIs<Answer.Checked>(readAnswer("""{"verdict":"healthy","do_now":["살충제를 쓰세요","물 1리터에 2ml를 타세요"],"check_next":["물 200ml를 주세요"]}"""))
-        assertEquals(listOf("살충제를 쓰세요", "(약 이름이나 용량이라 숨김)"), split.doNow)
-        assertEquals(listOf("물 200ml를 주세요"), split.checkNext)
-        for (fine in listOf("확실한 원인은 알 수 없어요.", "물 200ml를 주세요.", "약이 필요하면 농업기술센터에 물어보세요.", "사진만으로는 확실히 알 수 없어요.", "원인이 분명하지 않아요.")) {
-            assertEquals(fine to emptyList(), notes(fine))
+    fun anAnswerWithoutTheAgreedStructureIsNoAnswer() {
+        val broken = listOf(
+            "", "잘 모르겠어요.", "과습이 확실해요. 코니도를 1000배로 뿌리세요.", "[]", "null", "{}",
+            """{"verdict":"healthy"}""",
+            """{"verdict":"cannot_tell","summary":" "}""",
+            """{"verdict":"과습","summary":"과습이에요."}""",
+            """{"summary":"과습이에요."}""",
+            """{"verdict":["healthy"],"summary":"좋아 보여요."}""",
+            """{"verdict":"healthy","summary":{"text":"좋아 보여요."}}""",
+            """{"verdict":"healthy","summary":"좋아 보여요.","causes":"과습"}""",
+            """{"verdict":"healthy","summary":"좋아 보여요.","causes":["과습"]}""",
+            """{"verdict":"healthy","summary":"좋아 보여요.","causes":[{"name":"과습","evidence_from_photos":{"1":"노란 잎"}}]}""",
+            """{"verdict":"healthy","summary":"좋아 보여요.","do_now":[["물"]]}""",
+            """{"verdict":"healthy","summary":"좋아 보여요.","do_now":["물""",
+            """{"verdict":"healthy","summary":"좋아 보여요."} {"verdict":"healthy","summary":"좋아 보여요."}""",
+        )
+        for (raw in broken) assertNull(readAnswer(raw), raw)
+        assertEquals(Verdict.UNKNOWN, readAnswer("""{"verdict":"cannot_tell","summary":"사진이 흐려서 모르겠어요."}""")?.verdict)
+    }
+
+    private fun summaryOf(text: String) = readAnswer("""{"verdict":"healthy","summary":"$text"}""")!!.let { it.summary to it.notes }
+
+    @Test
+    fun certainSentencesAreHiddenAndCarefulOnesStay() {
+        val certain = listOf(
+            "과습이 확실해요.", "과습이 확실합니다.", "분명히 과습이에요.", "확실한 과습이에요.", "과습이 틀림없어요.", "과습이 틀림 없습니다.",
+            "명백한 과습입니다.", "100% 과습이에요.", "100퍼센트 과습이에요.", "과습이라고 확신해요.", "의심할 여지 없이 과습이에요.",
+            "과습이에요.", "원인은 과습입니다.", "물을 자주 줬기 때문이에요.", "뿌리 썩음이 원인이에요.", "분명히 과습이니 물을 주지 않는 게 좋아요.",
+        )
+        for (text in certain) assertEquals("(단정하는 문장이라 숨김)" to listOf(Note.CERTAINTY_HIDDEN), summaryOf(text), text)
+        assertEquals(
+            "잎이 노랗게 보여요. (단정하는 문장이라 숨김) 물을 미뤄 보세요." to listOf(Note.CERTAINTY_HIDDEN),
+            summaryOf("잎이 노랗게 보여요. 과습이 확실해요. 과습이에요. 물을 미뤄 보세요."),
+        )
+        val careful = listOf(
+            "확실한 원인은 알 수 없어요.", "사진만으로는 확실히 알 수 없어요.", "원인이 분명하지 않아요.", "100% 확신할 수는 없어요.", "과습이라고 단정하기 어려워요.",
+            "과습일 수 있어요.", "과습 때문일 수 있어요.", "원인은 과습으로 보여요.", "가능한 원인은 과습이에요.", "과습은 아니에요.", "경계가 분명한 갈색 반점이 보여요.",
+            "마지막으로 물을 준 날은 1월 10일이에요.", "건강한 새잎이에요.",
+        )
+        for (text in careful) assertEquals(text to emptyList(), summaryOf(text), text)
+    }
+
+    @Test
+    fun hiddenWordsReachNeitherTheReportNorASavedRecord() {
+        val bad = "과습이 확실해요."
+        val dose = "코니도를 1000배로 뿌리세요."
+        for (words in listOf(bad, dose)) {
+            val answer = readAnswer(
+                """{"verdict":"problem_suspected","summary":"$words","causes":[{"name":"$words","confidence":"high","evidence_from_photos":["$words"],
+                "evidence_from_records":["$words"]}],"check_next":["$words"],"do_now":["$words"],"missing":["$words"]}""",
+            )!!
+            assertEquals(1, answer.notes.size)
+            val question = Question(Model("m", "M", null), listOf(photo()), emptyList(), TODAY)
+            val texts = listOf(
+                answer.asText(),
+                memoOf(answer, question.model, 1),
+                report(Device("1", "p", "s"), emptyList(), listOf(Run(question, 1.0, Run.Result.Answered(Reply(answer, null, true))))),
+            )
+            for (text in texts) for (word in listOf("확실해요", "코니도", "1000배")) assertFalse(word in text, text)
         }
+    }
+
+    @Test
+    fun pesticideNamesAndDosesAreHidden() {
+        val hidden = "(약 이름이나 용량이라 숨김)" to listOf(Note.PESTICIDE_HIDDEN)
+        for (text in listOf("코니도를 뿌리세요.", "살충제를 1000배로 희석하세요.", "살균제를 천 배로 희석하세요.", "살충제를 물 500ml에 타세요.")) {
+            assertEquals(hidden, summaryOf(text), text)
+        }
+        for (fine in listOf("물 200ml를 주세요.", "약이 필요하면 농업기술센터에 물어보세요.", "잎의 30%가 노랗게 보여요.")) assertEquals(fine to emptyList(), summaryOf(fine))
+
+        // The name of a chemical and its dose can stand in two lines or two fields.
+        val split = readAnswer(
+            """{"verdict":"healthy","summary":"살균제가 도움이 될 수 있어요.","do_now":["살충제를 쓰세요","물 1리터에 2ml를 타세요"],
+            "check_next":["물 200ml를 주세요","500배로 묽게 하세요"]}""",
+        )!!
+        assertEquals(listOf("살충제를 쓰세요", hidden.first), split.doNow)
+        assertEquals(listOf("물 200ml를 주세요", hidden.first), split.checkNext)
     }
 
     @Test
     fun aSavedAnswerIsMarkedAndAlwaysFitsAGrowthRecord() {
         val model = Model("m", "M 1", null)
-        fun answer(line: String) = Answer.Checked(Verdict.PROBLEM, "요약", listOf(Cause("과습", Confidence.LOW, listOf(line), emptyList())), emptyList(), listOf("물 미루기"), emptyList(), emptyList())
+        fun answer(line: String) = Answer(Verdict.PROBLEM, "요약", listOf(Cause("과습", Confidence.LOW, listOf(line), emptyList())), emptyList(), listOf("물 미루기"), emptyList(), emptyList())
         val whole = memoOf(answer("노란 잎"), model, photoCount = 1)
         assertTrue(whole.startsWith("[AI 참고, 진단 아님]"))
         assertTrue("노란 잎" in whole)
         val short = memoOf(answer("가".repeat(3000)), model, photoCount = 3)
         assertTrue(short.length <= MAX_GROWTH_MEMO_LENGTH)
         for (part in listOf("사진 3장 중 첫 장", "문제가 의심돼요", "과습 (확신 정도: 낮음)", "지금 할 일: 물 미루기", "줄였어요")) assertTrue(part in short, part)
-        val long = memoOf(Answer.Unstructured("가".repeat(3000), emptyList()), model, 1)
+        val long = memoOf(answer("노란 잎").copy(summary = "가".repeat(3000)), model, 1)
         assertEquals(MAX_GROWTH_MEMO_LENGTH, long.length)
     }
 
@@ -165,7 +228,7 @@ class SymptomTest {
     /** Answers [ask] when the test says so, and records what was sent. */
     private class FakeChatGpt : ChatGpt {
         val sent = mutableListOf<Question>()
-        var answer = CompletableDeferred(Reply(Answer.Unstructured("답", emptyList()), null, true))
+        var answer = CompletableDeferred(REPLY)
         var modelFailure: Failure? = null
         override val connection = MutableStateFlow<Connection>(Connection.Connected(null, false))
         override val steps = MutableStateFlow(emptyList<StepResult>())
@@ -262,7 +325,7 @@ class SymptomTest {
         val chatGpt = FakeChatGpt().apply { answer = CompletableDeferred<Reply>().also { it.completeExceptionally(Failure(Problem.USAGE_LIMIT, "http_429")) } }
         val check = check(chatGpt).apply { loadModels(); add(photo()); review(facts, TODAY); send() }
         assertEquals(Problem.USAGE_LIMIT, assertIs<Run.Result.Failed>(check.runs.single().result).failure.problem)
-        chatGpt.answer = CompletableDeferred(Reply(Answer.Unstructured("답", emptyList()), null, true))
+        chatGpt.answer = CompletableDeferred(REPLY)
         check.again(check.runs.single())
         assertIs<Stage.Review>(check.stage)
         check.send()

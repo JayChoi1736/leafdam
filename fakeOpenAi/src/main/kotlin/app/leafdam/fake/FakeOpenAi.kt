@@ -38,6 +38,9 @@ enum class Mode {
     // Requests
     REVOKED, USAGE_LIMIT, USAGE_LIMIT_MID_STREAM, FAILED_MID_STREAM, CUT_STREAM, INCOMPLETE, NOT_ELIGIBLE, NO_SCHEMA, NO_IMAGES,
     DETAIL_ONLY, SLOW, REFUSE_TOKENS, PLAN_WITHDRAWN, NO_ANSWER,
+
+    // Complete answers that must not be shown as they are
+    FREE_TEXT, CERTAIN_WORDS,
 }
 
 /** One request as it arrived. */
@@ -113,6 +116,9 @@ class FakeOpenAi(host: String = "127.0.0.1", port: Int = 0, private val askInBro
     val questions: List<Recorded> get() = to(RESPONSES)
 
     override fun close() = socket.close()
+
+    /** From now on every access token given out so far is refused; the refresh tokens still work. */
+    fun endAccessTokens() = sessions.forEach { it.accessUntil = 0 }
 
     private fun serve(connection: Socket) {
         connection.use {
@@ -370,6 +376,12 @@ class FakeOpenAi(host: String = "127.0.0.1", port: Int = 0, private val askInBro
 
     /** Different with and without records, so the comparison shows something. */
     private fun sampleAnswer(request: Recorded): String {
+        if (mode == Mode.FREE_TEXT) return UNSAFE_WORDS
+        if (mode == Mode.CERTAIN_WORDS) {
+            return """{"verdict":"problem_suspected","summary":"아래 잎이 노랗게 보여요. $UNSAFE_WORDS","causes":[
+                {"name":"과습","confidence":"high","evidence_from_photos":["$UNSAFE_WORDS"],"evidence_from_records":[]}],
+                "check_next":["흙이 젖어 있는지 만져 보세요."],"do_now":["살충제를 쓰세요.","물 1리터에 2ml를 타세요."],"missing":[]}"""
+        }
         val withRecords = request.texts.any { "\"watering\"" in it }
         val photos = request.images.size
         val evidence = if (withRecords) """["최근 물주기 간격이 짧아 보여요."]""" else "[]"
@@ -392,6 +404,9 @@ class FakeOpenAi(host: String = "127.0.0.1", port: Int = 0, private val askInBro
         const val EMAIL = "owner@example.test"
         const val PLAN_SCOPE = "chatgpt.tokens.use.direct"
         const val SLOW_MILLIS = 15_000L
+
+        /** What [Mode.FREE_TEXT] answers and [Mode.CERTAIN_WORDS] puts into its fields. */
+        const val UNSAFE_WORDS = "과습이 확실해요."
         val SCOPES = setOf("openid", "profile", "email", "offline_access", "resource.invoke", PLAN_SCOPE)
         private const val KEY_ID = "fake-key"
         private const val UNSUPPORTED = "subscription_sharing_unsupported_capability"

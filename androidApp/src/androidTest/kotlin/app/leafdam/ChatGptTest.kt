@@ -15,6 +15,7 @@ import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -27,6 +28,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import app.leafdam.chatgpt.CHATGPT_STORE_DIR
 import app.leafdam.chatgpt.Connection
 import app.leafdam.chatgpt.Endpoints
+import app.leafdam.chatgpt.Problem
 import app.leafdam.data.AndroidGrowthPhotos
 import app.leafdam.data.GrowthPhoto
 import app.leafdam.data.GrowthRepository
@@ -217,6 +219,21 @@ class ChatGptTest {
         }
     }
 
+    /** The files that hold the guest's tokens. */
+    private fun sessionFiles() = File(context.filesDir, "$CHATGPT_STORE_DIR/guest").listFiles().orEmpty().filter { "session" in it.name }
+
+    private fun copiedReport(): String {
+        tap("chatgpt-copy-report")
+        awaitTag("chatgpt-copied")
+        var report = ""
+        scenario!!.onActivity { report = it.getSystemService(ClipboardManager::class.java).primaryClip!!.getItemAt(0).text.toString() }
+        return report
+    }
+
+    /** Every text on the screen, also what is scrolled out of sight. */
+    private fun screenText() = compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.Text), useUnmergedTree = true).fetchSemanticsNodes()
+        .joinToString("\n") { it.config[SemanticsProperties.Text].joinToString("") }
+
     private fun send() {
         tap("symptom-review")
         tap("symptom-send")
@@ -296,10 +313,7 @@ class ChatGptTest {
         assertTrue(record.memo, record.memo.startsWith("[AI 참고, 진단 아님]"))
         assertNoMetadata(runBlocking { AndroidGrowthPhotos(context).read(record.photo!!.id) }!!)
 
-        tap("chatgpt-copy-report")
-        awaitTag("chatgpt-copied")
-        var report = ""
-        scenario!!.onActivity { report = it.getSystemService(ClipboardManager::class.java).primaryClip!!.getItemAt(0).text.toString() }
+        val report = copiedReport()
         for (expected in listOf("Android", "fake-plant-1", "사진과 기록", "사진만", "과습", "합계 1555")) assertTrue(expected, expected in report)
         for (secret in fake.secrets + FakeOpenAi.EMAIL + "아래 잎이 노래짐") assertFalse(secret in report)
         assertNoSecretLeft()
@@ -357,6 +371,105 @@ class ChatGptTest {
     }
 
     @Test
+    fun aResultWithAWrongStateNonceOrSignatureStoresNothing() {
+        openSymptom()
+        tap("symptom-connect")
+        awaitTag("chatgpt-sign-in")
+        val chatGpt = LeafdamEnvironment.chatGpts(context).of(Partition.Guest)
+        for ((mode, code) in listOf(Mode.WRONG_STATE to "state", Mode.WRONG_NONCE to "id_token_nonce", Mode.BAD_SIGNATURE to "id_token_signature")) {
+            fake.mode = mode
+            tap("chatgpt-sign-in")
+            // The last attempt's words stay until this one ends, so wait for this one's code.
+            compose.waitUntil("$mode ends with $code", 30_000) {
+                shown("chatgpt-problem-code") && textOf("chatgpt-problem-code") == "오류 코드: $code"
+            }
+            assertEquals("$mode", Problem.SIGN_IN_UNSAFE.title, textOf("chatgpt-problem"))
+            assertTrue("$mode", chatGpt.connection.value is Connection.NotConnected)
+            assertEquals("$mode", emptyList<File>(), sessionFiles())
+            // A wrong state ends it before the code is exchanged; the other two are found in the answer to that.
+            if (mode == Mode.WRONG_STATE) assertEquals(0, fake.to("/api/accounts/oauth/token").size)
+        }
+        assertEquals("no token was used", 0, fake.requests.count { it.path.startsWith("/v1/") })
+        assertNoSecretLeft()
+
+        fake.mode = Mode.NORMAL
+        tap("chatgpt-sign-in")
+        awaitTag("chatgpt-welcome")
+        assertTrue(sessionFiles().isNotEmpty())
+    }
+
+    @Test
+    fun aRefreshReplacesTheStoredTokensAndTheNewOnesAreUsedAfterARestart() {
+        fake.accessSeconds = 60 // under the two minutes before which the app refreshes
+        openSymptom()
+        tap("symptom-connect")
+        tap("chatgpt-sign-in")
+        tap("chatgpt-welcome-ok")
+        val before = sessionFiles().single().readBytes()
+        assertEquals(0, fake.to("/v1/models").size)
+
+        fake.accessSeconds = 3600
+        tap("back") // the draft asks for the models, which needs a fresh token
+        pickPhotos(1)
+        compose.waitUntil(30_000) { fake.to("/v1/models").isNotEmpty() }
+        val issued = fake.to("/api/accounts/oauth/token")
+        assertEquals(listOf("authorization_code", "refresh_token"), issued.map { it.form["grant_type"] })
+        assertFalse("the stored session was replaced", before.contentEquals(sessionFiles().single().readBytes()))
+
+        die()
+        launch()
+        tap("plant-item-1")
+        tap("open-symptom")
+        pickPhotos(1)
+        send()
+        awaitTag("symptom-answer-0")
+        // The server ended the first access and refresh token at the refresh, and takes only the new access token.
+        assertEquals("the kept session needed no other refresh", 2, fake.to("/api/accounts/oauth/token").size)
+        assertEquals(1, (fake.to("/v1/models") + fake.questions).map { it.headers["authorization"] }.toSet().size)
+
+        // The new refresh token was kept, too: the next refresh is accepted with it.
+        val old = issued.last().form.getValue("refresh_token")
+        fake.endAccessTokens()
+        tap("symptom-compare")
+        tap("symptom-send")
+        awaitTag("symptom-answer-1")
+        val last = fake.to("/api/accounts/oauth/token").last().form
+        assertEquals("refresh_token", last["grant_type"])
+        assertFalse("the first refresh token is not used again", old == last["refresh_token"])
+        assertNoSecretLeft()
+    }
+
+    @Test
+    fun wordsOutsideTheAgreedAnswerAreNotShownCopiedOrSaved() {
+        openSymptom()
+        connect()
+        pickPhotos(1)
+        fake.mode = Mode.FREE_TEXT
+        send()
+        assertEquals(Problem.UNREADABLE_ANSWER.title, textOf("symptom-problem-0"))
+        assertFalse(shown("symptom-answer-0") || shown("symptom-save-0"))
+        assertFalse(FakeOpenAi.UNSAFE_WORDS in screenText())
+        copiedReport().let { report ->
+            assertTrue(report, "answer_format" in report)
+            assertFalse(FakeOpenAi.UNSAFE_WORDS in report)
+        }
+
+        fake.mode = Mode.CERTAIN_WORDS
+        tap("symptom-again-0")
+        tap("symptom-send")
+        assertEquals("아래 잎이 노랗게 보여요. (단정하는 문장이라 숨김)", textOf("symptom-answer-0-summary"))
+        awaitTag("symptom-answer-0-note-CERTAINTY_HIDDEN")
+        awaitTag("symptom-answer-0-note-PESTICIDE_HIDDEN")
+        tap("symptom-save-0")
+        awaitTag("symptom-saved-0")
+        val saved = runBlocking { GrowthRepository(LeafdamEnvironment.database(context)).recordsFor(1) }.single().memo
+        for (text in listOf(screenText(), copiedReport(), saved)) {
+            assertTrue(text, "(단정하는 문장이라 숨김)" in text)
+            for (bad in listOf(FakeOpenAi.UNSAFE_WORDS, "2ml")) assertFalse(text, bad in text)
+        }
+    }
+
+    @Test
     fun aResultThatArrivesWhileTheAppIsInTheBackgroundIsTaken() {
         browser.holding = true
         openSymptom()
@@ -401,10 +514,10 @@ class ChatGptTest {
         tap("open-symptom")
         awaitTag("symptom-add-photo")
         val chatGpt = LeafdamEnvironment.chatGpts(context).of(Partition.Guest)
-        assertTrue(File(context.filesDir, "$CHATGPT_STORE_DIR/guest").list()!!.any { "session" in it })
+        assertTrue(sessionFiles().isNotEmpty())
         runBlocking { chatGpt.disconnect() }
         awaitTag("symptom-not-connected")
-        assertFalse(File(context.filesDir, "$CHATGPT_STORE_DIR/guest").list()!!.any { "session" in it })
+        assertTrue(sessionFiles().isEmpty())
         assertEquals(1, fake.to("/api/accounts/oauth/revoke").size)
         assertNoSecretLeft()
     }

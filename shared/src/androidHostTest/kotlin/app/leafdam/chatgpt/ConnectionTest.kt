@@ -381,8 +381,7 @@ class ConnectionTest {
         for ((photos, sentFacts) in listOf(1 to emptyList(), 5 to facts)) {
             val question = question(photos, sentFacts)
             val reply = assistant.ask(question)
-            val answer = assertIs<Answer.Checked>(reply.answer)
-            assertEquals(Verdict.PROBLEM, answer.verdict)
+            assertEquals(Verdict.PROBLEM, reply.answer.verdict)
             assertEquals(Usage(1234, 321, 1555), reply.usage)
             assertTrue(reply.schemaAccepted)
 
@@ -409,6 +408,7 @@ class ConnectionTest {
             Mode.NOT_ELIGIBLE to Problem.PLAN_NOT_ELIGIBLE,
             Mode.NO_IMAGES to Problem.NO_IMAGE_INPUT,
             Mode.DETAIL_ONLY to Problem.BLOCKED,
+            Mode.FREE_TEXT to Problem.UNREADABLE_ANSWER,
         )
         for ((mode, problem) in expected) {
             fake.mode = mode
@@ -428,7 +428,7 @@ class ConnectionTest {
         fake.mode = Mode.NO_SCHEMA
         val reply = assistant.ask(question())
         assertFalse(reply.schemaAccepted)
-        assertIs<Answer.Checked>(reply.answer)
+        assertEquals(Verdict.PROBLEM, reply.answer.verdict)
         assertEquals(listOf(true, false), fake.questions.map { "text" in it.json })
     }
 

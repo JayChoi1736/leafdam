@@ -51,7 +51,8 @@ internal class Assistant(private val http: OkHttpClient, private val endpoints: 
                 throw problemOf(error)
             }
             val (text, usage) = readStream(response)
-            Reply(readAnswer(text), usage, withSchema)
+            val answer = readAnswer(text) ?: throw Failure(Problem.UNREADABLE_ANSWER, if (withSchema) "answer_format" else "answer_format_schema_refused")
+            Reply(answer, usage, withSchema)
         }
     }
 

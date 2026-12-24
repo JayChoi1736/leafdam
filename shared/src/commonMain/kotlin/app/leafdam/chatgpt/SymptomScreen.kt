@@ -259,22 +259,17 @@ private fun Answers(
 
 @Composable
 private fun AnswerText(answer: Answer, tag: String) {
-    when (answer) {
-        is Answer.Unstructured -> AppText(answer.text, Modifier.testTag(tag))
-        is Answer.Checked -> {
-            AppText(answer.verdict.label, Modifier.testTag(tag), TextRole.Strong)
-            if (answer.summary.isNotEmpty()) AppText(answer.summary)
-            answer.causes.forEachIndexed { index, cause ->
-                AppText("가능한 원인 ${index + 1}. ${cause.name}", Modifier.testTag("$tag-cause-$index"), TextRole.Strong)
-                AppText("확신 정도: ${cause.confidence.label}")
-                Lines("사진에서", cause.fromPhotos)
-                Lines("기록에서", cause.fromRecords)
-            }
-            Lines("더 확인할 것", answer.checkNext)
-            Lines("지금 할 일", answer.doNow)
-            Lines("모자란 정보나 사진", answer.missing)
-        }
+    AppText(answer.verdict.label, Modifier.testTag(tag), TextRole.Strong)
+    AppText(answer.summary, Modifier.testTag("$tag-summary"))
+    answer.causes.forEachIndexed { index, cause ->
+        AppText("가능한 원인 ${index + 1}. ${cause.name}", Modifier.testTag("$tag-cause-$index"), TextRole.Strong)
+        AppText("확신 정도: ${cause.confidence.label}")
+        Lines("사진에서", cause.fromPhotos)
+        Lines("기록에서", cause.fromRecords)
     }
+    Lines("더 확인할 것", answer.checkNext)
+    Lines("지금 할 일", answer.doNow)
+    Lines("모자란 정보나 사진", answer.missing)
     answer.notes.forEach { AppText(it.text, Modifier.testTag("$tag-note-${it.name}"), TextRole.Error) }
 }
 

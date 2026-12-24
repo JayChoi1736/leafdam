@@ -63,21 +63,16 @@ fun Answer.asText(): String = buildString {
         appendLine("$indent$title")
         lines.forEach { appendLine("$indent- $it") }
     }
-    when (val answer = this@asText) {
-        is Answer.Unstructured -> appendLine(answer.text)
-        is Answer.Checked -> {
-            appendLine("판단: ${answer.verdict.label}")
-            if (answer.summary.isNotEmpty()) appendLine(answer.summary)
-            answer.causes.forEachIndexed { index, cause ->
-                appendLine("가능한 원인 ${index + 1}: ${cause.name} (확신 정도: ${cause.confidence.label})")
-                section("사진에서", cause.fromPhotos, "  ")
-                section("기록에서", cause.fromRecords, "  ")
-            }
-            section("더 확인할 것", answer.checkNext)
-            section("지금 할 일", answer.doNow)
-            section("모자란 정보나 사진", answer.missing)
-        }
+    appendLine("판단: ${verdict.label}")
+    appendLine(summary)
+    causes.forEachIndexed { index, cause ->
+        appendLine("가능한 원인 ${index + 1}: ${cause.name} (확신 정도: ${cause.confidence.label})")
+        section("사진에서", cause.fromPhotos, "  ")
+        section("기록에서", cause.fromRecords, "  ")
     }
+    section("더 확인할 것", checkNext)
+    section("지금 할 일", doNow)
+    section("모자란 정보나 사진", missing)
     section("앱이 덧붙인 말", notes.map { it.text })
 }.trimEnd()
 
@@ -92,14 +87,11 @@ fun memoOf(answer: Answer, model: Model, photoCount: Int): String {
     }
     val whole = head + answer.asText()
     if (whole.length <= MAX_GROWTH_MEMO_LENGTH) return whole
-    val short = when (answer) {
-        is Answer.Unstructured -> answer.text
-        is Answer.Checked -> buildString {
-            appendLine("판단: ${answer.verdict.label}")
-            appendLine(answer.summary)
-            answer.causes.forEachIndexed { index, cause -> appendLine("가능한 원인 ${index + 1}: ${cause.name} (확신 정도: ${cause.confidence.label})") }
-            answer.doNow.forEach { appendLine("지금 할 일: $it") }
-        }
+    val short = buildString {
+        appendLine("판단: ${answer.verdict.label}")
+        appendLine(answer.summary)
+        answer.causes.forEachIndexed { index, cause -> appendLine("가능한 원인 ${index + 1}: ${cause.name} (확신 정도: ${cause.confidence.label})") }
+        answer.doNow.forEach { appendLine("지금 할 일: $it") }
     }
     val end = "\n(기록에 다 담지 못해 줄였어요.)"
     return (head + short).trimEnd().take(MAX_GROWTH_MEMO_LENGTH - end.length - 1) + "…" + end
