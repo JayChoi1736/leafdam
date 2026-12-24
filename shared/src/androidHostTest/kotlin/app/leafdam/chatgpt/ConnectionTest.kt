@@ -91,7 +91,7 @@ class ConnectionTest {
     private fun problem(work: suspend () -> Unit): Failure = assertFailsWith<Failure> { runBlocking { work() } }
 
     @Test
-    fun aFirstSignInSendsTheDocumentedParametersAndStoresTheIssuedClient() = runBlocking {
+    fun aFirstSignInSendsTheDocumentedParametersAndStoresTheIssuedClient() = runBlocking<Unit> {
         val signIn = signIn()
 
         assertEquals(Connection.Connected(FakeOpenAi.EMAIL, firstTime = true), signIn.run())
@@ -116,7 +116,7 @@ class ConnectionTest {
     }
 
     @Test
-    fun aConnectionIsThereAfterARestartWithoutAnyRequest() = runBlocking {
+    fun aConnectionIsThereAfterARestartWithoutAnyRequest() = runBlocking<Unit> {
         connected()
         val before = fake.requests.size
         assertEquals(Connection.Connected(FakeOpenAi.EMAIL, firstTime = false), signIn().settled())
@@ -124,7 +124,7 @@ class ConnectionTest {
     }
 
     @Test
-    fun withoutAConnectionNothingIsRequested() = runBlocking {
+    fun withoutAConnectionNothingIsRequested() = runBlocking<Unit> {
         val signIn = signIn()
         assertEquals(Connection.NotConnected(registered = false), signIn.settled())
         val failure = problem { Assistant(HTTP, Endpoints.fake(fake.url), signIn).ask(question()) }
@@ -133,7 +133,7 @@ class ConnectionTest {
     }
 
     @Test
-    fun decliningKeepsNoTokenAndAsksForConsentNextTime() = runBlocking {
+    fun decliningKeepsNoTokenAndAsksForConsentNextTime() = runBlocking<Unit> {
         fake.mode = Mode.DECLINE
         val signIn = signIn()
         val declined = assertIs<Connection.PlanDeclined>(signIn.run())
@@ -147,7 +147,7 @@ class ConnectionTest {
     }
 
     @Test
-    fun aSignInWithoutThePlanScopeIsItsOwnState() = runBlocking {
+    fun aSignInWithoutThePlanScopeIsItsOwnState() = runBlocking<Unit> {
         fake.mode = Mode.NO_PLAN_SCOPE
         val signIn = signIn()
         assertEquals(Connection.PlanDeclined(FakeOpenAi.EMAIL), signIn.run())
@@ -178,7 +178,7 @@ class ConnectionTest {
     }
 
     @Test
-    fun anotherChatGptAccountNeedsItsOwnStepAndReplacesTheFirstOnlyWhenItWorks() = runBlocking {
+    fun anotherChatGptAccountNeedsItsOwnStepAndReplacesTheFirstOnlyWhenItWorks() = runBlocking<Unit> {
         val (signIn, _) = connected()
         signIn.disconnect()
         fake.mode = Mode.OTHER_ACCOUNT
@@ -199,7 +199,7 @@ class ConnectionTest {
     }
 
     @Test
-    fun theListenerTakesOneCallbackOnTheExactPathOnly() = runBlocking {
+    fun theListenerTakesOneCallbackOnTheExactPathOnly() = runBlocking<Unit> {
         val answers = mutableListOf<Int>()
         val signIn = signIn(open = { address ->
             scope.launch(Dispatchers.IO) {
@@ -222,16 +222,15 @@ class ConnectionTest {
         java.net.URLDecoder.decode(Regex("redirect_uri=([^&]+)").find(address)!!.groupValues[1], "UTF-8")
 
     @Test
-    fun aSignInThatNobodyFinishesTimesOutAndClosesTheListener() = runBlocking {
+    fun aSignInThatNobodyFinishesTimesOutAndClosesTheListener() = runBlocking<Unit> {
         var address = ""
         val signIn = signIn(signInMillis = 300, open = { address = it })
         assertEquals(Problem.SIGN_IN_TIMEOUT, assertIs<Connection.NotConnected>(signIn.run()).problem?.problem)
         assertFailsWith<java.io.IOException> { browse(fakeRedirect(address)) }
-        Unit
     }
 
     @Test
-    fun anAppThatDiedDuringASignInSaysSoOnceAndCanStartAgain() = runBlocking {
+    fun anAppThatDiedDuringASignInSaysSoOnceAndCanStartAgain() = runBlocking<Unit> {
         val first = signIn(open = {})
         first.settled()
         first.start(askAgain = false, otherAccount = false)
@@ -245,7 +244,7 @@ class ConnectionTest {
     }
 
     @Test
-    fun aRefreshReplacesBothTokensAndRunsOnceForManyRequests() = runBlocking {
+    fun aRefreshReplacesBothTokensAndRunsOnceForManyRequests() = runBlocking<Unit> {
         fake.accessSeconds = 60 // under the two minutes before which the app refreshes
         val (signIn, assistant) = connected()
         val before = store.values.getValue("session")
@@ -263,7 +262,7 @@ class ConnectionTest {
     }
 
     @Test
-    fun aRevokedConnectionIsForgottenAndCanBeMadeAgain() = runBlocking {
+    fun aRevokedConnectionIsForgottenAndCanBeMadeAgain() = runBlocking<Unit> {
         val (signIn, assistant) = connected()
         fake.mode = Mode.REVOKED
         assertEquals(Problem.REVOKED, problem { assistant.ask(question()) }.problem)
@@ -275,7 +274,70 @@ class ConnectionTest {
     }
 
     @Test
-    fun noNetworkKeepsTheConnection() = runBlocking {
+    fun aFreshTokenThatIsRefusedEndsTheConnectionOrAsksForThePlanAgain() = runBlocking<Unit> {
+        val (signIn, assistant) = connected()
+        fake.mode = Mode.REFUSE_TOKENS
+        assertEquals(Problem.REVOKED, problem { assistant.ask(question()) }.problem)
+        assertEquals(Problem.REVOKED, assertIs<Connection.NotConnected>(signIn.connection.value).problem?.problem)
+        assertNull(store.values["session"])
+
+        fake.mode = Mode.NORMAL
+        assertIs<Connection.Connected>(signIn.run())
+        fake.mode = Mode.PLAN_WITHDRAWN
+        assertEquals(Problem.NO_PLAN_PERMISSION, problem { assistant.ask(question()) }.problem)
+        assertEquals(FakeOpenAi.EMAIL, assertIs<Connection.PlanDeclined>(signIn.connection.value).email)
+        fake.mode = Mode.NORMAL
+        assertIs<Connection.Connected>(signIn.run(askAgain = true))
+    }
+
+    @Test
+    fun aConnectionThatWorksIsNotReplacedByOneWithoutThePlan() = runBlocking<Unit> {
+        val (signIn, assistant) = connected()
+        val before = store.values.toMap()
+        fake.mode = Mode.NO_PLAN_SCOPE
+        val kept = assertIs<Connection.Connected>(signIn.run(otherAccount = true))
+        assertEquals(Problem.PLAN_DECLINED, kept.problem?.problem)
+        for (name in listOf("session", "registration")) assertEquals(before[name], store.values[name])
+        fake.mode = Mode.NORMAL
+        assertEquals(2, assistant.models().size)
+    }
+
+    @Test
+    fun aSlowDisconnectDoesNotEndTheNextSignIn() = runBlocking<Unit> {
+        val (signIn, _) = connected()
+        fake.mode = Mode.SLOW_REVOKE
+        val disconnecting = scope.launch { signIn.disconnect() }
+        withTimeout(10_000) { signIn.connection.first { it is Connection.NotConnected } }
+        assertNull(store.values["session"])
+        assertIs<Connection.Connected>(signIn.run())
+        disconnecting.join()
+        assertIs<Connection.Connected>(signIn.connection.value)
+        assertTrue(store.values.containsKey("session"))
+    }
+
+    @Test
+    fun aStorageThatFailsIsAFailureWithWords() = runBlocking<Unit> {
+        val broken = object : SecretStore {
+            override suspend fun read(name: String): String? = throw java.security.ProviderException("broken")
+            override suspend fun write(name: String, value: String) = throw java.io.IOException("full")
+            override suspend fun delete(name: String) = Unit
+        }
+        val signIn = signIn(broken)
+        assertEquals(Problem.NOT_STORED, assertIs<Connection.NotConnected>(signIn.settled()).problem?.problem)
+        assertEquals(Problem.NOT_STORED, assertIs<Connection.NotConnected>(signIn.run()).problem?.problem)
+        signIn.forget()
+    }
+
+    @Test
+    fun aQuestionWhoseAnswerNeverCameMayHaveCountedAndIsNotCalledOffline() = runBlocking<Unit> {
+        val (_, assistant) = connected()
+        fake.mode = Mode.NO_ANSWER
+        assertEquals(Problem.INTERRUPTED, problem { assistant.ask(question()) }.problem)
+        assertEquals(1, fake.questions.size)
+    }
+
+    @Test
+    fun noNetworkKeepsTheConnection() = runBlocking<Unit> {
         fake.accessSeconds = 60
         val (signIn, assistant) = connected()
         fake.close()
@@ -285,7 +347,7 @@ class ConnectionTest {
     }
 
     @Test
-    fun disconnectingDeletesTheTokensEvenWithoutAnAnswer() = runBlocking {
+    fun disconnectingDeletesTheTokensEvenWithoutAnAnswer() = runBlocking<Unit> {
         val (signIn, _) = connected()
         signIn.disconnect()
         assertNull(store.values["session"])
@@ -300,7 +362,7 @@ class ConnectionTest {
     }
 
     @Test
-    fun forgettingAnOwnerLeavesNothingOfTheConnection() = runBlocking {
+    fun forgettingAnOwnerLeavesNothingOfTheConnection() = runBlocking<Unit> {
         val (signIn, _) = connected()
         signIn.forget()
         assertEquals(emptyMap(), store.values.toMap())
@@ -313,7 +375,7 @@ class ConnectionTest {
     }
 
     @Test
-    fun questionsWithOneAndFivePhotosGoOutAsShownAndComeBackChecked() = runBlocking {
+    fun questionsWithOneAndFivePhotosGoOutAsShownAndComeBackChecked() = runBlocking<Unit> {
         val (_, assistant) = connected()
         val facts = listOf(Fact(Part.NAME, listOf("몬스테라")), Fact(Part.WATERING, listOf("2027-01-10 물 줌", "2027-01-05 물 줌")))
         for ((photos, sentFacts) in listOf(1 to emptyList(), 5 to facts)) {
@@ -336,7 +398,7 @@ class ConnectionTest {
     }
 
     @Test
-    fun everyRefusalHasItsOwnWordsAndNoPartialAnswer() = runBlocking {
+    fun everyRefusalHasItsOwnWordsAndNoPartialAnswer() = runBlocking<Unit> {
         val (signIn, assistant) = connected()
         val expected = mapOf(
             Mode.USAGE_LIMIT to Problem.USAGE_LIMIT,
@@ -361,7 +423,7 @@ class ConnectionTest {
     }
 
     @Test
-    fun aRefusedAnswerSchemaIsLeftOutOnce() = runBlocking {
+    fun aRefusedAnswerSchemaIsLeftOutOnce() = runBlocking<Unit> {
         val (_, assistant) = connected()
         fake.mode = Mode.NO_SCHEMA
         val reply = assistant.ask(question())
@@ -371,7 +433,7 @@ class ConnectionTest {
     }
 
     @Test
-    fun aModelWithoutPhotosIsNotAsked() = runBlocking {
+    fun aModelWithoutPhotosIsNotAsked() = runBlocking<Unit> {
         val (_, assistant) = connected()
         val blind = Question(Model("text-only", "Text", takesImages = false), listOf(photo()), emptyList(), 20_830)
         assertEquals(Problem.NO_IMAGE_INPUT, problem { assistant.ask(blind) }.problem)
@@ -379,7 +441,7 @@ class ConnectionTest {
     }
 
     @Test
-    fun stoppingAQuestionEndsTheRequestAtOnceAndIsNoFailure() = runBlocking {
+    fun stoppingAQuestionEndsTheRequestAtOnceAndIsNoFailure() = runBlocking<Unit> {
         val (_, assistant) = connected()
         fake.mode = Mode.SLOW
         var failure: Throwable? = null
@@ -391,7 +453,7 @@ class ConnectionTest {
     }
 
     @Test
-    fun theReportHoldsNoSecretAndNoAddress() = runBlocking {
+    fun theReportHoldsNoSecretAndNoAddress() = runBlocking<Unit> {
         val (signIn, assistant) = connected()
         val question = question(facts = listOf(Fact(Part.MEMOS, listOf("2027-01-10 메모"))))
         val runs = mutableListOf(Run(question, 1.26, Run.Result.Answered(assistant.ask(question))))

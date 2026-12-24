@@ -7,27 +7,29 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
+import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 
 private const val PATH = "/auth/callback"
-private const val PREFERRED_PORT = 1455 // the documents' example; any other free port is allowed too
 private const val MAX_REQUEST = 16 * 1024
 private const val READ_MILLIS = 5_000
+private const val MAX_CONNECTIONS = 16
 
 /**
  * The small HTTP listener ChatGPT sends the browser back to. It listens on 127.0.0.1 only, takes one request on
  * the exact path, and closes. Other paths get 404 and do not count, because browsers ask for icons and open spare
- * connections. Any app on the phone can reach this port, so the result proves nothing before [SignIn] has
- * checked its state.
+ * connections. Any app on the phone can reach this port, so it is a new random one each time, and the result proves
+ * nothing before [SignIn] has checked its state.
  */
 internal class CallbackListener private constructor(private val socket: ServerSocket, private val returnLink: String) : Closeable {
     val redirectUri = "http://127.0.0.1:${socket.localPort}$PATH"
 
     private val host = "127.0.0.1:${socket.localPort}"
     private val taken = AtomicBoolean()
+    private val open = Semaphore(MAX_CONNECTIONS)
     private val result = CompletableDeferred<Map<String, String>>()
 
     init {
@@ -39,7 +41,17 @@ internal class CallbackListener private constructor(private val socket: ServerSo
                     break
                 }
                 // One thread each: a spare connection the browser opens and never uses must not block the real one.
-                thread(name = "callback-request", isDaemon = true) { serve(connection) }
+                if (!open.tryAcquire()) {
+                    connection.close()
+                    continue
+                }
+                thread(name = "callback-request", isDaemon = true) {
+                    try {
+                        serve(connection)
+                    } finally {
+                        open.release()
+                    }
+                }
             }
         }
     }
@@ -99,12 +111,7 @@ internal class CallbackListener private constructor(private val socket: ServerSo
         /** [returnLink] opens the app again from the page; it carries no result. */
         fun open(returnLink: String): CallbackListener {
             val loopback = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
-            val socket = try {
-                ServerSocket().apply { bind(InetSocketAddress(loopback, PREFERRED_PORT)) }
-            } catch (_: IOException) {
-                ServerSocket().apply { bind(InetSocketAddress(loopback, 0)) }
-            }
-            return CallbackListener(socket, returnLink)
+            return CallbackListener(ServerSocket().apply { bind(InetSocketAddress(loopback, 0)) }, returnLink)
         }
     }
 }

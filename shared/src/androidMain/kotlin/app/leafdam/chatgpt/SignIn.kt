@@ -11,10 +11,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -63,6 +65,8 @@ private class Session(
     }.toString()
 
     override fun toString() = "Session"
+
+    fun withoutPlan() = Session(clientId, email, accessToken, refreshToken, expiresAt, (scopes.split(' ') - PLAN_SCOPE).joinToString(" "))
 
     companion object {
         fun fromJson(json: JsonObject): Session? {
@@ -118,14 +122,18 @@ internal class SignIn(
     private var signIn: Job? = null
 
     private val loading = scope.launch {
-        stepList.value = store.read(STEPS)?.let(::stepsFromJson).orEmpty()
-        // A sign-in that was running when the process died: its listener and one-time values are gone.
-        val lost = store.read(PENDING) != null
-        if (lost) {
-            store.delete(PENDING)
-            note(Step.CALLBACK, "app_was_closed")
+        state.value = try {
+            stepList.value = read(STEPS)?.let(::stepsFromJson).orEmpty()
+            // A sign-in that was running when the process died: its listener and one-time values are gone.
+            val lost = read(PENDING) != null
+            if (lost) {
+                delete(PENDING)
+                note(Step.CALLBACK, "app_was_closed")
+            }
+            saved(if (lost) Failure(Problem.SIGN_IN_LOST, "app_was_closed") else null)
+        } catch (e: Failure) {
+            saved(e)
         }
-        state.value = saved(if (lost) Failure(Problem.SIGN_IN_LOST, "app_was_closed") else null)
     }
 
     fun start(askAgain: Boolean, otherAccount: Boolean) {
@@ -172,29 +180,49 @@ internal class SignIn(
     }
 
     /** Deletes the tokens on the device first, so that they are gone even without a network, then tells OpenAI. */
-    suspend fun disconnect() = withContext(NonCancellable) {
-        val confirmed = endSessions()
-        state.value = Connection.NotConnected(
-            registered = store.read(REGISTRATION) != null,
-            disconnected = if (confirmed) Disconnected.CONFIRMED else Disconnected.NOT_CONFIRMED,
-        )
+    suspend fun disconnect(): Unit = withContext(NonCancellable) {
+        val old = deleteSession()
+        val gone = Connection.NotConnected(registered = registration() != null)
+        settle(gone)
+        // OpenAI can take long to answer, and the user may have started a new sign-in by then.
+        state.compareAndSet(gone, gone.copy(disconnected = if (revoke(old)) Disconnected.CONFIRMED else Disconnected.NOT_CONFIRMED))
     }
 
+    /** The server answered [failure] to a request with [token], although it was fresh: the connection is not what it seems. */
+    suspend fun refused(token: String, failure: Failure): Unit = sessionLock.withLock {
+        val session = session()?.takeIf { it.accessToken == token } ?: return@withLock
+        when (failure.problem) {
+            Problem.REVOKED -> delete(SESSION)
+            Problem.NO_PLAN_PERMISSION -> write(SESSION, session.withoutPlan().toJson())
+            else -> return@withLock
+        }
+        settle(saved(failure))
+    }
+
+    /** Shows [now], unless a sign-in is running: that one shows its own end. */
+    private fun settle(now: Connection) = state.update { if (it == Connection.SigningIn) it else now }
+
     /** The owner leaves this device: nothing of the connection stays. */
-    suspend fun forget() = withContext(NonCancellable) {
+    suspend fun forget(): Unit = withContext(NonCancellable) {
         loading.join()
         signIn?.cancel()
         signIn?.join()
-        endSessions(alsoDelete = listOf(REGISTRATION, PENDING, STEPS))
+        val old = deleteSession()
+        listOf(REGISTRATION, PENDING, STEPS).forEach { store.delete(it) }
         stepList.value = emptyList()
         state.value = Connection.NotConnected(registered = false)
+        revoke(old)
     }
 
-    private suspend fun endSessions(alsoDelete: List<String> = emptyList()): Boolean {
-        val old = sessionLock.withLock {
-            session().also { (listOf(SESSION) + alsoDelete).forEach { name -> store.delete(name) } }
+    /** The deleted session. One that cannot be read any more is deleted all the same. */
+    private suspend fun deleteSession(): Session? = sessionLock.withLock {
+        val old = try {
+            session()
+        } catch (e: Failure) {
+            null
         }
-        return old?.refreshToken != null && revoke(old.clientId, old.refreshToken)
+        store.delete(SESSION)
+        old
     }
 
     private suspend fun signIn(askAgain: Boolean, otherAccount: Boolean): Connection {
@@ -207,7 +235,9 @@ internal class SignIn(
         try {
             step(Step.LISTENER) { CallbackListener.open(returnLink) }.use { listener ->
                 val page = authorizeUrl(listener.redirectUri, state, nonce, verifier, known?.clientId, askAgain)
-                step(Step.BROWSER) { openPage(page) }
+                step(Step.BROWSER) {
+                    withTimeoutOrNull(signInMillis) { openPage(page) } ?: throw Failure(Problem.SIGN_IN_TIMEOUT, "browser_timeout")
+                }
                 val callback = step(Step.CALLBACK) { listener.await(signInMillis) }
                 browserReturned()
                 step(Step.STATE) {
@@ -249,13 +279,21 @@ internal class SignIn(
     }
 
     private suspend fun connect(session: Session, subject: String, known: Registration?): Connection {
-        val replaced = sessionLock.withLock { session().also { write(SESSION, session.toJson()) } }
+        val replaced = sessionLock.withLock {
+            val old = session()
+            if (old?.planAllowed == true && !session.planAllowed) {
+                // The connection that works stays; the new one would be of no use.
+                scope.launch { revoke(session) }
+                note(Step.PLAN, "plan_scope_missing")
+                throw Failure(Problem.PLAN_DECLINED, "plan_scope_missing")
+            }
+            write(SESSION, session.toJson())
+            old
+        }
         write(REGISTRATION, Registration(session.clientId, subject).toJson())
         note(Step.PLAN, if (session.planAllowed) null else "plan_scope_missing")
         // Another ChatGPT account took the place of the last one, whose session would otherwise stay open at OpenAI.
-        if (replaced?.refreshToken != null && replaced.clientId != session.clientId) {
-            scope.launch { revoke(replaced.clientId, replaced.refreshToken) }
-        }
+        if (replaced != null && replaced.clientId != session.clientId) scope.launch { revoke(replaced) }
         return if (session.planAllowed) {
             Connection.Connected(session.email, firstTime = known?.subject == null)
         } else {
@@ -295,7 +333,7 @@ internal class SignIn(
 
     /** One random name for this installation, made before the first sign-in and kept. */
     private suspend fun hostId(): String =
-        device.read(HOST) ?: "urn:uuid:${UUID.randomUUID()}".also { name -> stored { device.write(HOST, name) } }
+        stored { device.read(HOST) } ?: "urn:uuid:${UUID.randomUUID()}".also { name -> stored { device.write(HOST, name) } }
 
     private suspend fun exchange(code: String, clientId: String, verifier: String, redirectUri: String): JsonObject {
         val (status, body) = post(
@@ -331,9 +369,9 @@ internal class SignIn(
     }
 
     private suspend fun endSession(code: String): Nothing {
-        store.delete(SESSION)
+        delete(SESSION)
         val ended = Failure(Problem.REVOKED, code)
-        state.value = saved(ended)
+        settle(saved(ended))
         throw ended
     }
 
@@ -352,11 +390,12 @@ internal class SignIn(
         return parseObject(body).takeIf { status == 200 } ?: throw Failure(Problem.BUSY, "jwks_http_$status")
     }
 
-    private suspend fun revoke(clientId: String, refreshToken: String): Boolean {
+    private suspend fun revoke(session: Session?): Boolean {
+        val refreshToken = session?.refreshToken ?: return false
         repeat(2) {
             try {
                 val (status, _) = post(
-                    endpoints.revoke, "token" to refreshToken, "token_type_hint" to "refresh_token", "client_id" to clientId,
+                    endpoints.revoke, "token" to refreshToken, "token_type_hint" to "refresh_token", "client_id" to session.clientId,
                 )
                 if (status == 200) return true
                 if (status < 500) return false
@@ -386,15 +425,19 @@ internal class SignIn(
         return result
     }
 
-    private suspend fun session() = store.read(SESSION)?.let(::parseObject)?.let(Session::fromJson)
+    private suspend fun session() = read(SESSION)?.let(::parseObject)?.let(Session::fromJson)
 
-    private suspend fun registration() = store.read(REGISTRATION)?.let(::parseObject)?.let(Registration::fromJson)
+    private suspend fun registration() = read(REGISTRATION)?.let(::parseObject)?.let(Registration::fromJson)
+
+    private suspend fun read(name: String): String? = stored { store.read(name) }
 
     private suspend fun write(name: String, value: String) = stored { store.write(name, value) }
 
+    private suspend fun delete(name: String) = stored { store.delete(name) }
+
     /** A full or broken storage ends the sign-in or request with words instead of a crash. */
-    private suspend fun stored(write: suspend () -> Unit) = try {
-        write()
+    private suspend fun <T> stored(work: suspend () -> T): T = try {
+        work()
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
@@ -402,13 +445,15 @@ internal class SignIn(
     }
 
     /** What the store says, with the reason for the last failure. */
-    private suspend fun saved(problem: Failure? = null): Connection {
+    private suspend fun saved(problem: Failure? = null): Connection = try {
         val session = session()
-        return when {
+        when {
             session?.planAllowed == true -> Connection.Connected(session.email, firstTime = false, problem)
             session != null || problem?.problem == Problem.PLAN_DECLINED -> Connection.PlanDeclined(session?.email, problem)
-            else -> Connection.NotConnected(store.read(REGISTRATION) != null, problem)
+            else -> Connection.NotConnected(registration() != null, problem)
         }
+    } catch (e: Failure) {
+        Connection.NotConnected(registered = false, problem ?: e)
     }
 }
 

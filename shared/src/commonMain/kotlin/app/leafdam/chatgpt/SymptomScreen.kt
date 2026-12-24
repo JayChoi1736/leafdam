@@ -89,6 +89,7 @@ internal fun SymptomScreen(
             stage is Stage.Answered -> Answers(check, chatGpt, growth, photos, clock, today, navigator)
             connection == Connection.Loading -> Unit
             connection !is Connection.Connected -> {
+                (connection as? Connection.NotConnected)?.problem?.let { ProblemText(it) }
                 AppText(CHATGPT_ABOUT, Modifier.testTag("symptom-not-connected"))
                 AppText("지금은 ChatGPT가 연결되어 있지 않아요. 연결하기 전에는 아무것도 보내지 않아요.", role = TextRole.Supporting)
                 ActionButton("ChatGPT 연결하러 가기", "symptom-connect", style = ButtonStyle.Filled) { navigator.open(Screen.ChatGpt) }

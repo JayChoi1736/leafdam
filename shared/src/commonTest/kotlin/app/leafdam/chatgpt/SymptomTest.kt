@@ -131,7 +131,11 @@ class SymptomTest {
         assertEquals(listOf(Note.PESTICIDE_HIDDEN), notes("살충제를 1000배로 희석하세요.").second)
         assertEquals(listOf(Note.TOO_CERTAIN), notes("과습이 확실해요.").second)
         assertEquals(listOf(Note.TOO_CERTAIN), notes("분명히 과습이에요.").second)
-        for (fine in listOf("물 200ml를 주세요.", "약이 필요하면 농업기술센터에 물어보세요.", "사진만으로는 확실히 알 수 없어요.", "원인이 분명하지 않아요.")) {
+        assertEquals(listOf(Note.TOO_CERTAIN), notes("확실한 과습이에요.").second)
+        val split = assertIs<Answer.Checked>(readAnswer("""{"verdict":"healthy","do_now":["살충제를 쓰세요","물 1리터에 2ml를 타세요"],"check_next":["물 200ml를 주세요"]}"""))
+        assertEquals(listOf("살충제를 쓰세요", "(약 이름이나 용량이라 숨김)"), split.doNow)
+        assertEquals(listOf("물 200ml를 주세요"), split.checkNext)
+        for (fine in listOf("확실한 원인은 알 수 없어요.", "물 200ml를 주세요.", "약이 필요하면 농업기술센터에 물어보세요.", "사진만으로는 확실히 알 수 없어요.", "원인이 분명하지 않아요.")) {
             assertEquals(fine to emptyList(), notes(fine))
         }
     }
@@ -227,6 +231,17 @@ class SymptomTest {
         check.send()
         assertEquals(facts, chatGpt.sent.last().facts)
         assertEquals(listOf("사진만", "사진과 기록"), check.runs.map { it.title })
+    }
+
+    @Test
+    fun answersAboutOtherPhotosAreNotShownSideBySide() = runTest {
+        val check = check(FakeChatGpt()).apply { loadModels(); add(photo()); review(facts, TODAY); send(); compare(); send() }
+        assertEquals(2, check.runs.size)
+        check.edit()
+        check.add(photo(TODAY - 1))
+        check.review(facts, TODAY)
+        check.send()
+        assertEquals(listOf("사진과 기록"), check.runs.map { it.title })
     }
 
     @Test

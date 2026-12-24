@@ -34,6 +34,9 @@ class Question(val model: Model, val photos: List<Photo>, val facts: List<Fact>,
 
     val photosOnly: Boolean get() = facts.isEmpty()
 
+    fun samePhotosAs(other: Question) =
+        photos.size == other.photos.size && photos.zip(other.photos).all { (a, b) -> a.jpeg === b.jpeg && a.day == b.day }
+
     /** Everything about the plant as one JSON text. Typed text stays inside quoted values, so it cannot pose as an instruction. */
     private val data = buildJsonObject {
         put("today", formatEpochDay(today))

@@ -44,7 +44,7 @@ internal class Assistant(private val http: OkHttpClient, private val endpoints: 
     private suspend fun stream(question: Question, withSchema: Boolean): Reply {
         val body = question.body(withSchema).toString().toRequestBody("application/json".toMediaType())
         val request = Request.Builder().url(endpoints.responses).header("Accept", "text/event-stream").post(body)
-        return authorized(request) { response ->
+        return authorized(request, answerLost = Problem.INTERRUPTED) { response ->
             if (response.code != 200) {
                 val error = ServerError.of(response.code, response.body.string())
                 if (withSchema && refusesSchema(error)) throw SchemaRefused()
@@ -56,13 +56,24 @@ internal class Assistant(private val http: OkHttpClient, private val endpoints: 
     }
 
     /** One 401 can mean an access token that ended early: refresh once and repeat. A second 401 is final. */
-    private suspend fun <T> authorized(request: Request.Builder, read: (Response) -> T): T {
-        val token = signIn.accessToken()
+    private suspend fun <T> authorized(
+        request: Request.Builder,
+        answerLost: Problem = Problem.NO_NETWORK,
+        read: (Response) -> T,
+    ): T {
+        var token = signIn.accessToken()
         try {
-            return http.exchange(request.header("Authorization", "Bearer $token").build()) { if (it.code == 401) throw TokenRefused() else read(it) }
-        } catch (e: TokenRefused) {
-            val renewed = signIn.accessToken(refused = token)
-            return http.exchange(request.header("Authorization", "Bearer $renewed").build(), read)
+            return try {
+                http.exchange(request.header("Authorization", "Bearer $token").build(), answerLost) {
+                    if (it.code == 401) throw TokenRefused() else read(it)
+                }
+            } catch (e: TokenRefused) {
+                token = signIn.accessToken(refused = token)
+                http.exchange(request.header("Authorization", "Bearer $token").build(), answerLost, read)
+            }
+        } catch (e: Failure) {
+            signIn.refused(token, e)
+            throw e
         }
     }
 
@@ -128,7 +139,7 @@ internal fun problemOf(error: ServerError): Failure {
         code == "subscription_sharing_usage_unavailable" || code == "subscription_sharing_user_unavailable" ||
             "server_error" in code || "overloaded" in code || error.status >= 500 -> Problem.BUSY
         code == "subscription_sharing_invalid_user" || error.status == 401 -> Problem.REVOKED
-        "image" in code || "image" in param || param.startsWith("input") -> Problem.NO_IMAGE_INPUT
+        "image" in code || "image" in param -> Problem.NO_IMAGE_INPUT
         error.status == 403 -> Problem.BLOCKED
         error.status == 200 && code.isEmpty() -> Problem.INTERRUPTED
         else -> Problem.REJECTED

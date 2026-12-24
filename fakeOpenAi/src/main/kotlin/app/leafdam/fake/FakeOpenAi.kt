@@ -33,11 +33,11 @@ enum class Mode {
     NORMAL,
 
     // Sign-in
-    DECLINE, WRONG_STATE, WRONG_NONCE, BAD_SIGNATURE, WRONG_AUDIENCE, WRONG_ISSUER, EXPIRED_ID_TOKEN, NO_PLAN_SCOPE, OTHER_ACCOUNT,
+    DECLINE, WRONG_STATE, WRONG_NONCE, BAD_SIGNATURE, WRONG_AUDIENCE, WRONG_ISSUER, EXPIRED_ID_TOKEN, NO_PLAN_SCOPE, OTHER_ACCOUNT, SLOW_REVOKE,
 
     // Requests
     REVOKED, USAGE_LIMIT, USAGE_LIMIT_MID_STREAM, FAILED_MID_STREAM, CUT_STREAM, INCOMPLETE, NOT_ELIGIBLE, NO_SCHEMA, NO_IMAGES,
-    DETAIL_ONLY, SLOW,
+    DETAIL_ONLY, SLOW, REFUSE_TOKENS, PLAN_WITHDRAWN, NO_ANSWER,
 }
 
 /** One request as it arrived. */
@@ -171,6 +171,7 @@ class FakeOpenAi(host: String = "127.0.0.1", port: Int = 0, private val askInBro
         "/api/accounts/authorize" -> authorize(request.query)
         "/api/accounts/oauth/token" -> token(request.form)
         "/api/accounts/oauth/revoke" -> {
+            if (mode == Mode.SLOW_REVOKE) Thread.sleep(3_000)
             sessions.removeAll { it.refresh == request.form["token"] }
             Answer(200)
         }
@@ -304,7 +305,9 @@ class FakeOpenAi(host: String = "127.0.0.1", port: Int = 0, private val askInBro
         val token = request.headers["authorization"]?.removePrefix("Bearer ")
         val live = sessions.any { it.access == token && it.accessUntil > System.currentTimeMillis() / 1000 }
         return when {
-            mode == Mode.REVOKED || !live -> apiError(401, "subscription_sharing_invalid_user")
+            mode == Mode.REVOKED || mode == Mode.REFUSE_TOKENS || !live -> apiError(401, "subscription_sharing_invalid_user")
+            mode == Mode.PLAN_WITHDRAWN -> apiError(403, "chatpass_v2_scope_not_authorized")
+            mode == Mode.NO_ANSWER -> throw IOException("closed without an answer")
             mode == Mode.DETAIL_ONLY -> json(403, buildJsonObject { put("detail", "Region not supported for $EMAIL") })
             else -> work()
         }

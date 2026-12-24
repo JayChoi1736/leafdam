@@ -50,7 +50,7 @@ class SymptomCheck(val plantId: Long, private val chatGpt: ChatGpt, private val 
     var modelFailure by mutableStateOf<Failure?>(null)
         private set
 
-    /** At most two: the newest with photos only and the newest with records, in the order they were sent. */
+    /** At most two about the same photos: one with photos only and one with records, in the order they were sent. */
     var runs by mutableStateOf(emptyList<Run>())
         private set
 
@@ -63,14 +63,14 @@ class SymptomCheck(val plantId: Long, private val chatGpt: ChatGpt, private val 
     private var today = 0L
     private var work: Job? = null
 
-    /** Asks for the account's models once; again after a failure. */
+    /** Asks for the account's models each time the draft is shown: the user may have connected another account. */
     fun loadModels() {
-        if (models.isNotEmpty() || work?.isActive == true) return
+        if (work?.isActive == true) return
         modelFailure = null
         work = scope.launch {
             try {
                 models = chatGpt.models()
-                model = models.firstOrNull { it.takesImages != false } ?: models.first()
+                model = models.find { it.slug == model?.slug } ?: models.firstOrNull { it.takesImages != false } ?: models.first()
             } catch (e: Failure) {
                 modelFailure = e
             }
@@ -141,7 +141,8 @@ class SymptomCheck(val plantId: Long, private val chatGpt: ChatGpt, private val 
                 Run.Result.Failed(e)
             }
             val run = Run(question, started.elapsedNow().toDouble(DurationUnit.SECONDS), result)
-            runs = runs.filter { it.question.photosOnly != question.photosOnly } + run
+            // Side by side only what can be compared: the same photos, once with and once without records.
+            runs = runs.filter { it.question.photosOnly != question.photosOnly && it.question.samePhotosAs(question) } + run
             stage = Stage.Answered
         }
     }

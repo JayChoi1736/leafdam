@@ -1,7 +1,11 @@
 package app.leafdam.chatgpt
 
 import java.io.IOException
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLHandshakeException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
@@ -31,9 +35,14 @@ internal fun openAiClient(userAgent: String): OkHttpClient = OkHttpClient.Builde
 
 /**
  * Sends [request] and hands the answer to [read], which may block. Cancelling the coroutine cancels the call, which also
- * wakes a blocked read. No answer at all is [Problem.NO_NETWORK].
+ * wakes a blocked read. When the server could not be reached it is [Problem.NO_NETWORK]. When the connection broke later,
+ * the server may have worked on the request already: that is [answerLost].
  */
-internal suspend fun <T> OkHttpClient.exchange(request: Request, read: (Response) -> T): T = coroutineScope {
+internal suspend fun <T> OkHttpClient.exchange(
+    request: Request,
+    answerLost: Problem = Problem.NO_NETWORK,
+    read: (Response) -> T,
+): T = coroutineScope {
     val call = newCall(request)
     val canceller = launch(start = CoroutineStart.UNDISPATCHED) {
         try {
@@ -46,7 +55,9 @@ internal suspend fun <T> OkHttpClient.exchange(request: Request, read: (Response
         withContext(Dispatchers.IO) { call.execute().use(read) }
     } catch (e: Exception) {
         currentCoroutineContext().ensureActive() // the user stopped it: not a failure to report
-        throw if (e is IOException) Failure(Problem.NO_NETWORK, e.javaClass.simpleName) else e
+        if (e !is IOException) throw e
+        val notReached = e is UnknownHostException || e is ConnectException || e is NoRouteToHostException || e is SSLHandshakeException
+        throw Failure(if (notReached) Problem.NO_NETWORK else answerLost, e.javaClass.simpleName)
     } finally {
         canceller.cancel()
     }

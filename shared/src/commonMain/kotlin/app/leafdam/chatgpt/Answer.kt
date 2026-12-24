@@ -49,9 +49,10 @@ private const val MAX_CAUSES = 3
 /** Reads the model's text without trusting it: extra words, code fences and wrong fields are survived. */
 fun readAnswer(raw: String): Answer {
     val notes = mutableSetOf<Note>()
-    fun clean(text: String): String {
+    /** [context] is what stands next to [text]: "살충제를 쓰세요" and "1리터에 2ml" can be two lines of one list. */
+    fun clean(text: String, context: String = text): String {
         if (soundsCertain(text)) notes += Note.TOO_CERTAIN
-        if (!namesPesticide(text)) return text.trim()
+        if (!namesPesticide(text, context)) return text.trim()
         notes += Note.PESTICIDE_HIDDEN
         return HIDDEN
     }
@@ -60,12 +61,12 @@ fun readAnswer(raw: String): Answer {
         is JsonArray -> value.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p !is JsonNull }?.content }
         is JsonPrimitive -> listOfNotNull(value.takeIf { it !is JsonNull }?.content)
         else -> emptyList()
-    }.filter { it.isNotBlank() }.map(::clean)
+    }.filter { it.isNotBlank() }.let { lines -> lines.map { clean(it, context = lines.joinToString("\n")) } }
 
     val answer = answerObject(raw)
     val verdict = answer?.text("verdict")?.trim()?.let { word -> Verdict.entries.find { it.code.equals(word, ignoreCase = true) } }
     if (answer == null || verdict == null) {
-        val lines = raw.trim().lines().joinToString("\n") { if (it.isBlank()) "" else clean(it) }
+        val lines = raw.trim().lines().joinToString("\n") { if (it.isBlank()) "" else clean(it, context = raw) }
         return Answer.Unstructured(lines, notes.sorted() + Note.NOT_STRUCTURED)
     }
     val causes = (answer["causes"] as? JsonArray).orEmpty().filterIsInstance<JsonObject>().mapNotNull { cause ->
@@ -98,10 +99,10 @@ private fun answerObject(raw: String): JsonObject? {
     return if ("verdict" in found) found else found.child("plant_check")
 }
 
-private val CERTAIN = Regex("(확실|분명)(하|합|해|히)|틀림없|100 ?%|백 ?퍼센트|무조건")
+private val CERTAIN = Regex("(확실|분명)(하|한|함|할|합|해|히)|틀림없|100 ?%|백 ?퍼센트|무조건")
 
 /** "확실하지 않아요", "확실히 알 수 없어요": careful words that contain a certain one. */
-private val CAREFUL = Regex("(확실|분명)(하|히)[^.!?\n]{0,12}(않|없|어렵|어려|모르|못)")
+private val CAREFUL = Regex("(확실|분명)(하|한|할|히)[^.!?\n]{0,12}(않|없|어렵|어려|모르|못)")
 
 private fun soundsCertain(text: String) = CERTAIN.containsMatchIn(text.replace(CAREFUL, ""))
 
@@ -110,8 +111,8 @@ private fun soundsCertain(text: String) = CERTAIN.containsMatchIn(text.replace(C
  * to a word for a chemical, so "물 200ml" stays.
  */
 // ponytail: a short word list, not a product database. Use a maintained list before other people see answers.
-private fun namesPesticide(text: String): Boolean =
-    PRODUCT.containsMatchIn(text) || (CHEMICAL.containsMatchIn(text) && DOSE.containsMatchIn(text))
+private fun namesPesticide(text: String, context: String): Boolean =
+    PRODUCT.containsMatchIn(text) || (DOSE.containsMatchIn(text) && CHEMICAL.containsMatchIn(context))
 
 private val PRODUCT = Regex(
     "코니도|스미치온|비오킬|비오킹|다코닐|만코제브|매머드|모스피란|팡주리|노블레스 ?유제|벤레이트|오티바|지존 ?유제|" +
