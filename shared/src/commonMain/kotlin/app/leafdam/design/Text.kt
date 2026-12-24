@@ -13,7 +13,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.takeOrElse
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
@@ -79,3 +81,6 @@ internal fun Artwork(drawing: DrawableResource, modifier: Modifier = Modifier, s
 }
 
 internal fun Modifier.tagged(tag: String): Modifier = if (tag.isEmpty()) this else testTag(tag)
+
+/** A screen reader reads this text out when it appears or changes. */
+internal fun Modifier.announced(): Modifier = semantics { liveRegion = LiveRegionMode.Polite }

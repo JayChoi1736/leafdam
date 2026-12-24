@@ -3,10 +3,8 @@ package app.leafdam
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
 import app.leafdam.data.SyncState
+import app.leafdam.design.announced
 import app.leafdam.design.ActionButton
 import app.leafdam.design.AppText
 import app.leafdam.design.ButtonStyle
@@ -19,7 +17,7 @@ import kotlin.coroutines.cancellation.CancellationException
 
 @Composable
 internal fun StatusLine(text: String, tag: String, failed: Boolean) {
-    val announced = if (failed) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier
+    val announced = if (failed) Modifier.announced() else Modifier
     AppText(text, announced.tagged(tag), if (failed) TextRole.Error else TextRole.Supporting)
 }
 

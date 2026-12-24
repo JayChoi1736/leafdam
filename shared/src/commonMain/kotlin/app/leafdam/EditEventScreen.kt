@@ -3,6 +3,7 @@ package app.leafdam
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -72,6 +73,7 @@ internal fun EditEventScreen(
     var saving by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val snackbars = LocalSnackbars.current
+    LaunchedEffect(Unit) { snackbars.dropUndo() }
     ScreenScaffold("기록 정정·취소", onBack = navigator::back, loading = data == null) {
         if (data == null) return@ScreenScaffold
         val event = data.event

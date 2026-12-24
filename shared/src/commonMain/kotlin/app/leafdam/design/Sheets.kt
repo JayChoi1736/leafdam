@@ -132,7 +132,7 @@ internal fun ConfirmDialog(
             ) {
                 AppText(title, Modifier.fillMaxWidth().tagged(titleTag), TextRole.Section, colors.onSurface)
                 AppText(text, Modifier.fillMaxWidth().padding(bottom = Spacing.sm).tagged(textTag), color = colors.onSurfaceVariant)
-                if (problem != null) AppText(problem, Modifier.fillMaxWidth().tagged(problemTag), TextRole.Error)
+                if (problem != null) AppText(problem, Modifier.fillMaxWidth().announced().tagged(problemTag), TextRole.Error)
                 ActionButton(
                     confirm.text,
                     confirm.tag,

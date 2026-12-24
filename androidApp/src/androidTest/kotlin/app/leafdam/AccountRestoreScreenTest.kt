@@ -188,7 +188,6 @@ class AccountRestoreScreenTest {
 
     private fun activePartition(): Partition = runBlocking { AccountPartitions(LeafdamEnvironment.database(context)).active() }
 
-    /** Signs in from 설정 and waits until the device shows that account's partition. */
     private fun signIn(email: String) {
         compose.openAccount()
         compose.typeAccount(email, "local-only-pw")

@@ -40,6 +40,8 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.time.Instant
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
 import org.junit.After
@@ -158,7 +160,7 @@ class AccountSwitchTest {
     fun cleanUp() {
         scenario?.close()
         wipe()
-        kotlinx.coroutines.runBlocking { WateringReminders.sync(context) } // empty store: cancels this test's alarms
+        runBlocking { WateringReminders.sync(context) } // empty store: cancels this test's alarms
         context.deleteSharedPreferences(WateringReminders.PREFS_NAME)
         context.getSystemService(android.app.NotificationManager::class.java).cancelAll()
         LeafdamEnvironment.closeDatabase()
@@ -194,9 +196,8 @@ class AccountSwitchTest {
     }
 
     private fun activePartition(): Partition =
-        kotlinx.coroutines.runBlocking { AccountPartitions(LeafdamEnvironment.database(context)).active() }
+        runBlocking { AccountPartitions(LeafdamEnvironment.database(context)).active() }
 
-    /** Signs in from 설정 and waits until the device shows that account's partition. */
     private fun signIn(email: String) {
         compose.openAccount()
         compose.typeAccount(email, PASSWORD)
@@ -275,7 +276,7 @@ class AccountSwitchTest {
         assertEverySendUsedItsOwnSession()
     }
 
-    /** The draft on screen is the guest's; by the time the new activity draws, account A's records are shown. */
+    /** The draft on screen is the guest's; A's sign-in finishes before the new activity draws anything. */
     @Test
     fun aSwitchWhileTheActivityIsMadeAnewLeavesNoDraftOfTheLastPartition() {
         launch()
@@ -284,7 +285,10 @@ class AccountSwitchTest {
         compose.type("plant-name", "손님 식물")
         scenario!!.onActivity { activity ->
             activity.recreate()
-            kotlinx.coroutines.runBlocking { AccountPartitions(LeafdamEnvironment.database(context)).show(Partition.Account(USER_A)) }
+            runBlocking(Dispatchers.IO) {
+                LeafdamEnvironment.accounts(context)!!.signIn(EMAIL_A, PASSWORD)
+                AccountPartitions(LeafdamEnvironment.database(context)).show(Partition.Account(USER_A))
+            }
         }
         compose.awaitTag("today-date")
         assertPlantsShown()
@@ -465,7 +469,7 @@ class AccountSwitchTest {
         signIn(EMAIL_A)
         addPlant("몬스테라", 1)
         val now = Instant.parse("2027-01-11T23:00:00Z").toEpochMilliseconds()
-        kotlinx.coroutines.runBlocking {
+        runBlocking {
             val photo = GrowthPhoto("p-a", "content://media/external/images/media/1", "image/png", 3, now)
             assertTrue(GrowthRepository(LeafdamEnvironment.database(context)).save("g-a", 1, TODAY, "사진", photo, now) is GrowthSaveResult.Saved)
             assertTrue(AndroidGrowthPhotos(context).store("p-a", byteArrayOf(1, 2, 3)))

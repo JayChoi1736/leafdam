@@ -98,7 +98,6 @@ internal fun ComposeTestRule.openTab(tab: Tab) {
     tap(button)
 }
 
-/** Opens the detail of plant [plantId] from 내 식물. */
 internal fun ComposeTestRule.openPlant(plantId: Long) {
     openTab(Tab.PLANTS)
     tap("plant-item-$plantId")
@@ -163,7 +162,6 @@ internal fun ComposeTestRule.setWatering(plantId: Long, intervalDays: Int, nextD
 /** How long the account row must stay before the switch to other records counts as over. */
 private const val SETTLED_MILLIS = 500L
 
-/** Opens the account screen from 설정. */
 internal fun ComposeTestRule.openAccount(timeoutMillis: Long = WAIT_MILLIS) {
     openTab(Tab.SETTINGS)
     awaitTag("open-account", timeoutMillis)
@@ -181,11 +179,9 @@ internal fun ComposeTestRule.submitSignIn(timeoutMillis: Long = WAIT_MILLIS) {
     awaitTag("tab-settings", timeoutMillis)
 }
 
-/** Waits until 설정 says that [email] is signed in. */
 internal fun ComposeTestRule.awaitSignedIn(email: String, timeoutMillis: Long = WAIT_MILLIS) =
     awaitAccountRow(email, "로그인되어 있어요", timeoutMillis)
 
-/** Waits until 설정 says that nobody is signed in. */
 internal fun ComposeTestRule.awaitSignedOut(timeoutMillis: Long = WAIT_MILLIS) =
     awaitAccountRow("로그인 · 가입", "로그인하면 다른 기기에서도 기록을 볼 수 있어요", timeoutMillis)
 

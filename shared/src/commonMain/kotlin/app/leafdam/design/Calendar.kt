@@ -34,12 +34,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.error
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -97,7 +95,7 @@ internal fun DateField(
             }
             AppIcon(Res.drawable.leafdam_ic_next, tint = colors.onSurfaceVariant)
         }
-        if (error != null) AppText(error, Modifier.tagged("$tag-error").semantics { liveRegion = LiveRegionMode.Polite }, TextRole.Error)
+        if (error != null) AppText(error, Modifier.tagged("$tag-error").announced(), TextRole.Error)
     }
 }
 

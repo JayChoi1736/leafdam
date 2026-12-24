@@ -1,6 +1,5 @@
 package app.leafdam
 
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -143,7 +142,7 @@ private fun LoadedGrowthForm(
     }
 
     val changed = day != firstDay || memo != (saved?.memo ?: "") || photo?.id != saved?.photo?.id
-    val leave = leaveGuard(changed, busy) {
+    val leave = leaveGuard(changed || copying, saving) {
         scope.launch {
             discardIfUnsaved(photo)
             navigator.back()

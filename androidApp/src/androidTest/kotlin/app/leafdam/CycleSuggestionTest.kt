@@ -93,7 +93,6 @@ class CycleSuggestionTest {
         setCare("repotting", 12, "2027-01-13")
     }
 
-    /** What the open detail says about one kind of care: how often, and when next. */
     private fun assertCare(intervalTag: String, interval: String, dueTag: String, due: String) {
         compose.awaitTag(intervalTag)
         assertEquals(listOf(interval), compose.textsOf(intervalTag))

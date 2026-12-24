@@ -109,7 +109,6 @@ class WithdrawalLocalSupabaseTest {
         scenario = ActivityScenario.launch(MainActivity::class.java)
     }
 
-    /** Opens 내 식물 and waits for [tag] there. */
     private fun awaitOnPlants(tag: String) {
         compose.openTab(Tab.PLANTS)
         compose.awaitTag(tag, WAIT)

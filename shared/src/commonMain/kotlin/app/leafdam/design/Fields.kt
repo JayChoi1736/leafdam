@@ -31,11 +31,9 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.error
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
@@ -150,7 +148,7 @@ internal fun LabeledField(
             },
         )
         if (error != null) {
-            AppText(error, Modifier.testTag("$tag-error").semantics { liveRegion = LiveRegionMode.Polite }, TextRole.Error)
+            AppText(error, Modifier.testTag("$tag-error").announced(), TextRole.Error)
         } else if (helper != null) {
             AppText(helper, role = TextRole.Supporting)
         }

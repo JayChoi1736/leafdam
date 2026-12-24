@@ -22,6 +22,7 @@ import app.leafdam.data.WateringRepository
 import app.leafdam.data.WateringSchedule
 import app.leafdam.data.WateringScheduleRepository
 import app.leafdam.data.approveSuggestion
+import app.leafdam.design.announced
 import app.leafdam.design.ActionButton
 import app.leafdam.design.AppCard
 import app.leafdam.design.AppText
@@ -86,7 +87,8 @@ internal fun SuggestionScreen(
     var soilName by rememberSaveable { mutableStateOf<String?>(null) }
     var answeredKinds by rememberSaveable { mutableStateOf("") }
     var message by rememberSaveable { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var locked by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val data = produceState<SuggestionData?>(null, plantId, refreshKey, reload) {
         value = SuggestionData(
@@ -102,21 +104,22 @@ internal fun SuggestionScreen(
         answeredKinds = (answeredKinds.split(',').filter { it.isNotEmpty() } + kind.name).joinToString(",")
     }
 
-    // An answered card leaves the list, so the next one's buttons come under the finger.
     suspend fun settle() {
         delay(SETTLE_MILLIS)
-        busy = false
+        locked = false
     }
 
     fun approve(suggestion: CycleSuggestion) {
-        if (busy) return // a second tap before the first write finishes
-        busy = true
+        if (locked) return // a second tap before the first write finishes
+        locked = true
+        saving = true
         scope.launch {
             message = messageOf {
                 val applied = approveSuggestion(plantId, suggestion, schedules, care)
                 answer(suggestion.kind)
                 if (applied) suggestionApprovedMessage(suggestion, today) else suggestionStaleMessage(suggestion.kind)
             }
+            saving = false
             reload++
             settle()
         }
@@ -124,14 +127,14 @@ internal fun SuggestionScreen(
 
     /** Takes the suggestion off the list; no repository is called, so nothing is saved or queued. */
     fun reject(suggestion: CycleSuggestion) {
-        if (busy) return
+        if (locked) return
         message = suggestionRejectedMessage(suggestion.kind)
         answer(suggestion.kind)
-        busy = true
+        locked = true
         scope.launch { settle() }
     }
 
-    val leave = leaveGuard(changed = false, busy, navigator::back)
+    val leave = leaveGuard(changed = false, saving, navigator::back)
     ScreenScaffold("관리 주기 제안", onBack = leave, loading = data == null) {
         if (data == null) return@ScreenScaffold
         val plant = data.plant
@@ -148,7 +151,7 @@ internal fun SuggestionScreen(
         val soil = SoilState.entries.firstOrNull { it.name == soilName }
         AppCard {
             AppText("흙은 어떤 상태인가요?", role = TextRole.Title)
-            ChoiceChips(SoilState.entries.map { Choice(it, soilLabel(it), "soil-${it.name.lowercase()}") }, soil, enabled = !busy) {
+            ChoiceChips(SoilState.entries.map { Choice(it, soilLabel(it), "soil-${it.name.lowercase()}") }, soil, enabled = !locked) {
                 soilName = it.name
                 message = null
             }
@@ -157,7 +160,7 @@ internal fun SuggestionScreen(
         if (soil == null) return@ScreenScaffold
         AppText(suggestionCondition(soil, seasonOf(today.epochDay)), Modifier.tagged("suggestion-condition"), TextRole.Supporting)
         message?.let {
-            AppCard { AppText(it, Modifier.tagged("suggestion-message"), if (it == MESSAGE_SAVE_FAILED) TextRole.Error else TextRole.Body) }
+            AppCard { AppText(it, Modifier.announced().tagged("suggestion-message"), if (it == MESSAGE_SAVE_FAILED) TextRole.Error else TextRole.Body) }
         }
         val answered = answeredKinds.split(',').toSet()
         val shown = cycleSuggestions(
@@ -178,10 +181,10 @@ internal fun SuggestionScreen(
                         "승인",
                         "suggestion-approve-$key",
                         style = if (index == 0) ButtonStyle.Filled else ButtonStyle.Outlined,
-                        locked = busy,
+                        locked = locked,
                         description = "$label 제안 승인",
                     ) { approve(suggestion) }
-                    ActionButton("거절", "suggestion-reject-$key", style = ButtonStyle.Outlined, locked = busy, description = "$label 제안 거절") {
+                    ActionButton("거절", "suggestion-reject-$key", style = ButtonStyle.Outlined, locked = locked, description = "$label 제안 거절") {
                         reject(suggestion)
                     }
                 }

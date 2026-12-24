@@ -23,6 +23,7 @@ import app.leafdam.data.AccountExports
 import app.leafdam.data.AccountPartitions
 import app.leafdam.data.Partition
 import app.leafdam.data.UnsentChanges
+import app.leafdam.design.announced
 import app.leafdam.design.ActionButton
 import app.leafdam.design.AppCard
 import app.leafdam.design.AppText
@@ -159,10 +160,10 @@ internal fun AccountScreen(
     var unsentWaiting by rememberSaveable(signedIn?.userId) { mutableStateOf<Int?>(null) }
     // The account deletion section is open.
     var withdrawing by rememberSaveable(signedIn?.userId) { mutableStateOf(false) }
-    var opened by rememberSaveable { mutableStateOf(false) }
+    var focusedOnOpen by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(state) {
-        if (opened || state == AccountState.Loading) return@LaunchedEffect
-        opened = true // signing out later leads to the same fields, without a keyboard jumping up
+        if (focusedOnOpen || state == AccountState.Loading) return@LaunchedEffect
+        focusedOnOpen = true
         when (state) {
             AccountState.SignedOut -> emailFocus.requestFocus()
             is AccountState.ReauthRequired -> passwordFocus.requestFocus()
@@ -175,7 +176,7 @@ internal fun AccountScreen(
 
     /** Runs [block] for the button [tag], once at a time, and shows the message it returns. */
     fun act(tag: String, block: suspend () -> String?) {
-        if (runningTag != null) return // a second tap before the first request ends is dropped
+        if (runningTag != null) return
         runningTag = tag
         message = null
         scope.launch {
@@ -248,7 +249,7 @@ internal fun AccountScreen(
             is AccountState.SignedIn -> {
                 Lead(current.email ?: "이메일 없는 계정", if (current.offline) null else "로그인되어 있어요", titleTag = "account-email")
                 if (current.offline) Notice(MESSAGE_ACCOUNT_OFFLINE, Res.drawable.leafdam_ic_info, textTag = "account-offline")
-                message?.let { AppCard { AppText(it, Modifier.tagged("account-message")) } }
+                message?.let { AppCard { AppText(it, Modifier.announced().tagged("account-message")) } }
                 val waiting = unsentWaiting
                 if (withdrawing) {
                     WithdrawSection(
@@ -349,7 +350,7 @@ internal fun AccountScreen(
                 } else {
                     Notice(reauthMessage(reauth), Res.drawable.leafdam_ic_info, textTag = "reauth-message", problem = true)
                 }
-                message?.let { AppCard { AppText(it, Modifier.tagged("account-message")) } }
+                message?.let { AppCard { AppText(it, Modifier.announced().tagged("account-message")) } }
                 AppCard {
                     LabeledField(
                         "이메일", email, "account-email-input", emailError, placeholder = "name@example.com",
@@ -383,6 +384,7 @@ internal fun AccountScreen(
                     AppText(NOTE_CONTINUE_SIGNED_OUT, Modifier.tagged("continue-signed-out-note"), TextRole.Supporting)
                     AccountButton("로그인하지 않고 계속 쓰기", "forget-account", runningTag, ButtonStyle.Outlined) {
                         act("forget-account") {
+                            password = ""
                             partitions.show(Partition.Guest)
                             accounts.forgetExpiredAccount()
                             null

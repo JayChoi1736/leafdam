@@ -65,18 +65,23 @@ internal fun ConflictScreen(
     navigator: ScreenNavigator,
 ) {
     var message by remember { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var locked by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val snackbars = LocalSnackbars.current
     suspend fun load() = ConflictData(plants.get(plantId), conflicts.forPlant(plantId), deletes.forPlant(plantId))
     var loaded by remember { mutableStateOf<ConflictData?>(null) }
-    LaunchedEffect(plantId) { loaded = load() }
+    LaunchedEffect(plantId) {
+        snackbars.dropUndo()
+        loaded = load()
+    }
     val data = loaded
-    val leave = leaveGuard(changed = false, busy, navigator::back)
+    val leave = leaveGuard(changed = false, saving, navigator::back)
 
     fun pick(resolve: suspend () -> Boolean) {
-        if (busy) return // a second tap before the first pick is saved is dropped
-        busy = true
+        if (locked) return // a second tap before the first pick is saved is dropped
+        locked = true
+        saving = true
         scope.launch {
             message = messageOf { if (resolve()) null else MESSAGE_CONFLICT_GONE }
             val left = load()
@@ -86,8 +91,9 @@ internal fun ConflictScreen(
                 if (left.edits.isEmpty() && left.deletions.isEmpty()) return@launch navigator.back()
             }
             loaded = left
+            saving = false
             delay(SETTLE_MILLIS)
-            busy = false
+            locked = false
         }
     }
 
@@ -105,14 +111,14 @@ internal fun ConflictScreen(
             HeroCard {
                 AppText("이 기기", role = TextRole.Strong)
                 AppText(conflictValueText(conflict.mine, today), Modifier.tagged("conflict-mine-$index"))
-                ActionButton("이 기기 값 남기기", "keep-mine-$index", Modifier.fillMaxWidth(), ButtonStyle.Outlined, enabled = !busy) {
+                ActionButton("이 기기 값 남기기", "keep-mine-$index", Modifier.fillMaxWidth(), ButtonStyle.Outlined, enabled = !locked) {
                     pick { conflicts.resolve(conflict, ConflictChoice.MINE) }
                 }
             }
             AppCard {
                 AppText("다른 기기", role = TextRole.Strong)
                 AppText(conflictValueText(conflict.theirs, today), Modifier.tagged("conflict-theirs-$index"))
-                ActionButton("다른 기기 값 남기기", "take-theirs-$index", Modifier.fillMaxWidth(), ButtonStyle.Outlined, enabled = !busy) {
+                ActionButton("다른 기기 값 남기기", "take-theirs-$index", Modifier.fillMaxWidth(), ButtonStyle.Outlined, enabled = !locked) {
                     pick { conflicts.resolve(conflict, ConflictChoice.THEIRS) }
                 }
             }
@@ -128,7 +134,7 @@ internal fun ConflictScreen(
                         index == 0 -> ButtonStyle.Filled
                         else -> ButtonStyle.Outlined
                     }
-                    ActionButton(deleteChoiceLabel(conflict.kind, choice), tag, Modifier.fillMaxWidth(), style, enabled = !busy) {
+                    ActionButton(deleteChoiceLabel(conflict.kind, choice), tag, Modifier.fillMaxWidth(), style, enabled = !locked) {
                         pick {
                             deletes.resolve(conflict, choice)?.also { dropped -> dropped.forEach { photos.delete(it) } } != null
                         }

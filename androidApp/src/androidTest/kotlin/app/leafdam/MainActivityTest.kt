@@ -122,7 +122,6 @@ class MainActivityTest {
         scenario!!.moveToState(Lifecycle.State.RESUMED)
     }
 
-    /** The open detail's watering: how often, and when next. */
     private fun assertWatering(interval: String, due: String) {
         compose.node("detail-next-due").assertTextEquals(due)
         assertEquals(listOf(interval), compose.textsOf("detail-interval"))
@@ -594,7 +593,6 @@ class MainActivityTest {
         compose.tap("save")
         compose.node("growth-memo-error").assertTextEquals(ERROR_GROWTH_EMPTY)
         compose.type("growth-memo", "물 300ml")
-        // Tomorrow is on the calendar's open page but cannot be picked.
         compose.tap("growth-date")
         compose.node("day-${day("2027-01-13")}").assertIsNotEnabled()
         compose.tap("day-${day("2027-01-10")}")

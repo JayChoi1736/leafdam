@@ -8,9 +8,9 @@ import kotlinx.datetime.LocalDate
 import kotlinx.datetime.YearMonth
 
 class DaysTest {
-    private val today = 20830L // 2027-01-12, a Tuesday
 
     private fun day(isoDate: String): Long = LocalDate.parse(isoDate).toEpochDays()
+    private val today = day("2027-01-12")
 
     @Test
     fun aDateNamesItsYearOnlyWhenItIsNotThisYear() {

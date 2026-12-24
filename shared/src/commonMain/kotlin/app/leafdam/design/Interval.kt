@@ -19,9 +19,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import app.leafdam.resources.Res
 import app.leafdam.resources.leafdam_ic_add
@@ -53,7 +50,7 @@ internal fun IntervalPicker(
     if (error == null) {
         AppText(intervalSummary(days, nextDueEpochDay, today), Modifier.tagged("interval-summary"), TextRole.Supporting)
     } else {
-        AppText(error, Modifier.tagged("interval-error").semantics { liveRegion = LiveRegionMode.Polite }, TextRole.Error)
+        AppText(error, Modifier.tagged("interval-error").announced(), TextRole.Error)
     }
     if (choosing) IntervalSheet(choices, days, nextDueEpochDay, today, onPick) { choosing = false }
 }
@@ -107,7 +104,7 @@ private fun Stepper(days: Int?, max: Int, onChange: (Int) -> Unit) {
         }
         AppText(
             if (days == null) "미선택" else "${days}일",
-            Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }.tagged("interval-days"),
+            Modifier.weight(1f).announced().tagged("interval-days"),
             TextRole.Headline,
             align = TextAlign.Center,
         )

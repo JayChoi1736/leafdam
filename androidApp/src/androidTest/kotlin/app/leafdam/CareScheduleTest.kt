@@ -88,7 +88,6 @@ class CareScheduleTest {
         more.assertIsNotEnabled()
     }
 
-    /** The open detail's care [type]: how often, and when next. */
     private fun assertCare(type: String, interval: String, due: String) {
         compose.node("detail-care-$type").assertTextEquals(due)
         assertEquals(listOf(interval), compose.textsOf("detail-care-interval-$type"))

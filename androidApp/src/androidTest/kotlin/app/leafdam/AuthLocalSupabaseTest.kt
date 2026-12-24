@@ -31,7 +31,6 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
@@ -91,7 +90,6 @@ class AuthLocalSupabaseTest {
         launch()
     }
 
-    /** Opens 내 식물 and waits for [tag] there. */
     private fun awaitOnPlants(tag: String) {
         compose.openTab(Tab.PLANTS)
         compose.awaitTag(tag, WAIT)

@@ -79,7 +79,6 @@ private fun LoadedScheduleForm(
     var saving by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val snackbars = LocalSnackbars.current
-    // Taking the last watering back would move the day this form already shows, and saving would undo that.
     LaunchedEffect(Unit) { snackbars.dropUndo() }
     val leave = leaveGuard(interval != data.intervalDays || nextDue != savedDue, saving, navigator::back)
 

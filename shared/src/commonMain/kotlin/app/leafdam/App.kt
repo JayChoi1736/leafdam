@@ -170,7 +170,7 @@ fun App(
     val sync by remember(database) { database.syncStatuses() }.collectAsState(initial = SyncStatuses.None)
     var changes by remember { mutableIntStateOf(0) }
     val reloadKey = refreshKey + changes
-    val snackbars = rememberSnackbars { undo ->
+    val snackbars = rememberSnackbars(clock.nowMillis) { undo ->
         val now = clock.nowMillis()
         val problem = messageOf {
             editMessage(
@@ -293,9 +293,9 @@ private fun NavigationHost(navigator: Navigator, screen: @Composable (Visit) -> 
         navigator.current,
         Modifier.fillMaxSize(),
         transitionSpec = {
+            val anotherPartitionsRoot = targetState.depth == 0 && targetState.id > initialState.id
             when {
-                // A root with a new id is another partition's: nothing of the last screen may fade over it.
-                targetState.depth == 0 && targetState.id > initialState.id -> EnterTransition.None togetherWith ExitTransition.None
+                anotherPartitionsRoot -> EnterTransition.None togetherWith ExitTransition.None
                 targetState.depth > initialState.depth -> slide(distance)
                 else -> slide(-distance)
             }

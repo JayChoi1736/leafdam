@@ -88,7 +88,7 @@ internal fun ScreenScaffold(
         AppBar(title, onBack, actions)
         Box(Modifier.weight(1f).fillMaxWidth().windowInsetsPadding(sides), contentAlignment = Alignment.TopCenter) {
             val body = Modifier.widthIn(max = Dimens.maxContentWidth).fillMaxWidth()
-                .padding(start = gutter(), end = gutter(), top = 18.dp, bottom = 96.dp) // the last button can be scrolled clear of the snackbar
+                .padding(start = gutter(), end = gutter(), top = 18.dp, bottom = Dimens.snackbarClearance)
             if (loading) {
                 Placeholders(body)
             } else {

@@ -153,7 +153,7 @@ class AppShellTest {
         compose.tap("edit-schedule")
         compose.tap("schedule-next-day")
         compose.tap("day-${TODAY + 3}")
-        systemBack() // the picked day was not applied
+        systemBack()
         compose.awaitGone("calendar")
         assertEquals(listOf("1월 12일 (화)", "오늘"), compose.textsOf("schedule-next-day"))
         assertFalse(compose.isShown("schedule-keep-day"))
@@ -204,18 +204,20 @@ class AppShellTest {
         compose.awaitText("detail-name", "식물 1호")
     }
 
-    /** The form shows the day the undo would change, and saving it would store the old one again. */
+    /** They show what the undo would change; the form would even store the old day again. */
     @Test
-    fun aScheduleFormWithdrawsTheUndo() {
-        storePlants(1)
+    fun theScheduleFormAndTheCorrectionScreenWithdrawTheUndo() {
+        storePlants(2)
         launch()
-        compose.tap("done-1")
-        compose.awaitTag("snackbar-action")
-        compose.openPlant(1)
-        compose.awaitTag("snackbar-action")
-        compose.tap("edit-schedule")
-        compose.awaitTag("schedule-next-day")
-        compose.awaitGone("snackbar-action")
+        for ((plantId, button) in listOf(1L to "edit-schedule", 2L to "edit-event")) {
+            compose.openTab(Tab.TODAY)
+            compose.tap("done-$plantId")
+            compose.awaitTag("snackbar-action")
+            compose.openPlant(plantId)
+            compose.awaitTag("snackbar-action")
+            compose.node(button).performClick()
+            compose.awaitGone("snackbar-action", 3_000)
+        }
     }
 
     @Test
