@@ -13,6 +13,8 @@ PR CI 검사와 명령: [docs/ci.md](docs/ci.md)
 
 개인정보 처리방침(공개 전 초안, 브라우저로 연다): [docs/privacy-policy.html](docs/privacy-policy.html)
 
+탈퇴 요청 페이지와 공개용 페이지 빌드, 문의 주소 설정: [docs/public-pages.md](docs/public-pages.md)
+
 ## 라이선스
 
 잎담 자체 코드는 [MIT 라이선스](LICENSE)로 배포한다. 함께 넣은 Noto Sans KR 글꼴에는 MIT가 아니라 [SIL Open Font License 1.1](shared/src/commonMain/composeResources/files/NotoSansKR-OFL.txt)이 적용된다.
