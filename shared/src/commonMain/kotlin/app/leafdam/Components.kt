@@ -1,6 +1,5 @@
 package app.leafdam
 
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.ui.Modifier
@@ -9,13 +8,14 @@ import app.leafdam.design.announced
 import app.leafdam.design.ActionButton
 import app.leafdam.design.AppText
 import app.leafdam.design.ButtonStyle
-import app.leafdam.design.Lead
+import app.leafdam.design.EmptyState
 import app.leafdam.design.Notice
 import app.leafdam.design.TextRole
 import app.leafdam.design.scrolledTo
 import app.leafdam.design.tagged
 import app.leafdam.resources.Res
 import app.leafdam.resources.leafdam_ic_info
+import app.leafdam.resources.leafdam_scene_problem
 import app.leafdam.ui.MESSAGE_SAVE_FAILED
 import app.leafdam.ui.syncLabel
 import kotlin.coroutines.cancellation.CancellationException
@@ -67,9 +67,9 @@ internal const val SETTLE_MILLIS = 300L
 
 /** In place of a screen's content when its plant or record is gone. */
 @Composable
-internal fun Gone(title: String, navigator: ScreenNavigator) {
-    Lead(title, "다른 기기에서 지웠을 수 있어요.")
-    ActionButton("돌아가기", "dismiss", Modifier.fillMaxWidth(), ButtonStyle.Filled, onClick = navigator::back)
-}
+internal fun Gone(title: String, navigator: ScreenNavigator) =
+    EmptyState(title, "다른 기기에서 지웠을 수 있어요.", "gone", Res.drawable.leafdam_scene_problem) {
+        ActionButton("돌아가기", "dismiss", it, ButtonStyle.Filled, onClick = navigator::back)
+    }
 
 internal const val PLANT_GONE = "식물을 찾을 수 없어요"
