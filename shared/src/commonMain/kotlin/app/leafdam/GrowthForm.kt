@@ -27,6 +27,7 @@ import app.leafdam.design.CalendarSheet
 import app.leafdam.design.ConfirmDialog
 import app.leafdam.design.DateField
 import app.leafdam.design.DialogAction
+import app.leafdam.design.FocusOnOpen
 import app.leafdam.design.LabeledField
 import app.leafdam.design.Lead
 import app.leafdam.design.LocalSnackbars
@@ -228,6 +229,7 @@ private fun LoadedGrowthForm(
             }
         }
     }
+    FocusOnOpen(memoFocus)
     if (pickingDay) {
         CalendarSheet(
             "성장 기록 날짜",
