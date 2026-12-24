@@ -1,7 +1,19 @@
 package app.leafdam.chatgpt
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -14,8 +26,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.error
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.material3.MaterialTheme
 import app.leafdam.ActionButton
 import app.leafdam.AppClock
@@ -29,6 +45,7 @@ import app.leafdam.PhotoView
 import app.leafdam.Screen
 import app.leafdam.ScreenColumn
 import app.leafdam.Section
+import app.leafdam.Spacing
 import app.leafdam.TextRole
 import app.leafdam.Title
 import app.leafdam.Today
@@ -40,16 +57,17 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.decodeToImageBitmap
 
-internal const val REFERENCE_ONLY = "AI가 쓴 참고 의견이에요. 진단이 아니고 틀릴 수 있어요."
+private const val REFERENCE_ONLY = "AI 참고 의견이며 틀릴 수 있어요."
+private const val QUESTION_EXAMPLE = "예: 아래 잎이 노래졌어요. 물을 줄여야 할까요?"
 private const val PHOTO_NOT_READ = "사진을 읽지 못했어요. 다른 사진을 골라 주세요."
 
 /** What [readRecords] found; [records] is null when the active account has no such plant. */
 private class Loaded(val records: PlantRecords?)
 
 /**
- * "증상 살펴보기" for one plant (docs/chatgpt-symptom.md): pick photos and add a few words, see exactly what goes to
- * OpenAI, agree, read the answer, compare it with the answer without records, keep it as a growth record. Without a
- * connection it only explains and leads to "ChatGPT 연결". Nothing is sent before "동의하고 보내기".
+ * "증상 살펴보기" for one plant (docs/chatgpt-symptom.md): write a question, add photos, see exactly what goes to
+ * OpenAI, agree, read the answer as it came, keep it as a growth record. Without a connection it only explains and
+ * leads to "ChatGPT 연결". Nothing is sent before "동의하고 보내기".
  */
 @Composable
 internal fun SymptomScreen(
@@ -65,7 +83,7 @@ internal fun SymptomScreen(
 ) {
     val connection by chatGpt.connection.collectAsState()
     val check = remember(plantId, chatGpt) { chatGpt.check(plantId) }
-    // Turning the phone rebuilds this screen with the same check; leaving it for good drops the photos and answers.
+    // Turning the phone rebuilds this screen with the same check; leaving it for good drops the question, photos and answer.
     DisposableEffect(check) {
         onDispose { if (navigator.stack.none { it == Screen.Symptom(plantId) }) chatGpt.closeCheck() }
     }
@@ -83,10 +101,10 @@ internal fun SymptomScreen(
         TestServerNotice(chatGpt)
         when {
             stage is Stage.Sending -> {
-                AppText("ChatGPT가 살펴보고 있어요. 1~2분 걸릴 수 있으니 앱을 켜 둔 채 기다려 주세요.", Modifier.testTag("symptom-sending"))
+                AppText("ChatGPT가 답을 쓰고 있어요. 1~2분 걸릴 수 있으니 앱을 켜 둔 채 기다려 주세요.", Modifier.testTag("symptom-sending"))
                 ActionButton("그만두기", "symptom-cancel", style = ButtonStyle.Outlined) { check.cancel() }
             }
-            stage is Stage.Answered -> Answers(check, chatGpt, growth, photos, clock, today, navigator)
+            stage is Stage.Answered -> Answered(check, stage.run, chatGpt, growth, photos, clock, today, navigator)
             connection == Connection.Loading -> Unit
             connection !is Connection.Connected -> {
                 (connection as? Connection.NotConnected)?.problem?.let { ProblemText(it) }
@@ -124,7 +142,9 @@ private fun Draft(check: SymptomCheck, chatGpt: ChatGpt, records: PlantRecords, 
 
     val pick = photos.rememberPicker { uri -> if (uri != null) prepare(null) { chatGpt.photoFrom(uri, today.epochDay) } }
 
-    AppText("사진과 돌봄 기록을 ChatGPT에 보내 가능한 원인을 물어봐요. $REFERENCE_ONLY", role = TextRole.Supporting)
+    AppText("궁금한 점을 사진, 돌봄 기록과 함께 ChatGPT에 물어봐요.", role = TextRole.Supporting)
+    if (check.lastAnswer != null) ActionButton("지난 답 다시 보기", "symptom-last-answer", style = ButtonStyle.Outlined) { check.showLastAnswer() }
+    QuestionField(check.asked, if (check.askedTooLong) QUESTION_TOO_LONG else null) { check.asked = it }
     Section("사진 ${check.photos.size}/$MAX_PHOTOS", "1장 이상 골라 주세요. 잎 앞뒤와 전체 모습이 함께 있으면 좋아요.")
     check.photos.forEachIndexed { index, picked ->
         SentPhoto(picked.photo, "고른 사진 ${index + 1}", "symptom-photo-$index")
@@ -185,7 +205,8 @@ private fun Draft(check: SymptomCheck, chatGpt: ChatGpt, records: PlantRecords, 
         }
     }
     UsageButton(ButtonStyle.Text)
-    ActionButton("보낼 내용 확인하기", "symptom-review", enabled = check.photos.isNotEmpty() && check.model != null && !busy, style = ButtonStyle.Filled) {
+    check.missing?.let { AppText(it, Modifier.testTag("symptom-missing"), TextRole.Supporting) }
+    ActionButton("보낼 내용 확인하기", "symptom-review", enabled = check.missing == null && check.model != null && !busy, style = ButtonStyle.Filled) {
         check.review(factsOf(records, check.typed, today.zone), today.epochDay)
     }
 }
@@ -196,12 +217,11 @@ private fun Review(check: SymptomCheck, stage: Stage.Review) {
     var showInstructions by remember { mutableStateOf(false) }
     val question = stage.question
     AppText("아래 내용만 OpenAI(ChatGPT)로 보내요. 보내고 싶지 않은 것은 빼 주세요.")
-    if (stage.offered.isEmpty()) AppText("비교하려고 사진만 보내요. 기록과 입력한 내용은 보내지 않아요.", Modifier.testTag("symptom-photos-only"), TextRole.Strong)
-    question.photos.forEachIndexed { index, photo -> SentPhoto(photo, "보낼 사진 ${index + 1}", "symptom-send-photo-$index") }
     AppText("사진은 줄이고 위치 같은 촬영 정보를 지웠어요.", role = TextRole.Supporting)
-    question.disclosures().forEach { item ->
+    question.disclosures().forEachIndexed { index, item ->
         Section(item.label)
-        item.lines.forEach { AppText(it) }
+        item.photo?.let { SentPhoto(it, "보낼 ${item.label}", "symptom-send-photo") }
+        item.lines.forEach { AppText(it, Modifier.testTag("symptom-send-$index")) }
         item.part?.let { part -> ActionButton("${item.label} 빼기", "symptom-off-${part.key}") { check.switch(part) } }
     }
     val left = stage.offered.map { it.part }.filter { part -> question.facts.none { it.part == part } }
@@ -218,8 +238,9 @@ private fun Review(check: SymptomCheck, stage: Stage.Review) {
 }
 
 @Composable
-private fun Answers(
+private fun Answered(
     check: SymptomCheck,
+    run: Run,
     chatGpt: ChatGpt,
     growth: GrowthRepository,
     photos: GrowthPhotos,
@@ -227,69 +248,46 @@ private fun Answers(
     today: Today,
     navigator: Navigator,
 ) {
-    val runs = check.runs
-    AppText(REFERENCE_ONLY, Modifier.testTag("symptom-reference"), TextRole.Supporting)
-    runs.forEachIndexed { index, run ->
-        Section(run.title, "${run.question.model.name} · 사진 ${run.question.photos.size}장")
-        when (val result = run.result) {
-            is Run.Result.Failed -> {
-                val problem = result.failure.problem
-                ProblemText(result.failure, "symptom-problem-$index")
-                if (problem == Problem.USAGE_LIMIT) UsageButton(ButtonStyle.Filled)
-                if (problem == Problem.REVOKED || problem == Problem.NO_PLAN_PERMISSION) {
-                    ActionButton("ChatGPT 연결 열기", "symptom-connect", style = ButtonStyle.Filled) { navigator.open(Screen.ChatGpt) }
-                }
-                ActionButton("보낼 내용 다시 확인하기", "symptom-again-$index", style = ButtonStyle.Outlined) { check.again(run) }
+    Section(QUESTION_LABEL)
+    AppText(run.question.text, Modifier.testTag("symptom-asked"))
+    Section("답", "${run.question.model.name} · 사진 ${run.question.photos.size}장")
+    when (val result = run.result) {
+        is Run.Result.Failed -> {
+            val problem = result.failure.problem
+            ProblemText(result.failure, "symptom-problem")
+            if (problem == Problem.USAGE_LIMIT) UsageButton(ButtonStyle.Filled)
+            if (problem == Problem.REVOKED || problem == Problem.NO_PLAN_PERMISSION) {
+                ActionButton("ChatGPT 연결 열기", "symptom-connect", style = ButtonStyle.Filled) { navigator.open(Screen.ChatGpt) }
             }
-            is Run.Result.Answered -> {
-                AnswerText(result.reply.answer, "symptom-answer-$index")
-                SaveButton(check, run, index, growth, photos, clock, today)
-            }
+            ActionButton("보낼 내용 다시 확인하기", "symptom-again", style = ButtonStyle.Outlined) { check.again() }
+        }
+        is Run.Result.Answered -> {
+            AppText(REFERENCE_ONLY, Modifier.testTag("symptom-reference"), TextRole.Supporting)
+            AnswerText(result.reply.text)
+            SaveButton(check, run, growth, photos, clock, today)
         }
     }
-    if (runs.size == 1 && runs[0].result is Run.Result.Answered) {
-        val photosOnly = runs[0].question.photosOnly
-        Section("비교해 보기", if (photosOnly) "같은 사진에 기록을 더해 한 번 더 물어봐요." else "같은 사진을 기록 없이 한 번 더 물어봐요. 기록이 답을 얼마나 바꾸는지 볼 수 있어요.")
-        ActionButton(if (photosOnly) "기록도 보내 비교하기" else "사진만 보내 비교하기", "symptom-compare", style = ButtonStyle.Outlined) { check.compare() }
-    }
     Section("결과 나누기")
-    CopyReportButton(chatGpt, runs)
-    ActionButton("사진과 내용 고쳐 새로 묻기", "symptom-edit") { check.edit() }
+    CopyReportButton(chatGpt, run)
+    ActionButton("질문이나 사진 고쳐 다시 묻기", "symptom-edit") { check.edit() }
+}
+
+/** Not [AppText]: that one draws invisible characters between Korean letters, and they would come along when the user copies a part. */
+@Composable
+private fun AnswerText(text: String) = SelectionContainer {
+    BasicText(text, Modifier.testTag("symptom-answer"), style = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface))
 }
 
 @Composable
-private fun AnswerText(answer: Answer, tag: String) {
-    AppText(answer.verdict.label, Modifier.testTag(tag), TextRole.Strong)
-    AppText(answer.summary, Modifier.testTag("$tag-summary"))
-    answer.causes.forEachIndexed { index, cause ->
-        AppText("가능한 원인 ${index + 1}. ${cause.name}", Modifier.testTag("$tag-cause-$index"), TextRole.Strong)
-        AppText("확신 정도: ${cause.confidence.label}")
-        Lines("사진에서", cause.fromPhotos)
-        Lines("기록에서", cause.fromRecords)
-    }
-    Lines("더 확인할 것", answer.checkNext)
-    Lines("지금 할 일", answer.doNow)
-    Lines("모자란 정보나 사진", answer.missing)
-    answer.notes.forEach { AppText(it.text, Modifier.testTag("$tag-note-${it.name}"), TextRole.Error) }
-}
-
-@Composable
-private fun Lines(title: String, lines: List<String>) {
-    if (lines.isEmpty()) return
-    AppText(title, role = TextRole.Supporting)
-    lines.forEach { AppText("· $it") }
-}
-
-@Composable
-private fun SaveButton(check: SymptomCheck, run: Run, index: Int, growth: GrowthRepository, photos: GrowthPhotos, clock: AppClock, today: Today) {
+private fun SaveButton(check: SymptomCheck, run: Run, growth: GrowthRepository, photos: GrowthPhotos, clock: AppClock, today: Today) {
     val scope = rememberCoroutineScope()
     var saving by remember(run) { mutableStateOf(false) }
     var failed by remember(run) { mutableStateOf(false) }
-    if (run in check.saved) {
-        AppText("성장 기록에 저장했어요.", Modifier.testTag("symptom-saved-$index"), TextRole.Supporting)
+    if (run == check.saved) {
+        AppText("성장 기록에 저장했어요.", Modifier.testTag("symptom-saved"), TextRole.Supporting)
         return
     }
-    ActionButton("기록에 저장", "symptom-save-$index", enabled = !saving, style = ButtonStyle.Outlined) {
+    ActionButton("기록에 저장", "symptom-save", enabled = !saving, style = ButtonStyle.Outlined) {
         if (saving) return@ActionButton
         saving = true
         scope.launch {
@@ -304,6 +302,47 @@ private fun SaveButton(check: SymptomCheck, run: Run, index: Int, growth: Growth
         }
     }
     if (failed) AppText(MESSAGE_SAVE_FAILED, Modifier.testTag("symptom-save-failed"), TextRole.Error)
+}
+
+// ponytail: a second text field, because the shared one has no example text yet. Use design.LabeledField(placeholder = ...) once #43 is in.
+@Composable
+private fun QuestionField(value: String, error: String?, onValueChange: (String) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val shape = MaterialTheme.shapes.medium
+    val style = MaterialTheme.typography.bodyLarge
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val (borderWidth, borderColor) = when {
+        error != null -> Dimens.emphasis to colors.error
+        focused -> Dimens.emphasis to colors.primary
+        else -> Dimens.hairline to colors.outline
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+        AppText(QUESTION_LABEL, role = TextRole.Strong)
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            modifier = Modifier.fillMaxWidth()
+                .semantics {
+                    contentDescription = QUESTION_LABEL
+                    if (error != null) error(error)
+                }
+                .testTag("symptom-question"),
+            textStyle = style.copy(color = colors.onSurface),
+            minLines = 3,
+            interactionSource = interaction,
+            cursorBrush = SolidColor(colors.primary),
+            decorationBox = { input ->
+                Box(
+                    Modifier.fillMaxWidth().background(colors.surface, shape).border(borderWidth, borderColor, shape).padding(Spacing.md),
+                ) {
+                    if (value.isEmpty()) BasicText(QUESTION_EXAMPLE, style = style.copy(color = colors.onSurfaceVariant))
+                    input()
+                }
+            },
+        )
+        error?.let { AppText(it, Modifier.testTag("symptom-question-error"), TextRole.Error) }
+    }
 }
 
 @Composable

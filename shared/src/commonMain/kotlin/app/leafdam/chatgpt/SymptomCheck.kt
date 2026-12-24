@@ -16,6 +16,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
+internal const val QUESTION_TOO_LONG = "질문은 ${MAX_QUESTION_LENGTH}자까지 쓸 수 있어요."
+
 /** A photo the user picked. [growthPhotoId] names the growth photo it was made from; null for a new one, whose date can be typed. */
 data class PickedPhoto(val photo: Photo, val growthPhotoId: String?, val dateText: String, val dateError: String? = null)
 
@@ -23,19 +25,20 @@ sealed interface Stage {
     data object Draft : Stage
 
     /**
-     * [question] is on the consent screen, word for word. [offered] is what the user can switch on and off; it is empty
-     * when only photos go. Nothing is sent before [SymptomCheck.send].
+     * [question] is on the consent screen, word for word. [offered] is what the user can switch on and off. Nothing is
+     * sent before [SymptomCheck.send].
      */
     class Review(val question: Question, val offered: List<Fact>) : Stage
 
     class Sending(val question: Question) : Stage
 
-    data object Answered : Stage
+    /** [run] ended with an answer or a failure. */
+    class Answered(val run: Run) : Stage
 }
 
 /**
- * One look at plant [plantId], from picking photos to the answers. It lives in the [ChatGpt] object and runs in [scope],
- * so turning the phone loses nothing; it is in memory only, and leaving the screen ends it.
+ * One look at plant [plantId], from writing the question to the answer. It lives in the [ChatGpt] object and runs in
+ * [scope], so turning the phone loses nothing; it is in memory only, and leaving the screen ends it.
  */
 class SymptomCheck(val plantId: Long, private val chatGpt: ChatGpt, private val scope: CoroutineScope) {
     var stage by mutableStateOf<Stage>(Stage.Draft)
@@ -44,24 +47,38 @@ class SymptomCheck(val plantId: Long, private val chatGpt: ChatGpt, private val 
         private set
     var typed by mutableStateOf(Typed())
 
+    /** The question as typed. [missing] says why it cannot go out yet. */
+    var asked by mutableStateOf("")
+
     var models by mutableStateOf(emptyList<Model>())
         private set
     var model by mutableStateOf<Model?>(null)
     var modelFailure by mutableStateOf<Failure?>(null)
         private set
 
-    /** At most two about the same photos: one with photos only and one with records, in the order they were sent. */
-    var runs by mutableStateOf(emptyList<Run>())
+    /** The newest answer, still there while the next question is written. */
+    var lastAnswer by mutableStateOf<Run?>(null)
         private set
 
-    /** Answers that are growth records now. */
-    var saved by mutableStateOf(emptySet<Run>())
+    /** The run whose answer is a growth record now. */
+    var saved by mutableStateOf<Run?>(null)
         private set
 
     private var facts = emptyList<Fact>()
     private var off = emptySet<Part>()
     private var today = 0L
     private var work: Job? = null
+
+    val askedTooLong: Boolean get() = asked.trim().length > MAX_QUESTION_LENGTH
+
+    /** What the user still has to do before "보낼 내용 확인하기"; null when nothing is left. */
+    val missing: String?
+        get() = when {
+            asked.isBlank() -> "궁금한 점을 적으면 보낼 수 있어요."
+            askedTooLong -> QUESTION_TOO_LONG
+            photos.isEmpty() -> "사진을 1장 이상 고르면 보낼 수 있어요."
+            else -> null
+        }
 
     /** Asks for the account's models each time the draft is shown: the user may have connected another account. */
     fun loadModels() {
@@ -97,7 +114,7 @@ class SymptomCheck(val plantId: Long, private val chatGpt: ChatGpt, private val 
             if (day == null) picked.copy(dateError = result.dateError) else picked.copy(photo = picked.photo.on(day), dateError = null)
         }
         photos = checked
-        if (checked.isEmpty() || model == null || checked.any { it.dateError != null }) return
+        if (missing != null || checked.any { it.dateError != null }) return
         this.facts = facts
         this.today = today
         showReview(facts)
@@ -110,23 +127,20 @@ class SymptomCheck(val plantId: Long, private val chatGpt: ChatGpt, private val 
         showReview(offered)
     }
 
-    /** The question that is still missing for the comparison: photos only, or photos with records. Needs its own consent. */
-    fun compare() {
-        val sent = runs.lastOrNull()?.question ?: return
-        if (sent.photosOnly) off = emptySet()
-        showReview(if (sent.photosOnly) facts else emptyList())
-    }
-
-    /** Back to the consent screen of [run], which did not get an answer. */
-    fun again(run: Run) = showReview(if (run.question.photosOnly) emptyList() else facts)
+    /** Back to the consent screen of a question that did not get an answer. */
+    fun again() = showReview(facts)
 
     private fun showReview(offered: List<Fact>) {
-        val question = Question(model ?: return, photos.map { it.photo }, offered.filter { it.part !in off }, today)
+        val question = Question(model ?: return, asked.trim(), photos.map { it.photo }, offered.filter { it.part !in off }, today)
         stage = Stage.Review(question, offered)
     }
 
     fun edit() {
         stage = Stage.Draft
+    }
+
+    fun showLastAnswer() {
+        stage = Stage.Answered(lastAnswer ?: return)
     }
 
     /** "동의하고 보내기": sends exactly the question on the consent screen, once. */
@@ -141,16 +155,15 @@ class SymptomCheck(val plantId: Long, private val chatGpt: ChatGpt, private val 
                 Run.Result.Failed(e)
             }
             val run = Run(question, started.elapsedNow().toDouble(DurationUnit.SECONDS), result)
-            // Side by side only what can be compared: the same photos, once with and once without records.
-            runs = runs.filter { it.question.photosOnly != question.photosOnly && it.question.samePhotosAs(question) } + run
-            stage = Stage.Answered
+            if (result is Run.Result.Answered) lastAnswer = run
+            stage = Stage.Answered(run)
         }
     }
 
     fun cancel() {
         if (stage !is Stage.Sending) return
         work?.cancel()
-        stage = if (runs.isEmpty()) Stage.Draft else Stage.Answered
+        stage = Stage.Draft
     }
 
     fun close() {
@@ -158,22 +171,22 @@ class SymptomCheck(val plantId: Long, private val chatGpt: ChatGpt, private val 
     }
 
     /**
-     * Keeps the answer of [run] with its first photo as a growth record of today. Tapping again stores the same record.
-     * False when the photo or the record could not be stored; then nothing is left behind.
+     * Keeps the question and answer of [run] with its first photo as a growth record of today. Tapping again stores the
+     * same record. False when the photo or the record could not be stored; then nothing is left behind.
      */
     suspend fun save(run: Run, growth: GrowthRepository, files: GrowthPhotos, today: Long, nowMillis: Long): Boolean {
         val reply = (run.result as? Run.Result.Answered)?.reply ?: return false
         val jpeg = run.question.photos.first().jpeg
         if (!files.store(run.photoId, jpeg)) return false
         val photo = GrowthPhoto(run.photoId, sourceUri = "", "image/jpeg", jpeg.size.toLong(), nowMillis)
-        val memo = memoOf(reply.answer, run.question.model, run.question.photos.size)
+        val memo = memoOf(run.question, reply.text)
         var stored = false
         try {
             stored = growth.save(run.recordId, plantId, today, memo, photo, nowMillis) is GrowthSaveResult.Saved
         } finally {
             if (!stored) files.delete(run.photoId)
         }
-        if (stored) saved = saved + run
+        if (stored) saved = run
         return stored
     }
 }

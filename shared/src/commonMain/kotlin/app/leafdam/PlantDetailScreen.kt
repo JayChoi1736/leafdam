@@ -239,7 +239,7 @@ internal fun PlantDetailScreen(
                 navigator.open(Screen.EditSchedule(plantId))
             }
             if (showSymptom) {
-                Section("증상 살펴보기", "사진과 돌봄 기록으로 가능한 원인을 ChatGPT에 물어봐요.")
+                Section("증상 살펴보기", "궁금한 점을 사진, 돌봄 기록과 함께 ChatGPT에 물어봐요.")
                 ActionButton("증상 살펴보기", "open-symptom") { navigator.open(Screen.Symptom(plantId)) }
             }
             Section("물주기 이력")

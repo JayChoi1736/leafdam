@@ -9,22 +9,21 @@ class Run(val question: Question, val seconds: Double, val result: Result) {
         class Failed(val failure: Failure) : Result
     }
 
-    val title: String get() = if (question.photosOnly) "사진만" else "사진과 기록"
-
     /** Fixed when the answer came, so saving it twice leaves one growth record. */
     internal val recordId = newRecordId("g")
     internal val photoId = newRecordId("p")
 }
 
 /**
- * The text behind "결과 복사". It is built from typed values that never hold a token, state, nonce or email, and it
- * leaves out the photos and the records that were sent. The model's own words are free text, so [redact] goes over them.
+ * The text behind "결과 복사". It leaves out the photos and the records that were sent, and is built from values that
+ * never hold a token, state, nonce or the account's email. The question and the answer are copied as they are: the
+ * model is never told any of those either.
  */
-fun report(device: Device, steps: List<StepResult>, runs: List<Run>): String = buildString {
-    appendLine("[잎담 ChatGPT 결과]")
-    appendLine("잎담 ${device.appVersion} · ${device.phone} · ${device.system}")
-    appendLine()
-    appendLine("연결 단계")
+fun report(device: Device, steps: List<StepResult>, run: Run?): String = buildList {
+    add("[잎담 ChatGPT 결과]")
+    add("잎담 ${device.appVersion} · ${device.phone} · ${device.system}")
+    add("")
+    add("연결 단계")
     Step.entries.forEach { step ->
         val result = steps.find { it.step == step }
         val said = when {
@@ -32,69 +31,58 @@ fun report(device: Device, steps: List<StepResult>, runs: List<Run>): String = b
             result.error == null -> "정상"
             else -> "실패 (${result.error})"
         }
-        appendLine("- ${step.label}: $said")
+        add("- ${step.label}: $said")
     }
-    runs.forEach { run ->
-        appendLine()
-        appendLine("살펴보기: ${run.title}")
-        appendLine("- 모델: ${redact(run.question.model.slug)}")
-        appendLine("- 사진 ${run.question.photos.size}장: " + run.question.photos.joinToString { "${it.width}×${it.height} ${kilobytes(it.jpeg.size)}KB" })
-        appendLine("- 걸린 시간: ${oneDecimal(run.seconds)}초")
-        when (val result = run.result) {
-            is Run.Result.Failed -> {
-                appendLine("- 결과: 실패, ${result.failure.problem.title} (${result.failure.code})")
-                result.failure.detail?.let { appendLine("- 서버 설명: $it") }
-            }
-            is Run.Result.Answered -> {
-                val usage = result.reply.usage?.let { "입력 ${it.input}, 출력 ${it.output}, 합계 ${it.total}" } ?: "받지 못함"
-                appendLine("- 토큰 수: $usage")
-                appendLine("- 답 형식 지정(JSON schema): ${if (result.reply.schemaAccepted) "받아들임" else "거절됨"}")
-                appendLine(redact(result.reply.answer.asText()))
-            }
+    if (run == null) return@buildList
+    val question = run.question
+    add("")
+    add("증상 살펴보기")
+    add("- 모델: ${plainCode(question.model.slug)}")
+    add("- 사진 ${question.photos.size}장: " + question.photos.joinToString { "${it.width}×${it.height} ${kilobytes(it.jpeg.size)}KB" })
+    add("- 걸린 시간: ${oneDecimal(run.seconds)}초")
+    when (val result = run.result) {
+        is Run.Result.Failed -> {
+            add("- 결과: 실패, ${result.failure.problem.title} (${result.failure.code})")
+            result.failure.detail?.let { add("- 서버 설명: $it") }
+            add(asked(question))
+        }
+        is Run.Result.Answered -> {
+            add("- 토큰 수: " + (result.reply.usage?.let { "입력 ${it.input}, 출력 ${it.output}, 합계 ${it.total}" } ?: "받지 못함"))
+            add(asked(question) + ANSWER_HEAD + result.reply.text)
         }
     }
-}.trimEnd()
+}.joinToString("\n")
 
 private fun oneDecimal(value: Double): String = (value * 10).toLong().let { "${it / 10}.${it % 10}" }
 
-fun Answer.asText(): String = buildString {
-    fun section(title: String, lines: List<String>, indent: String = "") {
-        if (lines.isEmpty()) return
-        appendLine("$indent$title")
-        lines.forEach { appendLine("$indent- $it") }
-    }
-    appendLine("판단: ${verdict.label}")
-    appendLine(summary)
-    causes.forEachIndexed { index, cause ->
-        appendLine("가능한 원인 ${index + 1}: ${cause.name} (확신 정도: ${cause.confidence.label})")
-        section("사진에서", cause.fromPhotos, "  ")
-        section("기록에서", cause.fromRecords, "  ")
-    }
-    section("더 확인할 것", checkNext)
-    section("지금 할 일", doNow)
-    section("모자란 정보나 사진", missing)
-    section("앱이 덧붙인 말", notes.map { it.text })
-}.trimEnd()
+private fun asked(question: Question) = "질문: ${question.text}"
+private const val ANSWER_HEAD = "\n답:\n"
 
-/** The first words of a growth record saved from an answer. [factsOf] knows such records by them. */
+/** The first words of a growth record saved from an answer. [factsOf] knows such records by them, also when the user adds a line above. */
 const val SAVED_ANSWER_MARK = "[AI 참고, 진단 아님]"
+private const val SHORTENED = "\n(기록에 다 담지 못해 줄였어요.)"
 
-/**
- * The memo of a saved answer: the whole answer, or its main points when a growth record cannot hold it. Only whole lines
- * are left out: "썩었을 수 있어요" cut in the middle would read as a fact.
- */
-fun memoOf(answer: Answer, model: Model, photoCount: Int): String {
+/** The memo of a saved [answer] to [question]: both as they are, with the answer's end left out when a growth record cannot hold it. */
+fun memoOf(question: Question, answer: String): String {
     val head = buildString {
-        appendLine("$SAVED_ANSWER_MARK 증상 살펴보기 · ${model.name}")
-        if (photoCount > 1) appendLine("사진 ${photoCount}장 중 첫 장만 함께 저장했어요.")
+        appendLine("$SAVED_ANSWER_MARK 증상 살펴보기 · ${question.model.name.take(MAX_MODEL_NAME)}")
+        if (question.photos.size > 1) appendLine("사진 ${question.photos.size}장 중 첫 장만 함께 저장했어요.")
+        append(asked(question)).append(ANSWER_HEAD)
     }
-    val whole = head + answer.asText()
-    if (whole.length <= MAX_GROWTH_MEMO_LENGTH) return whole
-    val end = "(기록에 다 담지 못해 줄였어요.)"
-    val short = StringBuilder(head)
-    val points = listOf("판단: ${answer.verdict.label}", answer.summary) +
-        answer.causes.mapIndexed { index, cause -> "가능한 원인 ${index + 1}: ${cause.name} (확신 정도: ${cause.confidence.label})" } +
-        answer.doNow.map { "지금 할 일: $it" }
-    points.forEach { if (short.length + it.length + 1 + end.length <= MAX_GROWTH_MEMO_LENGTH) short.appendLine(it) }
-    return short.append(end).toString()
+    val room = MAX_GROWTH_MEMO_LENGTH - head.length
+    return head + if (answer.length <= room) answer else startOf(answer, room - SHORTENED.length) + SHORTENED
+}
+
+private const val MAX_MODEL_NAME = 100
+
+/** The end of a line, or of a sentence. "1. " starts a list item and ends nothing. */
+private val PAUSE = Regex("(?=\\n)|(?<!\\d)[.!?…]+[\"'”’)]*(?=\\s)")
+
+/** The start of [text] in at most [room] characters: up to a [PAUSE], or up to a word when there is none. */
+private fun startOf(text: String, room: Int): String {
+    val firstWord = text.indexOfFirst { !it.isWhitespace() }
+    val end = PAUSE.findAll(text).map { it.range.last + 1 }.takeWhile { it <= room }.lastOrNull { it > firstWord }
+        ?: text.lastIndexOf(' ', room).takeIf { it > firstWord }
+        ?: if (text[room - 1].isHighSurrogate()) room - 1 else room
+    return text.take(end)
 }

@@ -16,12 +16,15 @@ import android.provider.MediaStore
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
@@ -36,6 +39,7 @@ import app.leafdam.data.LEAFDAM_DATABASE_FILE
 import app.leafdam.data.Partition
 import app.leafdam.fake.FakeOpenAi
 import app.leafdam.fake.Mode
+import app.leafdam.fake.ODD_ANSWERS
 import app.leafdam.fake.segments
 import java.io.File
 import java.net.HttpURLConnection
@@ -84,6 +88,8 @@ class FakeBrowser(private val server: String) : Instrumentation.ActivityMonitor(
         thread { runCatching { (URI(address).toURL().openConnection() as HttpURLConnection).responseCode } }
     }
 }
+
+private const val ASKED = "아래 잎이 왜 노래졌나요?\n물을 줄일까요?"
 
 /** The whole feature on a device, against the fake OpenAI server in this process (docs/chatgpt-symptom.md). */
 class ChatGptTest {
@@ -234,7 +240,16 @@ class ChatGptTest {
     private fun screenText() = compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.Text), useUnmergedTree = true).fetchSemanticsNodes()
         .joinToString("\n") { it.config[SemanticsProperties.Text].joinToString("") }
 
+    private fun write(question: String) {
+        awaitTag("symptom-question")
+        compose.onNodeWithTag("symptom-question").performScrollTo().performTextReplacement(question)
+    }
+
+    private fun growthRecords() = runBlocking { GrowthRepository(LeafdamEnvironment.database(context)).recordsFor(1) }
+
     private fun send() {
+        // The model list may still be on its way; the button waits for it.
+        compose.waitUntil("a question ready to review", 30_000) { runCatching { compose.onNodeWithTag("symptom-review").assertIsEnabled() }.isSuccess }
         tap("symptom-review")
         tap("symptom-send")
     }
@@ -270,7 +285,7 @@ class ChatGptTest {
     }
 
     @Test
-    fun fivePhotosWithRecordsAreAskedComparedSavedAndReported() {
+    fun aQuestionWithFivePhotosAndRecordsIsAskedSavedAndReported() {
         openSymptom()
         addGrowthPhoto()
         connect()
@@ -279,58 +294,60 @@ class ChatGptTest {
         tap("symptom-use-p-old")
         awaitTag("symptom-photo-4")
         assertFalse("no sixth photo", shown("symptom-add-photo"))
+        write(ASKED)
         compose.onNodeWithTag("symptom-light").performScrollTo().performTextInput("남향 창가")
         compose.onNodeWithTag("symptom-soil").performScrollTo().performTextInput("비밀 흙")
 
         tap("symptom-review")
         tap("symptom-off-soil")
         awaitTag("symptom-on-soil")
+        assertEquals("the question is the first thing listed", ASKED, textOf("symptom-send-0"))
+        screenText().let { listed ->
+            assertTrue(listed, "식물 이름 빼기" in listed)
+            assertFalse("the question has no switch", "궁금한 점 빼기" in listed)
+        }
         assertEquals("nothing goes out before the consent", 0, fake.questions.size)
         tap("symptom-send")
-        assertEquals("문제가 의심돼요", textOf("symptom-answer-0"))
+        assertTrue(textOf("symptom-answer").startsWith("사진 5장을 봤어요."))
+        assertEquals("AI 참고 의견이며 틀릴 수 있어요.", textOf("symptom-reference"))
 
         val sent = fake.questions.single()
         assertEquals("false" to "true", sent.json["store"].toString() to sent.json["stream"].toString())
         assertEquals(5, sent.images.size)
         sent.images.forEach(::assertNoMetadata)
-        val told = sent.texts.joinToString()
+        assertEquals(2, sent.texts.size)
+        assertEquals(ASKED, sent.texts.first())
+        val told = sent.texts.last()
         for (expected in listOf("몬스테라", "남향 창가", "아래 잎이 노래짐", "2027-01-05", "2027-01-03")) assertTrue(expected, expected in told)
         assertFalse("비밀 흙" in told)
 
-        tap("symptom-compare")
-        awaitTag("symptom-photos-only")
-        assertEquals(1, fake.questions.size)
-        tap("symptom-send")
-        awaitTag("symptom-answer-1")
-        assertEquals(sent.images.map { it.toList() }, fake.questions[1].images.map { it.toList() })
-        assertFalse("몬스테라" in fake.questions[1].texts.joinToString())
-
-        tap("symptom-save-0")
-        awaitTag("symptom-saved-0")
-        val saved = runBlocking { GrowthRepository(LeafdamEnvironment.database(context)).recordsFor(1) }
+        tap("symptom-save")
+        awaitTag("symptom-saved")
+        val saved = growthRecords()
         assertEquals(2, saved.size)
         val record = saved.first { it.id != "g-old" }
-        assertTrue(record.memo, record.memo.startsWith("[AI 참고, 진단 아님]"))
+        assertTrue(record.memo, record.memo.startsWith("[AI 참고, 진단 아님]") && ASKED in record.memo && "사진 5장을 봤어요." in record.memo)
         assertNoMetadata(runBlocking { AndroidGrowthPhotos(context).read(record.photo!!.id) }!!)
 
         val report = copiedReport()
-        for (expected in listOf("Android", "fake-plant-1", "사진과 기록", "사진만", "과습", "합계 1555")) assertTrue(expected, expected in report)
+        for (expected in listOf("Android", "fake-plant-1", "사진 5장", "합계 1555", ASKED, "과습일 수 있지만")) assertTrue(expected, expected in report)
         for (secret in fake.secrets + FakeOpenAi.EMAIL + "아래 잎이 노래짐") assertFalse(secret in report)
         assertNoSecretLeft()
     }
 
     @Test
-    fun turningThePhoneKeepsThePhotosAndTheAnswer() {
+    fun turningThePhoneKeepsTheQuestionThePhotosAndTheAnswer() {
         openSymptom()
         connect()
         pickPhotos(1)
+        write(ASKED)
         scenario!!.recreate()
         awaitTag("symptom-photo-0")
         send()
-        awaitTag("symptom-answer-0")
+        awaitTag("symptom-answer")
         scenario!!.recreate()
-        awaitTag("symptom-answer-0")
-        assertEquals(1, fake.questions.size)
+        awaitTag("symptom-answer")
+        assertEquals(ASKED, fake.questions.single().texts.first())
     }
 
     @Test
@@ -338,20 +355,21 @@ class ChatGptTest {
         openSymptom()
         connect()
         pickPhotos(1)
+        write(ASKED)
         fake.mode = Mode.USAGE_LIMIT
         send()
-        assertTrue("한도" in textOf("symptom-problem-0"))
+        assertTrue("한도" in textOf("symptom-problem"))
         awaitTag("chatgpt-usage")
         for ((mode, expected) in listOf(Mode.CUT_STREAM to "끊", Mode.FAILED_MID_STREAM to "")) {
             fake.mode = mode
-            tap("symptom-again-0")
+            tap("symptom-again")
             tap("symptom-send")
-            awaitTag("symptom-problem-0")
-            assertTrue(expected in textOf("symptom-problem-0"))
-            assertFalse("no partial answer", shown("symptom-answer-0"))
+            awaitTag("symptom-problem")
+            assertTrue(expected in textOf("symptom-problem"))
+            assertFalse("no partial answer", shown("symptom-answer") || shown("symptom-save") || "사진 1장을 봤어요." in screenText())
         }
         fake.mode = Mode.REVOKED
-        tap("symptom-again-0")
+        tap("symptom-again")
         tap("symptom-send")
         tap("symptom-connect")
         awaitTag("chatgpt-sign-in")
@@ -421,8 +439,9 @@ class ChatGptTest {
         tap("plant-item-1")
         tap("open-symptom")
         pickPhotos(1)
+        write(ASKED)
         send()
-        awaitTag("symptom-answer-0")
+        awaitTag("symptom-answer")
         // The server ended the first access and refresh token at the refresh, and takes only the new access token.
         assertEquals("the kept session needed no other refresh", 2, fake.to("/api/accounts/oauth/token").size)
         assertEquals(1, (fake.to("/v1/models") + fake.questions).map { it.headers["authorization"] }.toSet().size)
@@ -430,9 +449,11 @@ class ChatGptTest {
         // The new refresh token was kept, too: the next refresh is accepted with it.
         val old = issued.last().form.getValue("refresh_token")
         fake.endAccessTokens()
-        tap("symptom-compare")
-        tap("symptom-send")
-        awaitTag("symptom-answer-1")
+        tap("symptom-edit")
+        write("물을 줄일까요?")
+        send()
+        awaitTag("symptom-answer")
+        assertEquals(listOf(ASKED, "물을 줄일까요?"), fake.questions.map { it.texts.first() }.distinct())
         val last = fake.to("/api/accounts/oauth/token").last().form
         assertEquals("refresh_token", last["grant_type"])
         assertFalse("the first refresh token is not used again", old == last["refresh_token"])
@@ -440,34 +461,49 @@ class ChatGptTest {
     }
 
     @Test
-    fun wordsOutsideTheAgreedAnswerAreNotShownCopiedOrSaved() {
+    fun anAnswerIsShownCopiedAndSavedExactlyAsReceived() {
         openSymptom()
         connect()
         pickPhotos(1)
-        fake.mode = Mode.FREE_TEXT
-        send()
-        assertEquals(Problem.UNREADABLE_ANSWER.title, textOf("symptom-problem-0"))
-        assertFalse(shown("symptom-answer-0") || shown("symptom-save-0"))
-        assertFalse(FakeOpenAi.UNSAFE_WORDS in screenText())
-        copiedReport().let { report ->
-            assertTrue(report, "answer_format" in report)
-            assertFalse(FakeOpenAi.UNSAFE_WORDS in report)
+        write(ASKED)
+        for ((index, words) in ODD_ANSWERS.withIndex()) {
+            fake.words = words
+            if (index > 0) {
+                tap("symptom-edit")
+                tap("symptom-last-answer")
+                assertEquals("the last answer is still there", ODD_ANSWERS[index - 1], textOf("symptom-answer"))
+                tap("symptom-edit")
+            }
+            send()
+            assertEquals(words, textOf("symptom-answer"))
+            assertTrue(copiedReport().endsWith("\n답:\n$words"))
+            tap("symptom-save")
+            awaitTag("symptom-saved")
+            assertEquals(1, growthRecords().count { it.memo.endsWith("\n답:\n$words") })
         }
+        assertEquals(ODD_ANSWERS.size, growthRecords().size)
+    }
 
-        fake.mode = Mode.CERTAIN_WORDS
-        tap("symptom-again-0")
-        tap("symptom-send")
-        assertEquals("아래 잎이 노랗게 보여요. (가능성으로 말하지 않아 숨김)", textOf("symptom-answer-0-summary"))
-        awaitTag("symptom-answer-0-note-NOT_CAREFUL_HIDDEN")
-        awaitTag("symptom-answer-0-note-PESTICIDE_HIDDEN")
-        tap("symptom-save-0")
-        awaitTag("symptom-saved-0")
-        val saved = runBlocking { GrowthRepository(LeafdamEnvironment.database(context)).recordsFor(1) }.single().memo
-        for (text in listOf(screenText(), copiedReport(), saved)) {
-            assertTrue(text, "(가능성으로 말하지 않아 숨김)" in text)
-            for (bad in listOf("확실해요", "이유는", "썩었습니다", "2ml")) assertFalse(text, bad in text)
-            for (careful in listOf("아래 잎이 노랗게 보여요.", "가능한 원인 1", "과습", "흙이 젖어 있는지 만져 보세요.")) assertTrue(text, careful in text)
+    @Test
+    fun neitherAnEmptyQuestionNorAnEmptyAnswerPasses() {
+        openSymptom()
+        connect()
+        pickPhotos(1)
+        compose.waitUntil(30_000) { "Fake Plant 1" in textOf("symptom-model") }
+        for (empty in listOf("", " \n ")) {
+            write(empty)
+            awaitTag("symptom-missing")
+            compose.onNodeWithTag("symptom-review").assertIsNotEnabled()
         }
+        write(ASKED)
+        compose.waitUntil(10_000) { !shown("symptom-missing") }
+        compose.onNodeWithTag("symptom-review").assertIsEnabled()
+
+        fake.words = " \n"
+        send()
+        assertEquals(Problem.EMPTY_ANSWER.title, textOf("symptom-problem"))
+        assertFalse(shown("symptom-answer") || shown("symptom-save"))
+        assertTrue("empty_answer" in copiedReport())
     }
 
     @Test

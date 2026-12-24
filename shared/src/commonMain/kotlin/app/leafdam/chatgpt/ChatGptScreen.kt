@@ -25,7 +25,7 @@ import app.leafdam.Title
 import kotlinx.coroutines.launch
 
 internal const val CHATGPT_ABOUT =
-    "연결하면 식물 사진과 돌봄 기록을 ChatGPT에 보내 증상을 살펴볼 수 있어요. 내 ChatGPT 요금제의 사용량으로 답을 받고, 잎담은 따로 돈을 받지 않아요."
+    "연결하면 식물 사진과 돌봄 기록을 함께 보내며 ChatGPT에 궁금한 점을 물어볼 수 있어요. 내 ChatGPT 요금제의 사용량으로 답을 받고, 잎담은 따로 돈을 받지 않아요."
 internal const val CHATGPT_PRIVACY =
     "로그인은 브라우저에서 해요. 잎담은 ChatGPT 비밀번호와 대화를 볼 수 없어요. 연결 정보는 이 휴대폰에만 암호화해 두고 서버로 보내지 않아요. " +
         "ChatGPT에는 '$AGENT_NAME'이라는 이름으로 보여요."
@@ -105,7 +105,7 @@ internal fun ChatGptScreen(chatGpt: ChatGpt, navigator: Navigator) {
         }
         if (steps.isNotEmpty()) {
             Section("문제가 있나요?", "연결 단계마다 된 것과 안 된 것을 복사해요. 이메일과 연결 정보는 들어가지 않아요.")
-            CopyReportButton(chatGpt, runs = emptyList())
+            CopyReportButton(chatGpt, run = null)
         }
         BackButton("돌아가기", navigator)
     }
@@ -144,10 +144,10 @@ internal fun UsageButton(style: ButtonStyle = ButtonStyle.Outlined) {
 }
 
 @Composable
-internal fun CopyReportButton(chatGpt: ChatGpt, runs: List<Run>) {
-    var copied by remember(runs) { mutableStateOf(false) }
+internal fun CopyReportButton(chatGpt: ChatGpt, run: Run?) {
+    var copied by remember(run) { mutableStateOf(false) }
     ActionButton("결과 복사", "chatgpt-copy-report", style = ButtonStyle.Outlined) {
-        chatGpt.copy(report(chatGpt.device, chatGpt.steps.value, runs))
+        chatGpt.copy(report(chatGpt.device, chatGpt.steps.value, run))
         copied = true
     }
     if (copied) AppText("복사했어요. 이메일, 연결 정보, 사진은 들어가지 않아요.", Modifier.testTag("chatgpt-copied"), TextRole.Supporting)

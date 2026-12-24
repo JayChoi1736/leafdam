@@ -98,7 +98,7 @@ fun factsOf(records: PlantRecords, typed: Typed, zone: TimeZone): List<Fact> = b
         val plan = records.careSchedules.find { it.type == type }?.let { planLine(it.intervalDays, it.nextDueEpochDay) }
         put(if (type == CareType.FERTILIZING) Part.FERTILIZING else Part.REPOTTING, listOfNotNull(plan) + done)
     }
-    val memos = records.growth.filter { it.memo.isNotBlank() && !it.memo.startsWith(SAVED_ANSWER_MARK) }.take(MAX_MEMOS)
+    val memos = records.growth.filter { it.memo.isNotBlank() && SAVED_ANSWER_MARK !in it.memo }.take(MAX_MEMOS)
         .map { "${formatEpochDay(it.epochDay)} ${it.memo.trim().let { memo -> if (memo.length > MAX_MEMO_LENGTH) memo.take(MAX_MEMO_LENGTH) + "…" else memo }}" }
     put(Part.MEMOS, memos)
 }

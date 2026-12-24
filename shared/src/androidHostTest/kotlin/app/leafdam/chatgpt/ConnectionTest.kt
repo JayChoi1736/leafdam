@@ -3,6 +3,7 @@ package app.leafdam.chatgpt
 import app.leafdam.auth.SecretStore
 import app.leafdam.fake.FakeOpenAi
 import app.leafdam.fake.Mode
+import app.leafdam.fake.ODD_ANSWERS
 import java.net.HttpURLConnection
 import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
@@ -80,7 +81,7 @@ class ConnectionTest {
     private fun photo(size: Int = 1) = Photo(byteArrayOf(0xFF.toByte(), 0xD8.toByte()) + ByteArray(size), 1, 1, 20_830)
 
     private fun question(photos: Int = 1, facts: List<Fact> = emptyList()) =
-        Question(Model("fake-plant-1", "Fake Plant 1", null), List(photos) { photo(it + 1) }, facts, 20_830)
+        Question(Model("fake-plant-1", "Fake Plant 1", null), ASKED, List(photos) { photo(it + 1) }, facts, 20_830)
 
     private suspend fun connected(): Pair<SignIn, Assistant> {
         val signIn = signIn()
@@ -375,22 +376,22 @@ class ConnectionTest {
     }
 
     @Test
-    fun questionsWithOneAndFivePhotosGoOutAsShownAndComeBackChecked() = runBlocking<Unit> {
+    fun questionsWithOneAndFivePhotosGoOutAsShown() = runBlocking<Unit> {
         val (_, assistant) = connected()
         val facts = listOf(Fact(Part.NAME, listOf("몬스테라")), Fact(Part.WATERING, listOf("2027-01-10 물 줌", "2027-01-05 물 줌")))
         for ((photos, sentFacts) in listOf(1 to emptyList(), 5 to facts)) {
             val question = question(photos, sentFacts)
             val reply = assistant.ask(question)
-            assertEquals(Verdict.PROBLEM, reply.answer.verdict)
+            assertTrue(reply.text.startsWith("사진 ${photos}장을 봤어요."), reply.text)
             assertEquals(Usage(1234, 321, 1555), reply.usage)
-            assertTrue(reply.schemaAccepted)
 
             val sent = fake.questions.last()
             assertEquals("false", sent.json["store"].toString())
             assertEquals("true", sent.json["stream"].toString())
             assertEquals(question.photos.map { it.jpeg.toList() }, sent.images.map { it.toList() })
             assertEquals("Leafdam/test", sent.headers["user-agent"])
-            val told = parseObject(sent.texts.single())!!
+            assertEquals(ASKED, sent.texts.first())
+            val told = parseObject(sent.texts.last())!!
             assertEquals(setOf("today", "photos") + sentFacts.map { it.part.key }, told.keys)
         }
         assertEquals(2, fake.questions.size)
@@ -408,7 +409,6 @@ class ConnectionTest {
             Mode.NOT_ELIGIBLE to Problem.PLAN_NOT_ELIGIBLE,
             Mode.NO_IMAGES to Problem.NO_IMAGE_INPUT,
             Mode.DETAIL_ONLY to Problem.BLOCKED,
-            Mode.FREE_TEXT to Problem.UNREADABLE_ANSWER,
         )
         for ((mode, problem) in expected) {
             fake.mode = mode
@@ -423,19 +423,34 @@ class ConnectionTest {
     }
 
     @Test
-    fun aRefusedAnswerSchemaIsLeftOutOnce() = runBlocking<Unit> {
+    fun anAnswerIsReceivedCopiedAndSavedExactlyAsItWasWritten() = runBlocking<Unit> {
         val (_, assistant) = connected()
-        fake.mode = Mode.NO_SCHEMA
-        val reply = assistant.ask(question())
-        assertFalse(reply.schemaAccepted)
-        assertEquals(Verdict.PROBLEM, reply.answer.verdict)
-        assertEquals(listOf(true, false), fake.questions.map { "text" in it.json })
+        val question = question()
+        for (words in ODD_ANSWERS) {
+            fake.words = words
+            val reply = assistant.ask(question)
+            assertEquals(words, reply.text)
+            val copied = report(Device("1", "p", "s"), emptyList(), Run(question, 1.0, Run.Result.Answered(reply)))
+            for (text in listOf(copied, memoOf(question, reply.text))) assertTrue(text.endsWith("\n답:\n$words"), text)
+        }
+        fake.words = "그 질문에는 답할 수 없어요."
+        fake.mode = Mode.REFUSAL
+        assertEquals("그 질문에는 답할 수 없어요.", assistant.ask(question).text)
+    }
+
+    @Test
+    fun aCompletedAnswerWithoutWordsIsAnError() = runBlocking<Unit> {
+        val (_, assistant) = connected()
+        for (words in listOf("", " ", "\n\n")) {
+            fake.words = words
+            assertEquals(Problem.EMPTY_ANSWER to "empty_answer", problem { assistant.ask(question()) }.let { it.problem to it.code })
+        }
     }
 
     @Test
     fun aModelWithoutPhotosIsNotAsked() = runBlocking<Unit> {
         val (_, assistant) = connected()
-        val blind = Question(Model("text-only", "Text", takesImages = false), listOf(photo()), emptyList(), 20_830)
+        val blind = Question(Model("text-only", "Text", takesImages = false), "왜요?", listOf(photo()), emptyList(), 20_830)
         assertEquals(Problem.NO_IMAGE_INPUT, problem { assistant.ask(blind) }.problem)
         assertEquals(0, fake.questions.size)
     }
@@ -456,18 +471,21 @@ class ConnectionTest {
     fun theReportHoldsNoSecretAndNoAddress() = runBlocking<Unit> {
         val (signIn, assistant) = connected()
         val question = question(facts = listOf(Fact(Part.MEMOS, listOf("2027-01-10 메모"))))
-        val runs = mutableListOf(Run(question, 1.26, Run.Result.Answered(assistant.ask(question))))
+        fun reported(result: Run.Result) = report(Device("0.0.1", "Google Pixel 6", "Android 14"), signIn.steps.value, Run(question, 1.26, result))
+        val answered = reported(Run.Result.Answered(assistant.ask(question)))
         fake.mode = Mode.DETAIL_ONLY
-        runs += Run(question(), 0.5, Run.Result.Failed(problem { assistant.ask(question()) }))
-        val text = report(Device("0.0.1", "Google Pixel 6", "Android 14"), signIn.steps.value, runs)
+        val refused = reported(Run.Result.Failed(problem { assistant.ask(question) }))
 
-        assertTrue("- ID 토큰 확인: 정상" in text)
-        assertTrue("- 걸린 시간: 1.2초" in text)
-        assertTrue("입력 1234, 출력 321, 합계 1555" in text)
-        assertTrue("과습" in text)
-        assertTrue("http_403" in text)
-        assertTrue(fake.secrets.size >= 7, "${fake.secrets.size}")
-        for (secret in fake.secrets + FakeOpenAi.EMAIL + "2027-01-10 메모") assertFalse(secret in text)
+        for (text in listOf(answered, refused)) {
+            assertTrue("- ID 토큰 확인: 정상" in text)
+            assertTrue("- 걸린 시간: 1.2초" in text)
+            assertTrue("질문: $ASKED" in text)
+            assertTrue(fake.secrets.size >= 7, "${fake.secrets.size}")
+            for (secret in fake.secrets + FakeOpenAi.EMAIL + "2027-01-10 메모") assertFalse(secret in text)
+        }
+        assertTrue("입력 1234, 출력 321, 합계 1555" in answered)
+        assertTrue("과습일 수 있지만" in answered)
+        assertTrue("http_403" in refused)
     }
 
     @Test
@@ -480,5 +498,8 @@ class ConnectionTest {
 
     private companion object {
         val HTTP = openAiClient("Leafdam/test")
+
+        /** The user's own words are copied as they are, an address of his included. */
+        const val ASKED = "잎이 왜 노래졌나요? help@example.org에도 물어봤어요."
     }
 }

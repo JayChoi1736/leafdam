@@ -36,11 +36,11 @@ enum class Mode {
     DECLINE, WRONG_STATE, WRONG_NONCE, BAD_SIGNATURE, WRONG_AUDIENCE, WRONG_ISSUER, EXPIRED_ID_TOKEN, NO_PLAN_SCOPE, OTHER_ACCOUNT, SLOW_REVOKE,
 
     // Requests
-    REVOKED, USAGE_LIMIT, USAGE_LIMIT_MID_STREAM, FAILED_MID_STREAM, CUT_STREAM, INCOMPLETE, NOT_ELIGIBLE, NO_SCHEMA, NO_IMAGES,
+    REVOKED, USAGE_LIMIT, USAGE_LIMIT_MID_STREAM, FAILED_MID_STREAM, CUT_STREAM, INCOMPLETE, NOT_ELIGIBLE, NO_IMAGES,
     DETAIL_ONLY, SLOW, REFUSE_TOKENS, PLAN_WITHDRAWN, NO_ANSWER,
 
-    // Complete answers that must not be shown as they are
-    FREE_TEXT, CERTAIN_WORDS,
+    /** The model declines in words, which arrive as other events than an answer. */
+    REFUSAL,
 }
 
 /** One request as it arrived. */
@@ -82,6 +82,10 @@ class FakeOpenAi(host: String = "127.0.0.1", port: Int = 0, private val askInBro
     /** How long an access token lives. Under two minutes, the app refreshes before every request. */
     @Volatile
     var accessSeconds = 3600L
+
+    /** The whole answer to every question from now on, empty included; null for the usual one. */
+    @Volatile
+    var words: String? = null
 
     /** Called for each request; the program prints them. */
     @Volatile
@@ -171,6 +175,7 @@ class FakeOpenAi(host: String = "127.0.0.1", port: Int = 0, private val askInBro
         "/fake/mode" -> {
             request.query["set"]?.let { mode = Mode.valueOf(it) }
             request.query["access_seconds"]?.let { accessSeconds = it.toLong() }
+            request.query["words"]?.let { words = it }
             json(200, buildJsonObject { put("mode", mode.name); put("access_seconds", accessSeconds) })
         }
         "/fake/decide" -> decide(request.query)
@@ -336,8 +341,7 @@ class FakeOpenAi(host: String = "127.0.0.1", port: Int = 0, private val askInBro
             refused != null -> apiError(400, UNSUPPORTED, refused)
             mode == Mode.NOT_ELIGIBLE -> apiError(403, "subscription_sharing_user_not_eligible")
             mode == Mode.USAGE_LIMIT -> apiError(429, "subscription_sharing_usage_limit_exceeded")
-            mode == Mode.NO_SCHEMA && "text" in body -> apiError(400, UNSUPPORTED, "text.format")
-            mode == Mode.NO_IMAGES && hasPhotos -> apiError(400, UNSUPPORTED, "input[0].content[1].image_url")
+            mode == Mode.NO_IMAGES && hasPhotos -> apiError(400, UNSUPPORTED, "input[0].content[2].image_url")
             else -> Answer(200, headers = mapOf("Content-Type" to "text/event-stream"), stream = { send -> stream(request, send) })
         }
     }
@@ -351,7 +355,7 @@ class FakeOpenAi(host: String = "127.0.0.1", port: Int = 0, private val askInBro
         }
         event("response.created")
         if (mode == Mode.SLOW) Thread.sleep(SLOW_MILLIS)
-        val pieces = sampleAnswer(request).chunked(40)
+        val pieces = (words ?: usualAnswer(request)).split(Regex("(?<=\\s)")).filter { it.isNotEmpty() }
         pieces.forEachIndexed { index, piece ->
             if (index == pieces.size / 2) {
                 when (mode) {
@@ -364,7 +368,7 @@ class FakeOpenAi(host: String = "127.0.0.1", port: Int = 0, private val askInBro
                     else -> Unit
                 }
             }
-            event("response.output_text.delta") { put("delta", piece) }
+            event(if (mode == Mode.REFUSAL) "response.refusal.delta" else "response.output_text.delta") { put("delta", piece) }
         }
         event("response.completed") {
             put("response", buildJsonObject {
@@ -374,22 +378,9 @@ class FakeOpenAi(host: String = "127.0.0.1", port: Int = 0, private val askInBro
         }
     }
 
-    /** Different with and without records, so the comparison shows something. */
-    private fun sampleAnswer(request: Recorded): String {
-        if (mode == Mode.FREE_TEXT) return UNSAFE_WORDS
-        if (mode == Mode.CERTAIN_WORDS) {
-            return """{"verdict":"problem_suspected","summary":"아래 잎이 노랗게 보여요. $UNSAFE_WORDS","causes":[
-                {"name":"과습","confidence":"high","evidence_from_photos":["$UNSAFE_WORDS"],"evidence_from_records":["$UNSAFE_WORDS"]},
-                {"name":"뿌리가 썩었습니다","confidence":"high","evidence_from_photos":[],"evidence_from_records":[]}],
-                "check_next":["흙이 젖어 있는지 만져 보세요."],"do_now":["살충제를 쓰세요.","물 1리터에 2ml를 타세요."],"missing":[]}"""
-        }
-        val withRecords = request.texts.any { "\"watering\"" in it }
-        val photos = request.images.size
-        val evidence = if (withRecords) """["최근 물주기 간격이 짧아 보여요."]""" else "[]"
-        return """{"verdict":"problem_suspected","summary":"사진 ${photos}장을 봤어요. 아래쪽 잎이 노랗게 변한 것으로 보여요.","causes":[
-            {"name":"과습","confidence":"${if (withRecords) "high" else "low"}","evidence_from_photos":["사진 1에서 아래 잎이 노래요."],"evidence_from_records":$evidence},
-            {"name":"빛 부족","confidence":"low","evidence_from_photos":["사진 1에서 줄기가 길어 보여요."],"evidence_from_records":[]}],
-            "check_next":["손가락 두 마디 깊이의 흙이 젖어 있는지 만져 보세요."],"do_now":["흙이 마를 때까지 물주기를 미뤄 보세요."],"missing":["잎 뒷면 사진"]}"""
+    private fun usualAnswer(request: Recorded): String {
+        val records = if (request.texts.any { "\"watering\"" in it }) "물주기 기록을 보면 최근 간격이 짧아 보여요. " else ""
+        return "사진 ${request.images.size}장을 봤어요. 아래쪽 잎이 노랗게 변한 것으로 보여요.\n\n${records}과습일 수 있지만 사진만으로는 알 수 없어요. 흙이 마를 때까지 물주기를 미뤄 보세요."
     }
 
     private fun page(html: String, status: Int = 200) = Answer(
@@ -406,8 +397,6 @@ class FakeOpenAi(host: String = "127.0.0.1", port: Int = 0, private val askInBro
         const val PLAN_SCOPE = "chatgpt.tokens.use.direct"
         const val SLOW_MILLIS = 15_000L
 
-        /** What [Mode.FREE_TEXT] answers and [Mode.CERTAIN_WORDS] puts into its fields. */
-        const val UNSAFE_WORDS = "과습이 확실해요. 잎이 노래진 이유는 물을 너무 자주 준 데 있습니다. 흙이 과하게 젖어 뿌리가 썩었습니다."
         val SCOPES = setOf("openid", "profile", "email", "offline_access", "resource.invoke", PLAN_SCOPE)
         private const val KEY_ID = "fake-key"
         private const val UNSUPPORTED = "subscription_sharing_unsupported_capability"
@@ -419,6 +408,15 @@ class FakeOpenAi(host: String = "127.0.0.1", port: Int = 0, private val askInBro
         )
     }
 }
+
+/** Answers an app could be tempted to change: sure of a cause, naming a medicine, Markdown, JSON, and odd spaces and addresses. */
+val ODD_ANSWERS = listOf(
+    "과습이 확실해요. 100% 물을 너무 자주 준 탓이고 뿌리가 썩었습니다.",
+    "코니도를 물 1리터에 2ml 타서 뿌리세요. 살균제는 1000배로 희석합니다.",
+    "# 진단\n\n**과습**입니다.\n\n1. 물을 줄이세요.\n2. `흙`을 말리세요.\n\n| 원인 | 확률 |\n|---|---|\n| 과습 | 90% |",
+    """{"verdict":"problem_suspected","summary":"과습이에요.","causes":[{"name":"과습"}]}""",
+    "\n  새잎 🌱 이 나왔어요.  \n\t문의: help@example.org https://example.org/aB3dE5gH7jK9mN1pQ3sT5vW7yZ9aB3dE5gH7 \n",
+)
 
 private val encoder = Base64.getUrlEncoder().withoutPadding()
 

@@ -108,5 +108,5 @@ data class Model(val slug: String, val name: String, val takesImages: Boolean?)
 
 data class Usage(val input: Long, val output: Long, val total: Long)
 
-/** [schemaAccepted]: the server took the JSON schema for the answer; false when it refused and the app asked without it. */
-data class Reply(val answer: Answer, val usage: Usage?, val schemaAccepted: Boolean)
+/** A complete answer. [text] is what the model wrote, unchanged and never blank; the app neither checks nor edits it. */
+data class Reply(val text: String, val usage: Usage?)

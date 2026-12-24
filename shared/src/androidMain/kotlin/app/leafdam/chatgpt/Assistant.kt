@@ -30,31 +30,17 @@ internal class Assistant(private val http: OkHttpClient, private val endpoints: 
     /** Returns only after `response.completed`. Anything else is a [Failure], with no partial answer. */
     suspend fun ask(question: Question): Reply {
         if (question.model.takesImages == false) throw Failure(Problem.NO_IMAGE_INPUT, "model_without_images")
-        return try {
-            stream(question, withSchema = true)
-        } catch (e: SchemaRefused) {
-            stream(question, withSchema = false)
-        }
-    }
-
-    private class SchemaRefused : Exception()
-
-    private class TokenRefused : Exception()
-
-    private suspend fun stream(question: Question, withSchema: Boolean): Reply {
-        val body = question.body(withSchema).toString().toRequestBody("application/json".toMediaType())
+        val body = question.body().toString().toRequestBody("application/json".toMediaType())
         val request = Request.Builder().url(endpoints.responses).header("Accept", "text/event-stream").post(body)
         return authorized(request, answerLost = Problem.INTERRUPTED) { response ->
-            if (response.code != 200) {
-                val error = ServerError.of(response.code, response.body.string())
-                if (withSchema && refusesSchema(error)) throw SchemaRefused()
-                throw problemOf(error)
-            }
-            val (text, usage) = readStream(response)
-            val answer = readAnswer(text) ?: throw Failure(Problem.UNREADABLE_ANSWER, if (withSchema) "answer_format" else "answer_format_schema_refused")
-            Reply(answer, usage, withSchema)
+            if (response.code != 200) throw problemOf(ServerError.of(response.code, response.body.string()))
+            val reply = readStream(response)
+            if (reply.text.isBlank()) throw Failure(Problem.EMPTY_ANSWER, "empty_answer")
+            reply
         }
     }
+
+    private class TokenRefused : Exception()
 
     /** One 401 can mean an access token that ended early: refresh once and repeat. A second 401 is final. */
     private suspend fun <T> authorized(
@@ -78,7 +64,7 @@ internal class Assistant(private val http: OkHttpClient, private val endpoints: 
         }
     }
 
-    private fun readStream(response: Response): Pair<String, Usage?> {
+    private fun readStream(response: Response): Reply {
         val text = StringBuilder()
         try {
             val source = response.body.source()
@@ -88,7 +74,7 @@ internal class Assistant(private val http: OkHttpClient, private val endpoints: 
                 val event = parseObject(line.removePrefix("data:").trim()) ?: continue
                 when (event.text("type")) {
                     "response.output_text.delta", "response.refusal.delta" -> text.append(event.text("delta").orEmpty())
-                    "response.completed" -> return text.toString() to usageOf(event)
+                    "response.completed" -> return Reply(text.toString(), usageOf(event))
                     "response.failed" -> throw problemOf(ServerError.of(200, event.child("response")?.get("error")))
                     "response.incomplete" -> {
                         val reason = event.child("response")?.child("incomplete_details")?.text("reason")
@@ -121,13 +107,6 @@ internal fun readModels(body: String): List<Model> {
             val inputs = (model["input_modalities"] as? JsonArray)?.map { (it as? JsonPrimitive)?.content }
             Model(slug, model.text("display_name") ?: slug, inputs?.contains("image"))
         }
-}
-
-/** A refusal that names the output format, or a 400 that names nothing: worth one try without the schema. */
-private fun refusesSchema(error: ServerError): Boolean {
-    if (error.status != 400) return false
-    val where = error.param ?: return error.code == null || "schema" in error.code
-    return where.startsWith("text") || "schema" in where
 }
 
 internal fun problemOf(error: ServerError): Failure {
