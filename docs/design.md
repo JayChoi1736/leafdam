@@ -97,6 +97,8 @@ Noto Sans KR 400과 700을 앱에 넣었다(`shared/src/commonMain/composeResour
 
 누를 수 있는 것은 모두 48dp 이상이다. 높이는 최솟값만 준다. 글자가 커지면 요소가 늘어난다. 나란한 버튼은 글자가 들어가지 않으면, 식물 카드는 배율 1.5부터 한 줄에 하나씩 놓인다.
 
+달력의 좌우 여백은 12dp다. 폭 360dp에 48dp 날짜 일곱 칸이 꼭 맞으므로, 픽셀로 반올림한 폭이 모자라면 격자가 여백을 그만큼 쓴다. 폭이 336dp보다 좁으면 칸이 48dp보다 작아진다.
+
 카드는 그림자 없이 테두리로 구분한다. 그림자는 스낵바에만 있다.
 
 ### 움직임
@@ -114,7 +116,7 @@ Noto Sans KR 400과 700을 앱에 넣었다(`shared/src/commonMain/composeResour
 `ScreenScaffold(title, onBack, loading, bottomBar)`가 앱 바, 스크롤하는 내용, 스낵바, 아래 막대를 배치한다. 화면은 시스템 인셋을 따로 처리하지 않는다.
 
 - `loading`이면 카드 모양의 자리표시를 보인다. 150ms 안에 끝나는 로딩에는 보이지 않는다.
-- 폼의 주 버튼은 `bottomBar`에 `MainActionBar`로 하나만 둔다. 키보드가 열리면 그 위로 올라온다.
+- 폼의 주 버튼은 `bottomBar`에 `MainActionBar`로 하나만 둔다. 키보드가 열리면 그 위로 올라온다. 로그인과 계정 탈퇴처럼 비밀번호를 받는 화면도 같다.
 - `Lead`는 화면에서 가장 큰 글자다. 화면마다 하나만 둔다.
 - `SectionHead` 아래에 `AppCard`를 놓는다. `HeroCard`는 화면이 다루는 하나를 강조할 때 쓴다.
 - `Notice`는 사용자가 알아야 할 일과 할 수 있는 행동 하나, `Badge`는 짧은 상태, `MenuRow`는 다른 곳을 여는 카드 안의 행이다.
@@ -149,6 +151,7 @@ Noto Sans KR 400과 700을 앱에 넣었다(`shared/src/commonMain/composeResour
 - 이메일과 비밀번호에는 `autofill`을 준다.
 - 첫 입력은 `FocusOnOpen`으로 포커스를 받는다.
 - 오류는 입력 아래에 쓰고, 값을 고치면 지운다.
+- 주 버튼을 눌렀을 때 값이 틀리면 첫 번째로 틀린 입력에 포커스를 준다. 포커스를 받은 입력은 오류까지 키보드와 주 버튼 위에 보이도록 스크롤한다. 요청이 실패했다는 답처럼 새로 나타난 글에는 `Modifier.scrolledTo`를 쓴다.
 
 ### 날짜
 
@@ -200,3 +203,5 @@ Noto Sans KR 400과 700을 앱에 넣었다(`shared/src/commonMain/composeResour
 ## 테스트
 
 기기 테스트는 태그로 화면을 찾는다. 탭 열기, 식물 추가, 날짜와 주기 고르기, 로그인처럼 여러 테스트가 쓰는 동작은 `androidApp/src/androidTest/kotlin/app/leafdam/AppRobot.kt`에 있다.
+
+좁은 화면은 `SmallScreenTest.kt`가 검사한다. `onSmallScreen`이 화면을 폭 360dp, 글꼴 배율 1.5로 바꾸고 실제 키보드를 켠다. 입력이 있는 화면을 더하면 `awaitAboveKeyboard`로 입력, 오류, 주 버튼이 모두 키보드 위에 있는지 확인한다.
