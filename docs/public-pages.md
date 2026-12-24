@@ -21,9 +21,7 @@ open build/public-pages/withdrawal-request.html
 
 ## 게시하기 전에
 
-- 두 페이지의 `확인 필요` 표시를 모두 정한 값으로 바꾸고 초안 안내를 지운다. 빌드는 이 표시를 검사하지 않는다.
-- 처리방침 7절의 문의처도 `LEAFDAM_CONTACT_EMAIL`과 같은 주소로 할지 정한다. 빌드는 이 자리를 채우지 않는다.
-- 메일로 받은 요청을 처리하는 절차를 정한다. 앱의 탈퇴는 사용자가 방금 로그인한 세션으로만 시작하고(`begin_withdrawal`, [withdrawal.md](withdrawal.md)), 운영자가 대신 시작하는 기능은 아직 없다. 절차는 앱의 탈퇴처럼 계정을 `private.withdrawals`에 표시한 뒤 사진, 기록, 계정 순서로 지워야 페이지의 설명과 맞는다.
+- 두 페이지는 공개 전 초안이다. 운영자가 내용을 검토하고 승인한 뒤 초안 안내를 지우고 게시한다. 빌드는 페이지의 내용을 검사하지 않는다.
 - 삭제 대상이나 백업 기간이 바뀌면 두 페이지를 함께 고친다. 근거는 [withdrawal.md](withdrawal.md)와 [supabase-hosted.md](supabase-hosted.md)의 "백업"이다.
 
 ## 테스트
