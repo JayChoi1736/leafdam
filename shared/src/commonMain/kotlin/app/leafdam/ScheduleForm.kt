@@ -75,7 +75,7 @@ private fun LoadedScheduleForm(
     var intervalError by rememberSaveable { mutableStateOf<String?>(null) }
     var nextDayError by rememberSaveable { mutableStateOf<String?>(null) }
     var pickingDay by rememberSaveable { mutableStateOf(false) }
-    var saveError by remember { mutableStateOf<String?>(null) }
+    var saveError by remember { mutableStateOf<Answer?>(null) }
     var saving by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val snackbars = LocalSnackbars.current
@@ -137,7 +137,7 @@ private fun LoadedScheduleForm(
                 }
             }
         }
-        saveError?.let { StatusLine(it, "save-error", failed = true) }
+        saveError?.let { AnswerNotice(it, "save-error") }
     }
     if (pickingDay) {
         CalendarSheet(

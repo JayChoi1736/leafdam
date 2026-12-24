@@ -112,7 +112,7 @@ private fun LoadedGrowthForm(
     val photo = decodePhoto(photoValue)
     var dateError by rememberSaveable { mutableStateOf<String?>(null) }
     var memoError by rememberSaveable { mutableStateOf<String?>(null) }
-    var message by rememberSaveable { mutableStateOf<String?>(null) }
+    var message by rememberSaveable(stateSaver = Answer.Saver) { mutableStateOf<Answer?>(null) }
     var pickingDay by rememberSaveable { mutableStateOf(false) }
     var choosingPhoto by rememberSaveable { mutableStateOf(false) }
     var askRemovePhoto by rememberSaveable { mutableStateOf(false) }
@@ -133,7 +133,7 @@ private fun LoadedGrowthForm(
         copying = true
         scope.launch {
             val result = photos.stage(uri, newId("p", clock), clock.nowMillis())
-            message = pickMessage(result)
+            message = pickMessage(result)?.let(::Answer)
             if (result is PhotoPick.Staged) {
                 discardIfUnsaved(decodePhoto(photoValue))
                 photoValue = encodePhoto(result.photo)
@@ -202,7 +202,7 @@ private fun LoadedGrowthForm(
             } else {
                 PhotoView(photos, photo.id, "고른 사진", "growth-form-photo")
             }
-            message?.let { StatusLine(it, "growth-message", failed = true) }
+            message?.let { AnswerLine(it, "growth-message") }
             ButtonGroup {
                 ActionButton(
                     if (copying) "가져오는 중" else if (photo == null) "사진 고르기" else "사진 바꾸기",

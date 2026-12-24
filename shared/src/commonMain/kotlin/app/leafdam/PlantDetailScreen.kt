@@ -109,7 +109,7 @@ private data class DetailData(
 
 private enum class Question { DELETE_WATERING_REPEAT, DELETE_CARE_REPEAT, CANCEL_CARE, DELETE_PLANT }
 
-private class Refusal(val question: Question, val reason: String)
+private class Refusal(val question: Question, val reason: Answer)
 
 @Composable
 internal fun PlantDetailScreen(
@@ -213,7 +213,7 @@ internal fun PlantDetailScreen(
 
     @Composable
     fun RefusalLine(tag: String, vararg about: Question) {
-        refused?.takeIf { it.question in about }?.let { StatusLine(it.reason, tag, failed = true) }
+        refused?.takeIf { it.question in about }?.let { AnswerLine(it.reason, tag) }
     }
 
     ScreenScaffold("식물 상세", onBack = navigator::back, loading = data == null) {

@@ -181,7 +181,7 @@ fun App(
             )
         }
         changes++
-        problem ?: MESSAGE_UNDONE
+        problem?.text ?: MESSAGE_UNDONE
     }
     // Saved with the screens it belongs to: the records may switch while the activity is made anew.
     var shownPartition by rememberSaveable(stateSaver = PartitionSaver) { mutableStateOf(null) }

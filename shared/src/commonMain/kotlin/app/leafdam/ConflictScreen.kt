@@ -64,7 +64,7 @@ internal fun ConflictScreen(
     today: Today,
     navigator: ScreenNavigator,
 ) {
-    var message by remember { mutableStateOf<String?>(null) }
+    var message by remember { mutableStateOf<Answer?>(null) }
     var saving by remember { mutableStateOf(false) }
     var locked by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -101,7 +101,7 @@ internal fun ConflictScreen(
         if (data == null) return@ScreenScaffold
         (data.plant?.name ?: data.deletions.firstOrNull()?.plantName)?.let { Lead(it) }
         if (data.edits.isNotEmpty()) AppText(CONFLICT_SCREEN_INTRO, role = TextRole.Supporting)
-        message?.let { StatusLine(it, "conflict-message", failed = it == MESSAGE_SAVE_FAILED) }
+        message?.let { AnswerNotice(it, "conflict-message", failed = it.text == MESSAGE_SAVE_FAILED) }
         if (data.edits.isEmpty() && data.deletions.isEmpty()) {
             AppCard { AppText(CONFLICTS_NONE, Modifier.tagged("conflicts-none")) }
             ActionButton("돌아가기", "dismiss", Modifier.fillMaxWidth(), ButtonStyle.Filled, onClick = navigator::back)

@@ -220,7 +220,10 @@ private fun Modifier.block(
         )
 }
 
-/** Something the user should know, with at most one way to act on it. [problem] is for what went wrong. */
+/**
+ * Something the user should know, with at most one way to act on it. [problem] is for what went
+ * wrong; [news] came while the page was open, so a screen reader reads it out.
+ */
 @Composable
 internal fun Notice(
     text: String,
@@ -228,6 +231,7 @@ internal fun Notice(
     modifier: Modifier = Modifier,
     textTag: String = "",
     problem: Boolean = false,
+    news: Boolean = false,
     action: (@Composable () -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -240,7 +244,7 @@ internal fun Notice(
         ) {
             AppIcon(icon, tint = content)
             Column(Modifier.weight(1f), Arrangement.spacedBy(Spacing.sm)) {
-                AppText(text, Modifier.tagged(textTag))
+                AppText(text, (if (news) Modifier.announced() else Modifier).tagged(textTag))
                 action?.invoke()
             }
         }

@@ -45,7 +45,7 @@ internal fun PlantForm(title: String, initial: Plant?, onSave: suspend (PlantInp
     var name by rememberSaveable { mutableStateOf(initial?.name ?: "") }
     var location by rememberSaveable { mutableStateOf(initial?.location ?: "") }
     var nameError by rememberSaveable { mutableStateOf<String?>(null) }
-    var saveError by remember { mutableStateOf<String?>(null) }
+    var saveError by remember { mutableStateOf<Answer?>(null) }
     var saving by remember { mutableStateOf(false) }
     val nameFocus = remember { FocusRequester() }
     val locationFocus = remember { FocusRequester() }
@@ -97,7 +97,7 @@ internal fun PlantForm(title: String, initial: Plant?, onSave: suspend (PlantInp
                 onImeAction = { save() }, enabled = !saving, focus = locationFocus,
             ) { location = it }
         }
-        saveError?.let { StatusLine(it, "save-error", failed = true) }
+        saveError?.let { AnswerNotice(it, "save-error") }
     }
     FocusOnOpen(nameFocus)
 }

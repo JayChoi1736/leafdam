@@ -36,7 +36,6 @@ import app.leafdam.design.Notice
 import app.leafdam.design.ScreenScaffold
 import app.leafdam.design.TextRole
 import app.leafdam.design.leaveGuard
-import app.leafdam.design.scrolledTo
 import app.leafdam.design.tagged
 import app.leafdam.resources.Res
 import app.leafdam.resources.leafdam_ic_info
@@ -149,7 +148,7 @@ internal fun AccountScreen(
     var password by remember { mutableStateOf("") } // never saved into instance state
     var emailError by rememberSaveable { mutableStateOf<String?>(null) }
     var passwordError by rememberSaveable { mutableStateOf<String?>(null) }
-    var message by rememberSaveable { mutableStateOf<String?>(null) }
+    var message by rememberSaveable(stateSaver = Answer.Saver) { mutableStateOf<Answer?>(null) }
     var runningTag by remember { mutableStateOf<String?>(null) }
     val busy = runningTag != null
     val emailFocus = remember { FocusRequester() }
@@ -182,7 +181,7 @@ internal fun AccountScreen(
         runningTag = tag
         message = null
         scope.launch {
-            message = block()
+            message = block()?.let(::Answer)
             runningTag = null
         }
     }
@@ -277,7 +276,7 @@ internal fun AccountScreen(
             is AccountState.SignedIn -> {
                 Lead(current.email ?: "이메일 없는 계정", if (current.offline) null else "로그인되어 있어요", titleTag = "account-email")
                 if (current.offline) Notice(MESSAGE_ACCOUNT_OFFLINE, Res.drawable.leafdam_ic_info, textTag = "account-offline")
-                message?.let { AppCard(Modifier.scrolledTo(it)) { AppText(it, Modifier.announced().tagged("account-message")) } }
+                message?.let { AppCard(Modifier.showing(it)) { AppText(it.text, Modifier.announced().tagged("account-message")) } }
                 val waiting = unsentWaiting
                 if (withdrawing) {
                     WithdrawSection(
@@ -374,7 +373,7 @@ internal fun AccountScreen(
                 } else {
                     Notice(reauthMessage(reauth), Res.drawable.leafdam_ic_info, textTag = "reauth-message", problem = true)
                 }
-                message?.let { AppCard(Modifier.scrolledTo(it)) { AppText(it, Modifier.announced().tagged("account-message")) } }
+                message?.let { AppCard(Modifier.showing(it)) { AppText(it.text, Modifier.announced().tagged("account-message")) } }
                 AppCard {
                     LabeledField(
                         "이메일", email, "account-email-input", emailError, placeholder = "name@example.com",

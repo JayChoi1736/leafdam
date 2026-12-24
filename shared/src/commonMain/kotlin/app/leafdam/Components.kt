@@ -2,6 +2,7 @@ package app.leafdam
 
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.ui.Modifier
 import app.leafdam.data.SyncState
 import app.leafdam.design.announced
@@ -9,17 +10,41 @@ import app.leafdam.design.ActionButton
 import app.leafdam.design.AppText
 import app.leafdam.design.ButtonStyle
 import app.leafdam.design.Lead
+import app.leafdam.design.Notice
 import app.leafdam.design.TextRole
+import app.leafdam.design.scrolledTo
 import app.leafdam.design.tagged
+import app.leafdam.resources.Res
+import app.leafdam.resources.leafdam_ic_info
 import app.leafdam.ui.MESSAGE_SAVE_FAILED
 import app.leafdam.ui.syncLabel
 import kotlin.coroutines.cancellation.CancellationException
 
 @Composable
-internal fun StatusLine(text: String, tag: String, failed: Boolean) {
-    val announced = if (failed) Modifier.announced() else Modifier
+internal fun StatusLine(text: String, tag: String, failed: Boolean, modifier: Modifier = Modifier) {
+    val announced = if (failed) modifier.announced() else modifier
     AppText(text, announced.tagged(tag), if (failed) TextRole.Error else TextRole.Supporting)
 }
+
+/** What a tap had to say. The same words said again are a new answer; words kept over a rotation are not. */
+internal class Answer(val text: String, val isNew: Boolean = true) {
+    companion object {
+        val Saver = Saver<Answer?, String>({ it?.text }, { Answer(it, isNew = false) })
+    }
+}
+
+/** Brings a new [answer] into sight: the button it answers may be at the other end of the page. */
+@Composable
+internal fun Modifier.showing(answer: Answer): Modifier = scrolledTo(answer.takeIf { it.isNew })
+
+/** [answer] to a button of the page. */
+@Composable
+internal fun AnswerNotice(answer: Answer, tag: String, failed: Boolean = true) =
+    Notice(answer.text, Res.drawable.leafdam_ic_info, Modifier.showing(answer), tag, problem = failed, news = true)
+
+/** Why a button inside a card changed nothing. */
+@Composable
+internal fun AnswerLine(answer: Answer, tag: String) = StatusLine(answer.text, tag, failed = true, Modifier.showing(answer))
 
 /** Where a record stands on its way to the server; nothing when it is there or has no account. */
 @Composable
@@ -29,12 +54,12 @@ internal fun SyncLine(state: SyncState?, tag: String) {
 }
 
 /** Runs [change] and answers what it has to say, or that nothing could be saved. */
-internal suspend fun messageOf(change: suspend () -> String?): String? = try {
-    change()
+internal suspend fun messageOf(change: suspend () -> String?): Answer? = try {
+    change()?.let(::Answer)
 } catch (e: CancellationException) {
     throw e
 } catch (e: Exception) {
-    MESSAGE_SAVE_FAILED
+    Answer(MESSAGE_SAVE_FAILED)
 }
 
 /** After a card left a list the next one stands where it was. The second tap of a double tap is over by then. */

@@ -131,7 +131,7 @@ internal fun EditEventScreen(
                         snackbars.show(if (cancels) "물주기 기록을 취소했어요." else "물주기 기록을 정정했어요.")
                         navigator.back()
                     } else {
-                        error = problem
+                        error = problem.text
                     }
                     saving = false
                 }

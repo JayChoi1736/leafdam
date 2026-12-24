@@ -124,7 +124,7 @@ internal fun TodayScreen(
                 snackbars.show(outcome.message, outcome.undo)
                 null
             }
-            if (failed != null) snackbars.show(failed)
+            if (failed != null) snackbars.show(failed.text)
             onChanged()
             loaded = load()
             delay(SETTLE_MILLIS)

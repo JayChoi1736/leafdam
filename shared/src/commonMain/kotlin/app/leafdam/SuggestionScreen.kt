@@ -22,7 +22,6 @@ import app.leafdam.data.WateringRepository
 import app.leafdam.data.WateringSchedule
 import app.leafdam.data.WateringScheduleRepository
 import app.leafdam.data.approveSuggestion
-import app.leafdam.design.announced
 import app.leafdam.design.ActionButton
 import app.leafdam.design.AppCard
 import app.leafdam.design.AppText
@@ -86,7 +85,7 @@ internal fun SuggestionScreen(
     // Saved by name: the soil state, and the schedule kinds approved, rejected or found stale, joined by ",".
     var soilName by rememberSaveable { mutableStateOf<String?>(null) }
     var answeredKinds by rememberSaveable { mutableStateOf("") }
-    var message by rememberSaveable { mutableStateOf<String?>(null) }
+    var message by rememberSaveable(stateSaver = Answer.Saver) { mutableStateOf<Answer?>(null) }
     var saving by remember { mutableStateOf(false) }
     var locked by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -128,7 +127,7 @@ internal fun SuggestionScreen(
     /** Takes the suggestion off the list; no repository is called, so nothing is saved or queued. */
     fun reject(suggestion: CycleSuggestion) {
         if (locked) return
-        message = suggestionRejectedMessage(suggestion.kind)
+        message = Answer(suggestionRejectedMessage(suggestion.kind))
         answer(suggestion.kind)
         locked = true
         scope.launch { settle() }
@@ -159,9 +158,7 @@ internal fun SuggestionScreen(
         }
         if (soil == null) return@ScreenScaffold
         AppText(suggestionCondition(soil, seasonOf(today.epochDay)), Modifier.tagged("suggestion-condition"), TextRole.Supporting)
-        message?.let {
-            AppCard { AppText(it, Modifier.announced().tagged("suggestion-message"), if (it == MESSAGE_SAVE_FAILED) TextRole.Error else TextRole.Body) }
-        }
+        message?.let { AnswerNotice(it, "suggestion-message", failed = it.text == MESSAGE_SAVE_FAILED) }
         val answered = answeredKinds.split(',').toSet()
         val shown = cycleSuggestions(
             today.epochDay, soil, data.watering, data.wateringHistory, data.careSchedules, data.careHistory,

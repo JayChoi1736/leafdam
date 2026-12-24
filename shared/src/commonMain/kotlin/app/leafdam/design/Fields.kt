@@ -170,7 +170,7 @@ internal fun LabeledField(
  * keyboard moves; only for the field in use, or it would pull the page away from that field.
  */
 @Composable
-internal fun Modifier.scrolledTo(news: String?, followKeyboard: Boolean = false): Modifier {
+internal fun Modifier.scrolledTo(news: Any?, followKeyboard: Boolean = false): Modifier {
     val view = remember { BringIntoViewRequester() }
     val keyboard = WindowInsets.ime
     val density = LocalDensity.current

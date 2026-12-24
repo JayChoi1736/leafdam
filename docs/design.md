@@ -31,7 +31,7 @@
 | `SettingsScreen.kt`, `AccountScreen.kt` | 설정, 계정 |
 | `PlantForm.kt`, `ScheduleForm.kt`, `GrowthForm.kt`, `EditEventScreen.kt` | 식물, 일정, 성장 기록, 기록 정정 |
 | `SuggestionScreen.kt`, `ConflictScreen.kt` | 관리 주기 제안, 충돌 해결 |
-| `Components.kt`, `AccountNotice.kt` | 기록 상태 줄, 없어진 기록 안내, 저장 실패 문구, 재로그인과 계정 삭제 안내 |
+| `Components.kt`, `AccountNotice.kt` | 버튼을 누른 답(`AnswerNotice`, `AnswerLine`), 기록 상태 줄, 없어진 기록 안내, 재로그인과 계정 삭제 안내 |
 
 ## 테마
 
@@ -151,7 +151,7 @@ Noto Sans KR 400과 700을 앱에 넣었다(`shared/src/commonMain/composeResour
 - 이메일과 비밀번호에는 `autofill`을 준다.
 - 첫 입력은 `FocusOnOpen`으로 포커스를 받는다.
 - 오류는 입력 아래에 쓰고, 값을 고치면 지운다.
-- 주 버튼을 눌렀을 때 값이 틀리면 첫 번째로 틀린 입력에 포커스를 준다. 포커스를 받은 입력은 오류까지 키보드와 주 버튼 위에 보이도록 스크롤한다. 요청이 실패했다는 답처럼 새로 나타난 글에는 `Modifier.scrolledTo`를 쓴다.
+- 주 버튼을 눌렀을 때 값이 틀리면 첫 번째로 틀린 입력에 포커스를 준다. 포커스를 받은 입력은 오류까지 키보드와 주 버튼 위에 보이도록 스크롤한다.
 
 ### 날짜
 
@@ -177,7 +177,8 @@ Noto Sans KR 400과 700을 앱에 넣었다(`shared/src/commonMain/composeResour
 
 ## 알리고 묻는 것
 
-- **결과는 스낵바로 알린다.** `LocalSnackbars.current.show(text)`를 쓴다. 폼이 닫히거나 화면을 돌려도 남고 4초 뒤에 사라진다. 멈춘 지 1분이 넘은 앱을 다시 열면 나오지 않는다. 뒤에 있는 버튼은 눌리지 않는다. 되돌릴 수 있으면 **되돌리기**를 붙이고 7초 동안 보인다. 접근성 설정에서 시간을 늘리면 2분까지 더 보인다. 실패는 그 자리에 문구로 남긴다.
+- **결과는 스낵바로 알린다.** `LocalSnackbars.current.show(text)`를 쓴다. 폼이 닫히거나 화면을 돌려도 남고 4초 뒤에 사라진다. 멈춘 지 1분이 넘은 앱을 다시 열면 나오지 않는다. 뒤에 있는 버튼은 눌리지 않는다. 되돌릴 수 있으면 **되돌리기**를 붙이고 7초 동안 보인다. 접근성 설정에서 시간을 늘리면 2분까지 더 보인다.
+- **폼과 상세 화면의 실패는 화면에 남긴다.** `messageOf`가 돌려준 `Answer`를 `AnswerNotice`로 보인다. 버튼이 카드 안에 있으면 같은 카드에 `AnswerLine`으로 쓴다. 둘 다 새 답이 나타나면 그 자리로 스크롤한다. 같은 실패가 되풀이되어도 다시 스크롤한다. 입력과 고른 값은 그대로 두고, 같은 버튼으로 다시 시도할 수 있게 한다.
 - **되돌리기는 기존 규칙을 따른다.** 물주기와 돌봄 완료는 상세 화면의 취소와 같은 규칙으로 되돌리고, 이력에는 취소된 기록으로 남는다. 되돌리면 값이 바뀌는 화면은 열릴 때 `dropUndo()`로 버튼을 거둔다.
 - **시트는 고르는 곳이다.** **닫기** 버튼, 뒤로, 아래로 밀기, 바깥 누르기로 닫히고 아무것도 바꾸지 않는다(`BottomSheet`).
 - **잃는 것이 있으면 `ConfirmDialog`로 묻는다.** 제목에 대상(`몬스테라를 삭제할까요?`), 본문에 잃는 것과 남는 것, 버튼에 동사를 쓴다. **확인**과 **취소**만으로 묻지 않는다.
@@ -204,4 +205,4 @@ Noto Sans KR 400과 700을 앱에 넣었다(`shared/src/commonMain/composeResour
 
 기기 테스트는 태그로 화면을 찾는다. 탭 열기, 식물 추가, 날짜와 주기 고르기, 로그인처럼 여러 테스트가 쓰는 동작은 `androidApp/src/androidTest/kotlin/app/leafdam/AppRobot.kt`에 있다.
 
-좁은 화면은 `SmallScreenTest.kt`가 검사한다. `onSmallScreen`이 화면을 폭 360dp, 글꼴 배율 1.5로 바꾸고 실제 키보드를 켠다. 입력이 있는 화면을 더하면 `awaitAboveKeyboard`로 입력, 오류, 주 버튼이 모두 키보드 위에 있는지 확인한다.
+좁은 화면은 `SmallScreenTest.kt`가 검사한다. `onSmallScreen`이 화면을 폭 360dp, 글꼴 배율 1.5로 바꾸고 실제 키보드를 켠다. 입력이 있는 화면을 더하면 `awaitAboveKeyboard`로 입력, 오류, 주 버튼이 모두 키보드 위에 있는지 확인한다. 저장하는 버튼을 더하면 `whileWritesFail`로 저장을 막고, 실패 안내가 화면에 보이는지 `awaitWhole`로 확인한다.
