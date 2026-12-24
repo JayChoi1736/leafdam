@@ -149,7 +149,8 @@ Noto Sans KR 400과 700을 앱에 넣었다(`shared/src/commonMain/composeResour
 - 한 줄 입력에는 지우기 버튼, 비밀번호에는 보기 버튼이 있다.
 - 키보드의 **다음**은 다음 입력으로 가고 **완료**는 화면의 주 버튼과 같은 일을 한다. 메모처럼 여러 줄인 입력에서는 줄을 바꾼다.
 - 이메일과 비밀번호에는 `autofill`을 준다.
-- 첫 입력은 `FocusOnOpen`으로 포커스를 받는다.
+- 화면을 열면 `FocusOnOpen`으로 첫 입력에 포커스를 준다. 성장 기록처럼 날짜와 사진이 위에 있어도 글을 쓰는 첫 입력이 대상이다. 회전하거나 시트에서 돌아왔을 때는 포커스를 옮기지 않는다.
+- 글을 쓰면 커서가 있는 줄이 키보드와 주 버튼 위에 보이도록 스크롤한다.
 - 오류는 입력 아래에 쓰고, 값을 고치면 지운다.
 - 주 버튼을 눌렀을 때 값이 틀리면 첫 번째로 틀린 입력에 포커스를 준다. 포커스를 받은 입력은 오류까지 키보드와 주 버튼 위에 보이도록 스크롤한다.
 
@@ -205,4 +206,4 @@ Noto Sans KR 400과 700을 앱에 넣었다(`shared/src/commonMain/composeResour
 
 기기 테스트는 태그로 화면을 찾는다. 탭 열기, 식물 추가, 날짜와 주기 고르기, 로그인처럼 여러 테스트가 쓰는 동작은 `androidApp/src/androidTest/kotlin/app/leafdam/AppRobot.kt`에 있다.
 
-좁은 화면은 `SmallScreenTest.kt`가 검사한다. `onSmallScreen`이 화면을 폭 360dp, 글꼴 배율 1.5로 바꾸고 실제 키보드를 켠다. 입력이 있는 화면을 더하면 `awaitAboveKeyboard`로 입력, 오류, 주 버튼이 모두 키보드 위에 있는지 확인한다. 저장하는 버튼을 더하면 `whileWritesFail`로 저장을 막고, 실패 안내가 화면에 보이는지 `awaitWhole`로 확인한다.
+좁은 화면은 `SmallScreenTest.kt`가 검사한다. `onSmallScreen`이 화면을 폭 360dp, 글꼴 배율 1.5로 바꾸고 실제 키보드를 켠다. 입력이 있는 화면을 더하면 `awaitAboveKeyboard`로 입력, 오류, 주 버튼이 모두 키보드 위에 있는지 확인한다. 여러 줄 입력은 `awaitEnd`로 마지막 줄까지 보이는지도 확인한다. 저장하는 버튼을 더하면 `whileWritesFail`로 저장을 막고, 실패 안내가 화면에 보이는지 `awaitWhole`로 확인한다.

@@ -42,6 +42,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -91,6 +92,17 @@ internal fun LabeledField(
     var typed by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
     val current = if (typed.text == value) typed else TextFieldValue(value, TextRange(value.length))
     SideEffect { typed = current }
+    // The page follows what is typed: the line with the cursor must not go on behind the keyboard.
+    val text = remember { BringIntoViewRequester() }
+    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    val aroundCursor = with(LocalDensity.current) { Spacing.md.toPx() }
+    LaunchedEffect(typed) {
+        if (!focused) return@LaunchedEffect
+        withFrameNanos {} // until it is laid out
+        val shown = layout ?: return@LaunchedEffect
+        val cursor = typed.selection.end.coerceAtMost(shown.layoutInput.text.length)
+        text.bringIntoView(shown.getCursorRect(cursor).inflate(aroundCursor))
+    }
     val (borderWidth, borderColor) = when {
         error != null -> Dimens.emphasis to colors.error
         focused -> Dimens.emphasis to colors.primary
@@ -127,6 +139,7 @@ internal fun LabeledField(
             ),
             keyboardActions = KeyboardActions(onDone = action, onNext = action, onGo = action),
             visualTransformation = if (password && !shown) PasswordVisualTransformation() else VisualTransformation.None,
+            onTextLayout = { layout = it },
             interactionSource = interaction,
             cursorBrush = SolidColor(colors.primary),
             decorationBox = { input ->
@@ -136,7 +149,7 @@ internal fun LabeledField(
                         .padding(start = Spacing.md),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(Modifier.weight(1f).padding(vertical = Spacing.md)) {
+                    Box(Modifier.weight(1f).padding(vertical = Spacing.md).bringIntoViewRequester(text)) {
                         if (value.isEmpty() && placeholder.isNotEmpty()) AppText(placeholder, color = colors.onSurfaceVariant)
                         input()
                     }
