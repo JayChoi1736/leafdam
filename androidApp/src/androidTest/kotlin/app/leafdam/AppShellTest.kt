@@ -215,7 +215,7 @@ class AppShellTest {
             compose.awaitTag("snackbar-action")
             compose.openPlant(plantId)
             compose.awaitTag("snackbar-action")
-            compose.node(button).performClick()
+            compose.node(button).performSemanticsAction(SemanticsActions.OnClick) // the message may cover it for a finger
             compose.awaitGone("snackbar-action", 3_000)
         }
     }

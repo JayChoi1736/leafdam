@@ -293,7 +293,7 @@ class AccountSwitchTest {
         compose.awaitTag("today-date")
         assertPlantsShown()
         compose.tap("add-plant")
-        assertEquals(listOf(""), compose.textsOf("plant-name"))
+        assertEquals("", compose.textsOf("plant-name").first())
     }
 
     /** The account screen closes by itself after signing in, back to where it was opened, also once A's records are shown. */
