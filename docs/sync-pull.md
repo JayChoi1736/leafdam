@@ -38,5 +38,5 @@
 | --- | --- | --- |
 | `ServerChangesRulesTest`, `SupabaseSyncServerTest` (shared, 호스트) | `./gradlew :shared:testAndroidHostTest` | `read_own_rows` 응답을 기기 단위(날짜, 시간대 붙은 시각, 마이크로초)로 읽기, 읽을 수 없는 행은 빼고 셈, 요청 경로·세션·빈 인자, 오류·무응답이면 null |
 | `ServerPullTest` (shared, 기기) | `./gradlew :shared:api34AndroidDeviceTest` | 기기 3대(각자 Room 파일·세션)와 sync_write 규칙의 가짜 서버로: 빈 기기 복원과 양방향 반영, 삭제 표식은 모든 기기에서 사라지고 다시 받아도 안 살아남, 다른 계정 행은 다른 세션·잘못된 응답·다른 구획 어디로도 안 들어감, 보내지 않은 변경은 덮어쓰지 않고 충돌로 이어짐, 진입·재연결·로그인 때만 한 번 읽음 |
-| `SyncPullTest` (app, 기기) | `./gradlew :androidApp:api34DebugAndroidTest` | 실제 앱과 가짜 서버: 새 설치에서 로그인하면 홈·상세에 식물·일정·이력·성장 기록이 대기 표시 없이 보이고 아무것도 보내지 않음, 재연결 때 이름 변경, 다시 화면에 들어올 때 삭제가 반영됨 |
+| `SyncPullTest` (app, 기기) | `./gradlew :androidApp:api34DebugAndroidTest` | 실제 앱과 가짜 서버: 새 설치에서 로그인하면 내 식물·상세에 식물·일정·이력·성장 기록이 대기 표시 없이 보이고 아무것도 보내지 않음, 재연결 때 이름 변경, 다시 화면에 들어올 때 삭제가 반영됨 |
 | `PullLocalSupabaseTest` | `scripts/e2e_local.sh` | 로컬 Supabase에서 앱(기기 X)과 테스트 안의 두 번째 클라이언트(기기 Y, 각자 DB·세션): Y 빈 DB 복원, Y의 수정이 X 재진입 뒤 화면에 보임, 서버 삭제가 X 재연결·Y 내려받기에서 사라지고 다시 안 생김, 세 번째 빈 기기도 삭제된 기록 없이 복원, Y에서 B로 로그인하면 A 행 0건 |
