@@ -64,8 +64,9 @@ private const val SHORTENED = "\n(기록에 다 담지 못해 줄였어요.)"
 private const val TOO_LONG = "(답이 너무 길어 기록에 담지 못했어요.)"
 
 /**
- * The memo of a saved [answer] to [question]: both as they are. When a growth record cannot hold the answer, its end is
- * left out, and all of it when not even its first line or sentence fits.
+ * The memo of a saved [answer] to [question]: both as they are. When a growth record cannot hold the answer, only the
+ * whole lines from its start that fit are kept, or none of it. Punctuation is no place to cut: it also stands inside
+ * sentences ("Thunb.", a quoted question).
  */
 fun memoOf(question: Question, answer: String): String {
     val head = buildString {
@@ -74,27 +75,9 @@ fun memoOf(question: Question, answer: String): String {
         append(asked(question)).append(ANSWER_HEAD)
     }
     val room = MAX_GROWTH_MEMO_LENGTH - head.length
-    return head + when {
-        answer.length <= room -> answer
-        else -> startOf(answer, room - SHORTENED.length)?.plus(SHORTENED) ?: TOO_LONG
-    }
+    if (answer.length <= room) return head + answer
+    val lines = answer.take(answer.lastIndexOf('\n', room - SHORTENED.length).coerceAtLeast(0))
+    return head + if (lines.isBlank()) TOO_LONG else lines + SHORTENED
 }
 
 private const val MAX_MODEL_NAME = 100
-
-/**
- * The end of a line, or of a sentence. A mark that may stand inside a sentence is not taken for its end: after a number
- * or a single letter that starts a line ("1. ", "가. "), after an abbreviation as in plant names, before a closing quote,
- * and dots in a row.
- */
-private val PAUSE = Regex(
-    """(?=\n)|(?<![\d.…])(?<!^\s{0,9}\S)(?<!\b(?:var|subvar|subsp|ssp|spp|sp|cv|f|ca|cf|vs|e\.g|i\.e|etc|No|Dr))(?:\.|[!?]+)(?=\s)""",
-    RegexOption.MULTILINE,
-)
-
-/** The start of [text] up to the last [PAUSE] within [room] characters, or null when there is none. */
-private fun startOf(text: String, room: Int): String? {
-    val firstWord = text.indexOfFirst { !it.isWhitespace() }
-    val end = PAUSE.findAll(text).map { it.range.last + 1 }.takeWhile { it <= room }.lastOrNull { it > firstWord }
-    return end?.let(text::take)
-}

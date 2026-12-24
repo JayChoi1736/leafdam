@@ -128,42 +128,42 @@ class SymptomTest {
     }
 
     @Test
-    fun onlyTheEndOfAnAnswerThatDoesNotFitIsLeftOut() {
+    fun anAnswerThatDoesNotFitKeepsItsWholeFirstLines() {
         val room = MAX_GROWTH_MEMO_LENGTH - (saved("").second.length)
         val exact = "가".repeat(room)
         assertEquals(exact, saved(exact).first)
         assertFalse("줄였어요" in saved(exact).second)
 
-        val sentence = "뿌리가 썩었을 수 있어요. "
-        for ((unit, end) in listOf(sentence to "있어요.", "- 물은 1.5리터\n" to "1.5리터", "정말요?! " to "정말요?!", "  a@b.test 과습!\n" to "과습!")) {
-            val (kept, memo) = saved(unit.repeat(1000))
-            assertTrue(kept.endsWith(end) && unit.repeat(1000).startsWith(kept), kept.takeLast(40))
+        for (line in listOf("잎이 노래요. 흙을 보세요.", "- 물은 1.5리터", "## 물 주기", "  a@b.test 과습!", "Acer palmatum Thunb. 종이에요")) {
+            val (kept, memo) = saved("$line\n".repeat(2000))
+            assertEquals(setOf(line), kept.lines().toSet())
             assertTrue(kept.length > room - 60, "as much as fits: ${kept.length} of $room")
-            assertTrue(memo.endsWith("\n(기록에 다 담지 못해 줄였어요.)"))
+            assertTrue(memo.endsWith("$line\n(기록에 다 담지 못해 줄였어요.)"))
         }
-        // The number of a list item ends nothing, and the longest question still leaves room for an answer.
-        assertTrue(saved("흙을 보세요.\n1. ${"나".repeat(5000)}").first == "흙을 보세요.")
-        assertTrue(saved(sentence.repeat(1000), asked = "가".repeat(MAX_QUESTION_LENGTH)).first.length > 2800)
+        // The second line ends sentences before the limit, but does not end itself.
+        assertEquals("흙을 보세요.", saved("흙을 보세요.\n" + "잎이 노래요. ".repeat(1000)).first)
+        // The longest question still leaves room for an answer.
+        assertTrue(saved("잎이 노래요.\n".repeat(1000), asked = "가".repeat(MAX_QUESTION_LENGTH)).first.length > 2800)
     }
 
     @Test
-    fun anAnswerWhoseFirstSentenceDoesNotFitIsNotSavedInParts() {
+    fun anAnswerWhoseFirstLineDoesNotFitIsNotSavedInParts() {
         val long = "잎에 난 반점을 살펴보면서 ".repeat(400)
         val answers = listOf(
-            long + "답해요.", "가".repeat(4200), "🌱".repeat(2500), "\n\n $long",
-            // Marks that end no sentence.
-            "1. $long", "가. $long", "Ficus elastica var. $long", "음... $long", "글쎄… $long", "\"괜찮을까요?\" 하고 $long", "1.5 $long",
+            "사진의 식물은 Acer palmatum Thunb. 종일 수 있으니 $long", "잎이 왜 노랗지? 하고 궁금할 땐 $long",
+            "빛이 충분해 보여요. $long", "잎이 노래요. ".repeat(1000), "1. $long", "\"괜찮을까요?\" 하고 $long",
+            "가".repeat(4200), "🌱".repeat(2500), "\n \n$long", "$long\n흙을 보세요.",
         )
         for (answer in answers) {
             val (kept, memo) = saved(answer, photos = 2)
             assertEquals("(답이 너무 길어 기록에 담지 못했어요.)", kept, answer.take(20))
             assertTrue("질문: $ASKED\n" in memo && memo.startsWith(SAVED_ANSWER_MARK))
         }
-        // One character decides: the sentence and the note fit exactly, or neither is kept in part.
+        // One character decides: the line and the note fit exactly, or nothing of the line is kept.
         val room = MAX_GROWTH_MEMO_LENGTH - saved("").second.length - "\n(기록에 다 담지 못해 줄였어요.)".length
-        val fits = "가".repeat(room - 1) + "."
-        assertEquals(fits, saved("$fits $long").first)
-        assertEquals("(답이 너무 길어 기록에 담지 못했어요.)", saved("가$fits $long").first)
+        val fits = "가".repeat(room)
+        assertEquals(fits, saved("$fits\n$long").first)
+        assertEquals("(답이 너무 길어 기록에 담지 못했어요.)", saved("가$fits\n$long").first)
     }
 
     @Test

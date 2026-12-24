@@ -502,7 +502,7 @@ class ChatGptTest {
     }
 
     @Test
-    fun aLongAnswerIsWholeOnTheScreenAndARecordKeepsAllOfItOrNoneOfASentence() {
+    fun aLongAnswerIsWholeOnTheScreenAndARecordKeepsOnlyWholeLinesOfIt() {
         openSymptom()
         connect()
         pickPhotos(1)
@@ -510,9 +510,14 @@ class ChatGptTest {
         write(asked)
         val fits = "잎이 노래요. ".repeat(249) + "답".repeat(7) + "."
         assertEquals(2000, fits.length)
-        val tooLong = "잎에 난 반점을 살펴보면서 ".repeat(300) + "답해요."
+        val oneLine = "사진의 식물은 Acer palmatum Thunb. 종일 수 있으니 " + "잎에 난 반점을 살펴보면서 ".repeat(300) + "답해요."
+        val cases = listOf(
+            fits to fits,
+            oneLine to "(답이 너무 길어 기록에 담지 못했어요.)",
+            "빛이 충분해 보여요.\n$oneLine" to "빛이 충분해 보여요.\n(기록에 다 담지 못해 줄였어요.)",
+        )
 
-        for ((words, kept) in listOf(fits to fits, tooLong to "(답이 너무 길어 기록에 담지 못했어요.)")) {
+        for ((words, kept) in cases) {
             fake.words = words
             tap("symptom-review")
             tap("symptom-instructions")
