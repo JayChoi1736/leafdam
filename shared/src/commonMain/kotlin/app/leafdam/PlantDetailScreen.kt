@@ -94,6 +94,7 @@ internal fun PlantDetailScreen(
     sync: SyncStatuses,
     unsent: UnsentChanges,
     clock: AppClock,
+    showSymptom: Boolean = false,
 ) {
     var reload by remember { mutableIntStateOf(0) }
     val data = produceState<DetailData?>(null, plantId, refreshKey, reload) {
@@ -236,6 +237,10 @@ internal fun PlantDetailScreen(
                 style = if (emphasis == DetailEmphasis.EDIT_SCHEDULE) ButtonStyle.Filled else ButtonStyle.Text,
             ) {
                 navigator.open(Screen.EditSchedule(plantId))
+            }
+            if (showSymptom) {
+                Section("증상 살펴보기", "궁금한 점을 사진, 돌봄 기록과 함께 ChatGPT에 물어봐요.")
+                ActionButton("증상 살펴보기", "open-symptom") { navigator.open(Screen.Symptom(plantId)) }
             }
             Section("물주기 이력")
             if (data.history.isEmpty()) {

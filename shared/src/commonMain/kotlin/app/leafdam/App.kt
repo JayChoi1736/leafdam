@@ -22,6 +22,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import app.leafdam.auth.Accounts
 import app.leafdam.auth.GoogleIdTokens
+import app.leafdam.chatgpt.ChatGptScreen
+import app.leafdam.chatgpt.ChatGpts
+import app.leafdam.chatgpt.SymptomScreen
+import app.leafdam.chatgpt.readPlantRecords
 import app.leafdam.data.AccountExports
 import app.leafdam.data.AccountPartitions
 import app.leafdam.data.CareRepository
@@ -104,6 +108,12 @@ sealed interface Screen {
 
     /** Sign in, sign up, sign out or sign in again after the session ended. */
     data object Account : Screen
+
+    /** Connect the active partition to a ChatGPT account (docs/chatgpt-symptom.md). */
+    data object ChatGpt : Screen
+
+    /** Ask ChatGPT about the plant's photos and records. */
+    data class Symptom(val plantId: Long) : Screen
 }
 
 /** Back stack of screens. Survives configuration changes (font scale, rotation) through [Saver]. */
@@ -149,6 +159,8 @@ class Navigator(initial: List<Screen> = listOf(Screen.Home)) {
             is Screen.Conflicts -> "conflicts:${screen.plantId}"
             is Screen.Suggestions -> "suggest:${screen.plantId}"
             Screen.Account -> "account"
+            Screen.ChatGpt -> "chatgpt"
+            is Screen.Symptom -> "symptom:${screen.plantId}"
         }
 
         private fun decode(value: String): Screen {
@@ -167,12 +179,14 @@ class Navigator(initial: List<Screen> = listOf(Screen.Home)) {
             return when {
                 value == "add" -> Screen.AddPlant
                 value == "account" -> Screen.Account
+                value == "chatgpt" -> Screen.ChatGpt
                 value.startsWith("detail:") && id != null -> Screen.PlantDetail(id)
                 value.startsWith("edit:") && id != null -> Screen.EditPlant(id)
                 value.startsWith("schedule:") && id != null -> Screen.EditSchedule(id)
                 value.startsWith("event:") && id != null -> Screen.EditEvent(id)
                 value.startsWith("conflicts:") && id != null -> Screen.Conflicts(id)
                 value.startsWith("suggest:") && id != null -> Screen.Suggestions(id)
+                value.startsWith("symptom:") && id != null -> Screen.Symptom(id)
                 else -> Screen.Home
             }
         }
@@ -200,6 +214,9 @@ class Navigator(initial: List<Screen> = listOf(Screen.Home)) {
  *
  * [exports] saves the signed-in account's records as one ZIP where the user picks
  * (docs/export-format.md); the account screen suggests a file name with [today]'s date. Null hides it.
+ *
+ * [chatGpts] connects the active partition to its own ChatGPT account (docs/chatgpt-symptom.md). Null hides the
+ * entries on the account and plant screens.
  */
 @Composable
 fun App(
@@ -214,6 +231,7 @@ fun App(
     google: GoogleIdTokens? = null,
     unsent: UnsentChanges = UnsentChanges.None,
     exports: AccountExports? = null,
+    chatGpts: ChatGpts? = null,
 ) {
     val plants = remember(database) { PlantRepository(database) }
     val schedules = remember(database) { WateringScheduleRepository(database) }
@@ -225,8 +243,9 @@ fun App(
     val partitions = remember(database) { AccountPartitions(database) }
     // The user saw that the server deleted an account: what is left of it here goes, files included, then the app signs out.
     // While storage keeps a photo file of it, the notice stays (false), so the next try still finds the file (ACC-08).
-    val forgetDeleted: suspend (String) -> Boolean = remember(partitions, photos, accounts) {
+    val forgetDeleted: suspend (String) -> Boolean = remember(partitions, photos, accounts, chatGpts) {
         { userId ->
+            chatGpts?.forget(userId)
             partitions.removeAccount(userId) { photos.delete(it) }.also { gone -> if (gone) accounts?.acknowledgeDeleted() }
         }
     }
@@ -254,7 +273,7 @@ fun App(
             if (screen == Screen.Account) {
                 AccountScreen(
                     accounts, google, navigator, partitions, unsent, forgetDeleted,
-                    exports, exportFileName(LocalDate.fromEpochDays(today.epochDay)),
+                    exports, exportFileName(LocalDate.fromEpochDays(today.epochDay)), showChatGpt = chatGpts != null,
                 )
                 return@Box
             }
@@ -273,7 +292,7 @@ fun App(
                     )
                     is Screen.PlantDetail -> PlantDetailScreen(
                         screen.plantId, plants, schedules, watering, care, growth, conflicts, deletes, photos, refreshKey, today, navigator, sync,
-                        unsent, clock,
+                        unsent, clock, showSymptom = chatGpts != null,
                     )
                     is Screen.EditPlant -> {
                         val plant = produceState<Plant?>(null, screen.plantId) { value = plants.get(screen.plantId) }.value
@@ -313,6 +332,14 @@ fun App(
                     is Screen.EditGrowth -> GrowthForm(screen.plantId, screen.recordId, plants, growth, photos, clock, navigator)
                     is Screen.Conflicts -> ConflictScreen(screen.plantId, plants, conflicts, deletes, photos, today, navigator)
                     is Screen.Suggestions -> SuggestionScreen(screen.plantId, plants, schedules, watering, care, refreshKey, today, navigator)
+                    Screen.ChatGpt -> partition?.let { owner -> chatGpts?.of(owner) }?.let { ChatGptScreen(it, navigator) }
+                    is Screen.Symptom -> partition?.let { owner -> chatGpts?.of(owner) }?.let { chatGpt ->
+                        SymptomScreen(
+                            screen.plantId, chatGpt,
+                            readRecords = { readPlantRecords(screen.plantId, plants, schedules, watering, care, growth) },
+                            growth, photos, clock, refreshKey, today, navigator,
+                        )
+                    }
                     Screen.Account -> Unit
                 }
             }

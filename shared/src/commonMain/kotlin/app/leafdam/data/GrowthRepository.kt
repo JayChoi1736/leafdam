@@ -1,7 +1,7 @@
 package app.leafdam.data
 
 /** Longest memo a growth record keeps, in characters. */
-const val MAX_GROWTH_MEMO_LENGTH = 2000
+const val MAX_GROWTH_MEMO_LENGTH = 4000
 
 /**
  * Metadata of a photo copied into the app (docs/growth-records.md). The file itself is

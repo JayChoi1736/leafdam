@@ -83,9 +83,14 @@ android {
     }
 
     buildTypes {
+        getByName("debug") {
+            // The local fake OpenAI server (docs/chatgpt-symptom.md). Blank, as in every installed build, means OpenAI itself.
+            buildConfigField("String", "FAKE_OPENAI_URL", quoted(serverSetting("leafdam.fakeOpenAi.url", "LEAFDAM_FAKE_OPENAI_URL")))
+        }
         getByName("release") {
             signingConfig = signingConfigs.findByName("upload")
             isMinifyEnabled = false
+            buildConfigField("String", "FAKE_OPENAI_URL", quoted(""))
         }
     }
 
@@ -226,6 +231,8 @@ dependencies {
     implementation(libs.androidx.credentials)
     implementation(libs.androidx.credentials.play.services.auth)
     implementation(libs.googleid)
+    // Custom Tab for the ChatGPT sign-in page. Already in the app through supabase-kt.
+    implementation(libs.androidx.browser)
     implementation(libs.androidx.fragment) // see libs.versions.toml: keeps lint's ActivityResult check satisfied
 
     androidTestImplementation(libs.androidx.test.runner)
@@ -234,4 +241,5 @@ dependencies {
     androidTestImplementation(libs.ktor.client.mock)
     // The real HTTP engine with a hook that drops an answer (SyncLocalSupabaseTest, SYNC-03a).
     androidTestImplementation(libs.ktor.client.okhttp)
+    androidTestImplementation(project(":fakeOpenAi"))
 }

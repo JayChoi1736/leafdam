@@ -2,7 +2,6 @@ package app.leafdam.ui
 
 import app.leafdam.data.GrowthPhoto
 import app.leafdam.data.GrowthRecord
-import app.leafdam.data.MAX_GROWTH_MEMO_LENGTH
 import app.leafdam.data.PhotoPick
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -41,10 +40,10 @@ class GrowthTextTest {
 
     @Test
     fun memoUpToTheLimitIsAcceptedAndOneMoreIsNot() {
-        val atLimit = "가".repeat(MAX_GROWTH_MEMO_LENGTH)
+        val atLimit = "가".repeat(4000)
         assertEquals(GrowthInput(today, atLimit), parseGrowthInput("2027-01-12", atLimit, false, today).input)
         val over = parseGrowthInput("2027-01-12", atLimit + "나", hasPhoto = true, todayEpochDay = today)
-        assertEquals(ERROR_GROWTH_MEMO_LONG, over.memoError)
+        assertEquals("메모는 4000자까지 쓸 수 있어요.", over.memoError)
         assertNull(over.input)
     }
 

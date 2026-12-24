@@ -616,6 +616,28 @@ class MainActivityTest {
     }
 
     @Test
+    fun aMemoOf4000CharactersIsSavedAndEditedAndOneMoreIsRefused() {
+        launch()
+        addPlant("몬스테라", "")
+        tap("plant-item-1")
+        tap("add-growth")
+        val longest = "가".repeat(4000)
+        type("growth-memo", longest + "나")
+        tap("save")
+        text("growth-memo-error").assertTextEquals("메모는 4000자까지 쓸 수 있어요.")
+        type("growth-memo", longest)
+        tap("save")
+        waitForText("growth-0", longest)
+
+        tap("growth-0")
+        text("growth-memo").assertTextEquals(longest)
+        val edited = "나".repeat(4000)
+        type("growth-memo", edited)
+        tap("save")
+        waitForText("growth-0", edited)
+    }
+
+    @Test
     fun growthRecordsAreValidatedEditedAndKeptPerPlant() {
         launch()
         addPlant("몬스테라", "")

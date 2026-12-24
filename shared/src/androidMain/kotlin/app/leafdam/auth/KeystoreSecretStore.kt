@@ -30,10 +30,15 @@ private val NAME = Regex("[a-z]{1,32}")
  * [SecretStore] on Android. Each value is encrypted with an AES-256-GCM key that lives in the Android
  * Keystore and never leaves it; the file holds only version, IV and ciphertext, and the value's name
  * is bound as associated data so files cannot be swapped. A file that no longer decrypts (key gone,
- * file damaged) is deleted and read as absent, which means signed out.
+ * file damaged) is deleted and read as absent, which means signed out. The files go to [directory] under the
+ * app's files dir.
  */
-class KeystoreSecretStore(context: Context, private val keyAlias: String = "leafdam.auth.session") : SecretStore {
-    private val dir = File(context.applicationContext.filesDir, SECRET_STORE_DIR)
+class KeystoreSecretStore(
+    context: Context,
+    private val keyAlias: String = "leafdam.auth.session",
+    directory: String = SECRET_STORE_DIR,
+) : SecretStore {
+    private val dir = File(context.applicationContext.filesDir, directory)
     private val lock = Mutex()
 
     override suspend fun read(name: String): String? = io {

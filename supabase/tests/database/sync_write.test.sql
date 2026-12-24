@@ -4,7 +4,7 @@
 -- base_version it last saw. Account B is a different user. Everything is rolled back.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(56);
+select plan(57);
 
 create schema tests;
 grant usage on schema tests to anon, authenticated, service_role;
@@ -228,6 +228,14 @@ select results_eq(
   $$ values ('물 300ml', 3::bigint) $$,
   'SYNC-04 the resend wrote nothing: no version raise, no overwrite of the newer value');
 
+select is(
+  tests.send('longest memo', 9, 'growth_records', 'upsert', null,
+             tests.row('40000000-0000-4000-8000-000000000009',
+                       jsonb_build_object('plant_id', '10000000-0000-4000-8000-000000000001', 'record_date', '2026-12-20',
+                                          'memo', repeat('가', 4000), 'client_created_at', '2026-12-20 09:05+09')))
+    -> 'row' ->> 'memo',
+  repeat('가', 4000), 'a growth memo of 4000 characters is stored whole');
+
 -- ---------------------------------------------------------------------------------------------
 -- SYNC-08: device B edits E1 while device A, still on version 1, deletes it.
 -- ---------------------------------------------------------------------------------------------
@@ -404,7 +412,7 @@ reset role;
 select is(
   (select array_agg(substr(request_id::text, 25)::int order by request_id) from private.sync_requests
     where user_id = '00000000-0000-4000-8000-00000000000a'),
-  array[1, 2, 3, 10, 11, 12, 13, 14, 20, 21, 22, 30, 31, 32, 33, 34],
+  array[1, 2, 3, 9, 10, 11, 12, 13, 14, 20, 21, 22, 30, 31, 32, 33, 34],
   'applied writes and conflicts are recorded; refused requests are not');
 
 select results_eq(
