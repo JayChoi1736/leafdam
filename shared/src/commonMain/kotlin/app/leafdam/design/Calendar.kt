@@ -33,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -40,6 +41,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import app.leafdam.resources.Res
 import app.leafdam.resources.leafdam_ic_back
@@ -52,11 +54,29 @@ import app.leafdam.ui.QuickDay
 import app.leafdam.ui.blanksBeforeFirstDay
 import app.leafdam.ui.dayLabel
 import app.leafdam.ui.spokenDay
+import kotlin.math.ceil
 import kotlinx.coroutines.launch
 import kotlinx.datetime.YearMonth
 import kotlinx.datetime.number
 
 private const val WEEKS = 6
+
+/** The calendar's side margin: seven touch targets are 336dp, the narrowest screen drawn for is 360dp. */
+private val GUTTER = Spacing.md
+
+/** 48dp in whole pixels. Rounded down it would no longer be 48dp. */
+private fun Density.touchTargetPx(): Int = ceil(Dimens.touchTarget.toPx()).toInt()
+
+/**
+ * As wide as its parent, or as seven touch targets where rounding to pixels or a narrower screen
+ * leaves less; it then reaches into the [GUTTER], and no further.
+ */
+private fun Modifier.weekWide() = layout { measurable, constraints ->
+    val inside = constraints.maxWidth
+    val width = (touchTargetPx() * CALENDAR_WEEKDAYS.size).coerceIn(inside, inside + 2 * GUTTER.roundToPx())
+    val week = measurable.measure(constraints.copy(minWidth = width, maxWidth = width))
+    layout(inside, week.height) { week.place((inside - width) / 2, 0) }
+}
 
 /** The row that shows a date in words and opens the calendar. [relative] says how far away it is. */
 @Composable
@@ -126,7 +146,7 @@ internal fun CalendarSheet(
         "calendar",
         onDismiss,
         supporting,
-        gutter = Spacing.md,
+        gutter = GUTTER,
         footer = { close ->
             val day = picked
             ActionButton(
@@ -152,13 +172,15 @@ internal fun CalendarSheet(
                 choosingYear = false
             }
         } else {
-            Row(Modifier.fillMaxWidth().clearAndSetSemantics {}) {
-                CALENDAR_WEEKDAYS.forEach {
-                    AppText(it, Modifier.weight(1f), TextRole.Caption, MaterialTheme.colorScheme.onSurfaceVariant, TextAlign.Center)
+            Column(Modifier.weekWide(), Arrangement.spacedBy(Spacing.md)) {
+                Row(Modifier.fillMaxWidth().clearAndSetSemantics {}) {
+                    CALENDAR_WEEKDAYS.forEach {
+                        AppText(it, Modifier.weight(1f), TextRole.Caption, MaterialTheme.colorScheme.onSurfaceVariant, TextAlign.Center)
+                    }
                 }
-            }
-            HorizontalPager(pager, Modifier.fillMaxWidth()) { page ->
-                Month(months[page], picked, range, today) { picked = it }
+                HorizontalPager(pager, Modifier.fillMaxWidth()) { page ->
+                    Month(months[page], picked, range, today) { picked = it }
+                }
             }
             FlowRow(
                 Modifier.fillMaxWidth().padding(horizontal = Spacing.sm),
@@ -191,12 +213,13 @@ private fun MonthBar(month: YearMonth, canGoBack: Boolean, canGoOn: Boolean, onM
 private fun Month(month: YearMonth, picked: Long?, range: DayRange, today: Long, onPick: (Long) -> Unit) {
     val first = month.firstDay.toEpochDays() - month.blanksBeforeFirstDay()
     val days = month.firstDay.toEpochDays()..month.lastDay.toEpochDays()
+    val target = with(LocalDensity.current) { touchTargetPx().toDp() }
     Column(Modifier.fillMaxWidth()) {
         repeat(WEEKS) { week ->
-            Row(Modifier.fillMaxWidth().heightIn(min = Dimens.touchTarget)) {
+            Row(Modifier.fillMaxWidth()) {
                 repeat(CALENDAR_WEEKDAYS.size) { weekday ->
                     val day = first + week * CALENDAR_WEEKDAYS.size + weekday
-                    Box(Modifier.weight(1f)) {
+                    Box(Modifier.weight(1f).heightIn(min = target), propagateMinConstraints = true) {
                         if (day in days) Day(day, (day - days.first + 1).toInt(), day == picked, day == today, day in range, today) { onPick(day) }
                     }
                 }
@@ -217,7 +240,7 @@ private fun Day(epochDay: Long, number: Int, picked: Boolean, isToday: Boolean, 
     }
     val spoken = spokenDay(epochDay, today) + (if (isToday) ", 오늘" else "") + (if (allowed) "" else ", 선택할 수 없음")
     Column(
-        Modifier.fillMaxWidth().heightIn(min = Dimens.touchTarget).clip(shape)
+        Modifier.fillMaxWidth().clip(shape)
             .background(if (picked && allowed) colors.primary else Color.Transparent)
             .then(if (isToday || (picked && !allowed)) Modifier.border(Dimens.hairline, colors.primary, shape) else Modifier)
             .focusRing(interaction, shape)
