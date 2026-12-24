@@ -209,7 +209,7 @@ shasum -a 256 androidApp/build/outputs/apk/debug/androidApp-debug.apk
 
 - `-Pleafdam.supabase.url=`, `-Pleafdam.supabase.anonKey=`로 넘겨도 같다. secret 키나 `service_role` 키는 절대 넣지 않는다.
 - debug 빌드가 평문 HTTP를 허용하는 주소는 `10.0.2.2`, `127.0.0.1`, `localhost`뿐이다(`androidApp/src/debug/res/xml/network_security_config.xml`). 호스팅 주소는 HTTPS로만 붙는다.
-- release 빌드는 서명 설정이 없어 설치할 수 없다. 출시 서명은 Play 출시 작업에서 다룬다.
+- 키 없이 만든 release APK는 서명이 없어 설치할 수 없다. Play에 올릴 서명한 AAB는 [release.md](release.md#play-제출용-aab)에 있다.
 - 버전은 `androidApp/build.gradle.kts`의 `versionName`, `versionCode`다.
 
 ## 테스트
