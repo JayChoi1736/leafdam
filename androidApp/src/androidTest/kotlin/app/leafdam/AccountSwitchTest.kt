@@ -1,6 +1,7 @@
 package app.leafdam
 
 import android.system.Os
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
@@ -469,10 +470,17 @@ class AccountSwitchTest {
         compose.awaitAboveKeyboard(scenario!!, "withdraw-password", "withdraw-password-error", "withdraw-confirm")
 
         compose.type("withdraw-password", WRONG_PASSWORD)
+        compose.mainClock.autoAdvance = false // refused before the next frame, the field keeps the focus and the keyboard stays
         compose.tap("withdraw-confirm")
+        Thread.sleep(1_000)
+        compose.mainClock.autoAdvance = true
         compose.awaitText("account-message", withdrawProblemMessage(AuthProblem.WrongCredentials, EMAIL_A))
-        compose.awaitWhole("account-message")
+        compose.waitForIdle()
+        compose.awaitAboveKeyboard(scenario!!, "account-message", "withdraw-confirm")
         assertEquals(emptyList<String?>(), deletions.toList())
+
+        compose.onNodeWithTag("withdraw-password").assertIsFocused().performTextInput("1")
+        compose.awaitAboveKeyboard(scenario!!, "withdraw-password", "withdraw-confirm")
         scenario!!.close()
     }
 
