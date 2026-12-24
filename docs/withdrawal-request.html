@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>잎담 탈퇴 요청</title>
+<style>
+  :root { color-scheme: light; }
+  body {
+    margin: 0;
+    background: #FBFAF6;
+    color: #202420;
+    font: 16px/1.7 "Noto Sans KR", "Apple SD Gothic Neo", system-ui, sans-serif;
+    word-break: keep-all;
+    overflow-wrap: anywhere;
+  }
+  main { max-width: 720px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 28px; line-height: 36px; margin: 0 0 16px; }
+  h2 { font-size: 21px; line-height: 30px; margin: 48px 0 12px; padding-top: 24px; border-top: 1px solid #D4D7CF; }
+  p, ul, ol { margin: 0 0 12px; }
+  ul, ol { padding-left: 24px; }
+  li { margin-bottom: 8px; }
+  .draft { padding: 12px 16px; border: 1px solid #70786F; border-radius: 8px; }
+  .request { display: inline-block; margin: 8px 0; padding: 12px 24px; border-radius: 8px; background: #245744; color: #FFFFFF; font-weight: 700; text-decoration: none; }
+</style>
+</head>
+<body>
+<main>
+<h1>잎담 탈퇴 요청</h1>
+
+<p class="draft">공개 전 검토용 초안입니다.</p>
+
+<p>잎담 앱을 삭제했거나 열 수 없어도 이 페이지에서 탈퇴를 요청할 수 있습니다. 앱을 다시 설치하지 않아도 됩니다. 탈퇴하면 계정과 서버에 저장된 기록, 사진을 지웁니다.</p>
+
+<p><a class="request" href="mailto:{{LEAFDAM_CONTACT_EMAIL}}?subject=잎담%20탈퇴%20요청&amp;body=잎담%20계정과%20데이터를%20지워%20주세요.%0D%0A%0D%0A가입한%20이메일%20주소:%20">탈퇴 요청 메일 쓰기</a></p>
+
+<h2>요청 방법</h2>
+
+<ol>
+  <li><strong>탈퇴 요청 메일 쓰기</strong>를 누릅니다. 메일 앱이 열리고 받는 주소, 제목, 본문이 채워집니다. 메일 앱이 열리지 않으면 <strong>{{LEAFDAM_CONTACT_EMAIL}}</strong> 주소로 제목에 '잎담 탈퇴 요청'이라고 적어 보내 주세요.</li>
+  <li>본문에 잎담에 가입한 이메일 주소를 적습니다. Google로 로그인했다면 그 Google 계정의 주소입니다. 되도록 그 주소에서 메일을 보내 주세요. 비밀번호는 적지 마세요.</li>
+  <li>운영자가 요청한 사람이 계정의 주인인지 확인한 뒤 계정을 지웁니다. 메일을 보낸 것만으로 바로 지워지지는 않습니다.</li>
+</ol>
+
+<p>앱을 열 수 있다면 홈 화면의 <strong>계정</strong>에서 <strong>계정 탈퇴</strong>를 눌러 바로 탈퇴할 수 있습니다.</p>
+
+<h2>지우는 것</h2>
+
+<p>탈퇴하면 되돌릴 수 없습니다. 기록을 남기고 싶다면 요청하기 전에 앱에 로그인해 계정 화면의 <strong>기록 내보내기</strong>로 저장해 주세요. 서버에서 지우는 것은 다음과 같습니다.</p>
+
+<ul>
+  <li><strong>계정 정보.</strong> 이메일 주소, 해시로 바꾼 비밀번호, 계정 번호.</li>
+  <li><strong>로그인 기록.</strong> 로그인한 시각, 접속한 IP 주소, 기기와 앱 정보.</li>
+  <li><strong>식물 기록.</strong> 식물 이름과 장소, 물주기·비료·분갈이의 일정과 이력, 성장 기록의 날짜와 메모. 앱에서 지웠지만 서버에 남아 있던 기록과 앱이 서버에 보낸 변경 내역도 지웁니다.</li>
+  <li><strong>사진.</strong> 성장 기록에 넣은 사진 파일.</li>
+</ul>
+
+<p>휴대폰에 있던 기록과 사진은 앱을 삭제할 때 지워집니다. 앱이 설치되어 있지만 열 수 없다면 앱을 삭제해야 지워집니다. 이때 로그인하지 않고 만든 기록과 같은 휴대폰에서 쓴 다른 계정의 기록도 휴대폰에서 지워집니다.</p>
+
+<h2>백업 보존 기간</h2>
+
+<p>탈퇴하기 전에 만든 백업에는 계정 정보, 로그인 기록, 식물 기록, 사진이 들어 있습니다. <strong>이 백업은 탈퇴가 확정된 뒤 7일 안에 지웁니다.</strong></p>
+
+<ul>
+  <li>7일은 메일을 보낸 날이 아니라 운영자가 요청을 확인해 탈퇴가 확정된 때부터 셉니다.</li>
+  <li>7일은 오래된 백업을 지우는 작업을 하루에 한 번 실행할 때의 기한입니다. 실행을 거르면 삭제가 그만큼 늦어집니다.</li>
+  <li>탈퇴가 확정된 뒤에 만드는 백업에는 그 계정의 정보를 넣지 않습니다.</li>
+</ul>
+
+<h2>탈퇴한 뒤에도 남는 것</h2>
+
+<p>백업 말고도 다음이 남습니다. 자세한 내용은 개인정보 처리방침의 <a href="privacy-policy.html#left">탈퇴한 뒤에도 남는 것</a>에 있습니다.</p>
+
+<ul>
+  <li>다른 기기에 탈퇴 사실을 알리는 데 쓰는 로그인의 번호와 탈퇴 시각.</li>
+  <li>가입과 로그인 같은 일을 이메일 주소와 함께 남기는 로그인 서비스의 감사 기록.</li>
+  <li>운영자의 메일함에 남는 탈퇴 요청 메일.</li>
+</ul>
+
+<p><a href="privacy-policy.html">잎담 개인정보 처리방침</a></p>
+</main>
+</body>
+</html>
