@@ -216,7 +216,6 @@ internal fun PlantDetailScreen(
                     navigator.open(Screen.Conflicts(plantId))
                 }
             }
-            if (showSymptom) ActionButton("증상 살펴보기", "open-symptom") { navigator.open(Screen.Symptom(plantId)) }
             Section("물주기 일정")
             val schedule = data.schedule
             if (schedule == null) {
@@ -238,6 +237,10 @@ internal fun PlantDetailScreen(
                 style = if (emphasis == DetailEmphasis.EDIT_SCHEDULE) ButtonStyle.Filled else ButtonStyle.Text,
             ) {
                 navigator.open(Screen.EditSchedule(plantId))
+            }
+            if (showSymptom) {
+                Section("증상 살펴보기", "사진과 돌봄 기록으로 가능한 원인을 ChatGPT에 물어봐요.")
+                ActionButton("증상 살펴보기", "open-symptom") { navigator.open(Screen.Symptom(plantId)) }
             }
             Section("물주기 이력")
             if (data.history.isEmpty()) {
