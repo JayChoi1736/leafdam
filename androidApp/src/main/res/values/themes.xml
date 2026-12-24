@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- The window is light before the first frame as well, so the status bar icons start dark; MainActivity sets the bar colors. -->
+    <!-- The window before the first frame follows the system; MainActivity takes over with the theme picked in the app. -->
     <style name="Theme.Leafdam" parent="@android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowBackground">@color/window_background</item>
     </style>
 </resources>

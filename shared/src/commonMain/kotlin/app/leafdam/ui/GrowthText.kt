@@ -1,12 +1,11 @@
 package app.leafdam.ui
 
+import app.leafdam.Today
 import app.leafdam.data.GrowthRecord
 import app.leafdam.data.MAX_GROWTH_MEMO_LENGTH
 import app.leafdam.data.PhotoPick
-import kotlinx.datetime.LocalDate
 
-const val ERROR_GROWTH_DATE = "날짜는 2027-01-12처럼 연-월-일로 입력해 주세요."
-const val ERROR_GROWTH_FUTURE = "오늘 이후 날짜는 기록할 수 없어요."
+const val ERROR_GROWTH_FUTURE = "오늘이나 지난 날짜만 기록할 수 있어요."
 const val ERROR_GROWTH_EMPTY = "메모를 쓰거나 사진을 골라 주세요."
 const val ERROR_GROWTH_MEMO_LONG = "메모는 ${MAX_GROWTH_MEMO_LENGTH}자까지 쓸 수 있어요."
 const val MESSAGE_PHOTO_DENIED = "사진에 접근할 수 없어요. 메모는 그대로 저장할 수 있어요."
@@ -22,27 +21,18 @@ data class GrowthInput(val epochDay: Long, val memo: String)
 data class GrowthInputResult(val input: GrowthInput?, val dateError: String?, val memoError: String?)
 
 /**
- * Validates the growth form. [dateText] is `YYYY-MM-DD` and may not be after [todayEpochDay].
- * The memo is trimmed and may be blank only when [hasPhoto].
+ * Checks the growth form at the moment of saving. [epochDay] may not be after [todayEpochDay]. The
+ * memo is trimmed and may be blank only when [hasPhoto].
  */
-fun parseGrowthInput(dateText: String, memo: String, hasPhoto: Boolean, todayEpochDay: Long): GrowthInputResult {
-    val date = try {
-        LocalDate.parse(dateText.trim()).toEpochDays()
-    } catch (e: IllegalArgumentException) {
-        null
-    }
-    val dateError = when {
-        date == null -> ERROR_GROWTH_DATE
-        date > todayEpochDay -> ERROR_GROWTH_FUTURE
-        else -> null
-    }
+fun checkGrowth(epochDay: Long, memo: String, hasPhoto: Boolean, todayEpochDay: Long): GrowthInputResult {
+    val dateError = if (epochDay in growthDays(todayEpochDay)) null else ERROR_GROWTH_FUTURE
     val trimmed = memo.trim()
     val memoError = when {
         trimmed.length > MAX_GROWTH_MEMO_LENGTH -> ERROR_GROWTH_MEMO_LONG
         trimmed.isEmpty() && !hasPhoto -> ERROR_GROWTH_EMPTY
         else -> null
     }
-    val input = if (date != null && dateError == null && memoError == null) GrowthInput(date, trimmed) else null
+    val input = if (dateError == null && memoError == null) GrowthInput(epochDay, trimmed) else null
     return GrowthInputResult(input, dateError, memoError)
 }
 
@@ -55,8 +45,8 @@ fun pickMessage(pick: PhotoPick): String? = when (pick) {
 }
 
 /** Text of one growth record in the plant's list: date, memo, and whether a photo is attached. */
-fun growthSummary(record: GrowthRecord): String = buildString {
-    append(formatEpochDay(record.epochDay))
+fun growthSummary(record: GrowthRecord, today: Today): String = buildString {
+    append(dateText(record.epochDay, today.epochDay))
     if (record.photo != null) append(" · 사진 1장")
     if (record.updatedAtEpochMillis != null) append(" · 수정됨")
 }

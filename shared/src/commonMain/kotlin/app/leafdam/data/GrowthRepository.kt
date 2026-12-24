@@ -97,6 +97,9 @@ class GrowthRepository(private val database: LeafdamDatabase) {
         return dao.recordsForPlant(plantId).map { it.toRecord(photos[it.id]) }
     }
 
+    /** The picture of each plant that has one: the photo of its newest growth record with a photo. */
+    suspend fun covers(): Map<Long, String> = dao.plantPhotosNewestLast().associate { it.plantId to it.photoId }
+
     private suspend fun load(id: String): GrowthRecord? = dao.getRecord(id)?.let { it.toRecord(dao.photoForRecord(id)) }
 
     private fun GrowthRecordEntity.toRecord(photo: GrowthPhotoEntity?) = GrowthRecord(

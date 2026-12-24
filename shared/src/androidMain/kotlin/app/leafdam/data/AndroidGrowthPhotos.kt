@@ -115,13 +115,13 @@ class AndroidGrowthPhotos(
         }
     }
 
-    override suspend fun load(photoId: String): ImageBitmap? = withContext(Dispatchers.IO) {
+    override suspend fun load(photoId: String, maxSide: Int): ImageBitmap? = withContext(Dispatchers.IO) {
         val file = kept(photoId).takeIf { it.isFile } ?: staged(photoId).takeIf { it.isFile } ?: return@withContext null
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.path, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
         var sample = 1
-        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= MAX_DECODED_SIDE) sample *= 2
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxSide) sample *= 2
         BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
     }
 
@@ -146,10 +146,5 @@ class AndroidGrowthPhotos(
             if (total > limit) return -1
             output.write(buffer, 0, read)
         }
-    }
-
-    private companion object {
-        /** Thumbnails need no more than this many pixels on the long side. */
-        const val MAX_DECODED_SIDE = 1024
     }
 }

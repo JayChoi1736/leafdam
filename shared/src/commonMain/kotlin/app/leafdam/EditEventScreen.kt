@@ -1,5 +1,7 @@
 package app.leafdam
 
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -9,7 +11,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.testTag
 import app.leafdam.data.Plant
 import app.leafdam.data.PlantRepository
 import app.leafdam.data.WateringEvent
@@ -18,15 +19,33 @@ import app.leafdam.data.WateringRepository
 import app.leafdam.data.WateringSchedule
 import app.leafdam.data.WateringScheduleRepository
 import app.leafdam.data.dueAfterIfKind
+import app.leafdam.design.ActionButton
+import app.leafdam.design.AppCard
+import app.leafdam.design.AppText
+import app.leafdam.design.ButtonStyle
+import app.leafdam.design.ConfirmDialog
+import app.leafdam.design.DialogAction
+import app.leafdam.design.Hairline
+import app.leafdam.design.Lead
+import app.leafdam.design.LocalSnackbars
+import app.leafdam.design.MenuRow
+import app.leafdam.design.ScreenScaffold
+import app.leafdam.design.SectionHead
+import app.leafdam.design.Spacing
+import app.leafdam.design.TextRole
+import app.leafdam.design.tagged
+import app.leafdam.resources.Res
+import app.leafdam.resources.leafdam_ic_calendar
+import app.leafdam.resources.leafdam_ic_check
+import app.leafdam.resources.leafdam_ic_close
+import app.leafdam.resources.leafdam_ic_next
 import app.leafdam.ui.EventEdit
 import app.leafdam.ui.MESSAGE_EDIT_REFUSED
-import app.leafdam.ui.MESSAGE_SAVE_FAILED
 import app.leafdam.ui.editConfirmation
 import app.leafdam.ui.editMessage
-import app.leafdam.ui.formatEpochDay
 import app.leafdam.ui.historyLine
 import app.leafdam.ui.kindLabel
-import kotlin.coroutines.cancellation.CancellationException
+import app.leafdam.ui.nextDueText
 import kotlinx.coroutines.launch
 
 private data class EditEventData(val plant: Plant?, val schedule: WateringSchedule?, val event: WateringEvent?)
@@ -43,75 +62,92 @@ internal fun EditEventScreen(
     watering: WateringRepository,
     clock: AppClock,
     today: Today,
-    navigator: Navigator,
+    navigator: ScreenNavigator,
 ) {
     val data = produceState<EditEventData?>(null, plantId) {
         value = EditEventData(plants.get(plantId), schedules.scheduleFor(plantId), watering.editableEvent(plantId))
-    }.value ?: return
+    }.value
     var pendingKey by rememberSaveable { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    ScreenColumn {
-        Title("기록 정정·취소")
+    val snackbars = LocalSnackbars.current
+    ScreenScaffold("기록 정정·취소", onBack = navigator::back, loading = data == null) {
+        if (data == null) return@ScreenScaffold
         val event = data.event
         val schedule = data.schedule
         if (event == null || schedule == null) {
-            AppText(MESSAGE_EDIT_REFUSED, Modifier.testTag("edit-unavailable"), TextRole.Error)
-            BackButton("돌아가기", navigator, "dismiss", ButtonStyle.Filled)
-            return@ScreenColumn
+            StatusLine(MESSAGE_EDIT_REFUSED, "edit-unavailable", failed = true)
+            ActionButton("돌아가기", "dismiss", Modifier.fillMaxWidth(), ButtonStyle.Filled, onClick = navigator::back)
+            return@ScreenScaffold
         }
-        data.plant?.let { AppText(it.name, role = TextRole.Strong) }
-        AppText("고칠 기록: ${historyLine(event, today.zone)}", Modifier.testTag("edit-target"))
-        AppText(
-            "현재 다음 물주기: ${formatEpochDay(schedule.nextDueEpochDay)}",
-            Modifier.testTag("edit-current-due"),
-            TextRole.Supporting,
-        )
+        data.plant?.let { Lead(it.name) }
+        AppCard {
+            AppText("고칠 기록", role = TextRole.Supporting)
+            AppText(historyLine(event, today), Modifier.tagged("edit-target"), TextRole.Title)
+            AppText(nextDueText("물주기", schedule.nextDueEpochDay, today.epochDay), Modifier.tagged("edit-current-due"), TextRole.Supporting)
+        }
+        SectionHead("어떻게 고칠까요?")
         val choices = WateringEventKind.entries.filter { it != event.kind }.map { EventEdit.ChangeKind(it) } + EventEdit.Cancel
-        val pending = choices.firstOrNull { it.key() == pendingKey }
-        if (pending == null) {
-            choices.forEach { choice ->
-                val label = when (choice) {
-                    is EventEdit.ChangeKind -> "${kindLabel(choice.kind)}로 정정"
-                    EventEdit.Cancel -> "이 기록 취소"
+        AppCard(padding = PaddingValues(horizontal = Spacing.lg, vertical = Spacing.xs)) {
+            choices.forEachIndexed { index, choice ->
+                if (index > 0) Hairline()
+                val (icon, label) = when (choice) {
+                    is EventEdit.ChangeKind -> kindIcon(choice.kind) to "${kindLabel(choice.kind)}로 정정"
+                    EventEdit.Cancel -> Res.drawable.leafdam_ic_close to "이 기록 취소"
                 }
-                ActionButton(label, "choose-${choice.key()}") { pendingKey = choice.key() }
+                MenuRow(icon, label, "choose-${choice.key()}") {
+                    error = null
+                    pendingKey = choice.key()
+                }
             }
-            BackButton("돌아가기", navigator, "dismiss")
-        } else {
-            val newDue = when (pending) {
-                is EventEdit.ChangeKind -> event.dueAfterIfKind(pending.kind, schedule.intervalDays)
-                EventEdit.Cancel -> event.closedDueEpochDay
-            } ?: return@ScreenColumn
-            InlineConfirmation(
-                editConfirmation(event, pending, schedule.nextDueEpochDay, newDue),
-                "confirm-question",
-                confirm = Action("확인", "confirm", ButtonStyle.Filled, enabled = !saving) {
-                    if (saving) return@Action
-                    saving = true
-                    scope.launch {
-                        try {
-                            val now = clock.nowMillis()
-                            val result = when (pending) {
+        }
+        val pending = choices.firstOrNull { it.key() == pendingKey } ?: return@ScreenScaffold
+        val newDue = when (pending) {
+            is EventEdit.ChangeKind -> event.dueAfterIfKind(pending.kind, schedule.intervalDays)
+            EventEdit.Cancel -> event.closedDueEpochDay
+        } ?: return@ScreenScaffold
+        val cancels = pending == EventEdit.Cancel
+        ConfirmDialog(
+            if (cancels) "물주기 기록 취소" else "물주기 기록 정정",
+            editConfirmation(event, pending, schedule.nextDueEpochDay, newDue, today),
+            DialogAction(if (cancels) "기록 취소하기" else "정정하기", "confirm") {
+                if (saving) return@DialogAction
+                saving = true
+                scope.launch {
+                    val problem = messageOf {
+                        val now = clock.nowMillis()
+                        editMessage(
+                            when (pending) {
                                 is EventEdit.ChangeKind -> watering.correct(event.id, pending.kind, now)
                                 EventEdit.Cancel -> watering.cancel(event.id, now)
-                            }
-                            val message = editMessage(result)
-                            if (message == null) navigator.back() else error = message
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            error = MESSAGE_SAVE_FAILED
-                        }
-                        saving = false
+                            },
+                        )
                     }
-                },
-                dismiss = Action("그만두기", "dismiss") { pendingKey = null },
-                error = error?.let { { AppText(it, Modifier.testTag("edit-error"), TextRole.Error) } },
-            )
-        }
+                    if (problem == null) {
+                        pendingKey = null
+                        snackbars.show(if (cancels) "물주기 기록을 취소했어요." else "물주기 기록을 정정했어요.")
+                        navigator.back()
+                    } else {
+                        error = problem
+                    }
+                    saving = false
+                }
+            },
+            DialogAction("그만두기", "dismiss") { pendingKey = null },
+            textTag = "confirm-question",
+            destructive = false,
+            busy = saving,
+            problem = error,
+            problemTag = "edit-error",
+        )
     }
+}
+
+private fun kindIcon(kind: WateringEventKind) = when (kind) {
+    WateringEventKind.COMPLETED -> Res.drawable.leafdam_ic_check
+    WateringEventKind.SNOOZED -> Res.drawable.leafdam_ic_calendar
+    WateringEventKind.SKIPPED -> Res.drawable.leafdam_ic_next
 }
 
 private fun EventEdit.key(): String = when (this) {
