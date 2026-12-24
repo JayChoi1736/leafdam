@@ -225,6 +225,39 @@ class GrowthRecordsTest {
     }
 
     @Test
+    fun aPlantIsShownWithItsNewestPhotoAndOnlyInItsOwnPartition() = runBlocking {
+        val database = open()
+        val plants = PlantRepository(database)
+        val growth = GrowthRepository(database)
+        val monstera = plants.add("몬스테라").id
+        val snake = plants.add("스투키").id
+        plants.add("고무나무")
+        growth.save("g-old", monstera, 100, "", photo("p-old"), 1)
+        growth.save("g-new", monstera, 120, "", photo("p-new"), 2)
+        growth.save("g-late", monstera, 110, "늦게 적은 기록", photo("p-late"), 3)
+        growth.save("g-text", monstera, 130, "사진 없음", null, 4)
+        growth.save("g-first", snake, 100, "", photo("p-first"), 5)
+        growth.save("g-second", snake, 100, "", photo("p-second"), 6)
+        assertEquals(mapOf(monstera to "p-new", snake to "p-second"), growth.covers())
+        for ((plant, cover) in growth.covers()) {
+            assertEquals(cover, growth.recordsFor(plant).firstNotNullOf { it.photo }.id, "the detail shows the same picture")
+        }
+
+        AccountPartitions(database).show(Partition.Account("22222222-2222-2222-2222-222222222222"))
+        assertEquals(emptyMap(), growth.covers())
+        database.close()
+    }
+
+    @Test
+    fun aPhotoIsReadNoLargerThanAskedFor() = runBlocking {
+        val photos = AndroidGrowthPhotos(context)
+        photos.stage(insertImage(800, 600).toString(), "p-1", 1)
+        assertEquals(800, assertNotNull(photos.load("p-1")).width)
+        val small = assertNotNull(photos.load("p-1", maxSide = 150))
+        assertEquals(200 to 150, small.width to small.height)
+    }
+
+    @Test
     fun invalidSavesChangeNothing() = runBlocking {
         val db = open()
         val monstera = PlantRepository(db).add("몬스테라")
