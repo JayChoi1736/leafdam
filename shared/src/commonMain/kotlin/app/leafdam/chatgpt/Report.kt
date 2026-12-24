@@ -61,8 +61,12 @@ private const val ANSWER_HEAD = "\n답:\n"
 /** The first words of a growth record saved from an answer. [factsOf] knows such records by them, also when the user adds a line above. */
 const val SAVED_ANSWER_MARK = "[AI 참고, 진단 아님]"
 private const val SHORTENED = "\n(기록에 다 담지 못해 줄였어요.)"
+private const val TOO_LONG = "(답이 너무 길어 기록에 담지 못했어요.)"
 
-/** The memo of a saved [answer] to [question]: both as they are, with the answer's end left out when a growth record cannot hold it. */
+/**
+ * The memo of a saved [answer] to [question]: both as they are. When a growth record cannot hold the answer, its end is
+ * left out, and all of it when not even its first line or sentence fits.
+ */
 fun memoOf(question: Question, answer: String): String {
     val head = buildString {
         appendLine("$SAVED_ANSWER_MARK 증상 살펴보기 · ${question.model.name.take(MAX_MODEL_NAME)}")
@@ -70,19 +74,27 @@ fun memoOf(question: Question, answer: String): String {
         append(asked(question)).append(ANSWER_HEAD)
     }
     val room = MAX_GROWTH_MEMO_LENGTH - head.length
-    return head + if (answer.length <= room) answer else startOf(answer, room - SHORTENED.length) + SHORTENED
+    return head + when {
+        answer.length <= room -> answer
+        else -> startOf(answer, room - SHORTENED.length)?.plus(SHORTENED) ?: TOO_LONG
+    }
 }
 
 private const val MAX_MODEL_NAME = 100
 
-/** The end of a line, or of a sentence. "1. " starts a list item and ends nothing. */
-private val PAUSE = Regex("(?=\\n)|(?<!\\d)[.!?…]+[\"'”’)]*(?=\\s)")
+/**
+ * The end of a line, or of a sentence. A mark that may stand inside a sentence is not taken for its end: after a number
+ * or a single letter that starts a line ("1. ", "가. "), after an abbreviation as in plant names, before a closing quote,
+ * and dots in a row.
+ */
+private val PAUSE = Regex(
+    """(?=\n)|(?<![\d.…])(?<!^\s{0,9}\S)(?<!\b(?:var|subvar|subsp|ssp|spp|sp|cv|f|ca|cf|vs|e\.g|i\.e|etc|No|Dr))(?:\.|[!?]+)(?=\s)""",
+    RegexOption.MULTILINE,
+)
 
-/** The start of [text] in at most [room] characters: up to a [PAUSE], or up to a word when there is none. */
-private fun startOf(text: String, room: Int): String {
+/** The start of [text] up to the last [PAUSE] within [room] characters, or null when there is none. */
+private fun startOf(text: String, room: Int): String? {
     val firstWord = text.indexOfFirst { !it.isWhitespace() }
     val end = PAUSE.findAll(text).map { it.range.last + 1 }.takeWhile { it <= room }.lastOrNull { it > firstWord }
-        ?: text.lastIndexOf(' ', room).takeIf { it > firstWord }
-        ?: if (text[room - 1].isHighSurrogate()) room - 1 else room
-    return text.take(end)
+    return end?.let(text::take)
 }

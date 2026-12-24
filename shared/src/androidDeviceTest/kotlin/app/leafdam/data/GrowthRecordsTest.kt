@@ -236,7 +236,7 @@ class GrowthRecordsTest {
         assertFailsWith<IllegalArgumentException> { growth.save("", monstera.id, 20830, "메모", null, 2) }
         assertFailsWith<IllegalArgumentException> { growth.save("g-2", monstera.id, 20830, " ", null, 2) }
         assertFailsWith<IllegalArgumentException> {
-            growth.save("g-2", monstera.id, 20830, "가".repeat(MAX_GROWTH_MEMO_LENGTH + 1), null, 2)
+            growth.save("g-2", monstera.id, 20830, "가".repeat(4001), null, 2)
         }
         assertFailsWith<Exception> { growth.save("g-2", 999, 20830, "없는 식물", null, 2) }
         // One photo belongs to one record.

@@ -55,6 +55,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -496,6 +497,36 @@ class ChatGptTest {
             assertEquals(1, growthRecords().count { it.memo.endsWith("\n답:\n$words") })
         }
         assertEquals(ODD_ANSWERS.size, growthRecords().size)
+    }
+
+    @Test
+    fun aLongAnswerIsWholeOnTheScreenAndARecordKeepsAllOfItOrNoneOfASentence() {
+        openSymptom()
+        connect()
+        pickPhotos(1)
+        val asked = ASKED.padEnd(1000, '가')
+        write(asked)
+        val fits = "잎이 노래요. ".repeat(249) + "답".repeat(7) + "."
+        assertEquals(2000, fits.length)
+        val tooLong = "잎에 난 반점을 살펴보면서 ".repeat(300) + "답해요."
+
+        for ((words, kept) in listOf(fits to fits, tooLong to "(답이 너무 길어 기록에 담지 못했어요.)")) {
+            fake.words = words
+            tap("symptom-review")
+            tap("symptom-instructions")
+            val shown = textOf("symptom-instructions-text")
+            assertTrue(shown, "공백을 포함해 2000자 안에서" in shown)
+            tap("symptom-send")
+            assertEquals(words, textOf("symptom-answer"))
+            assertEquals("what was shown is what was sent", JsonPrimitive(shown), fake.questions.last().json["instructions"])
+            assertTrue(copiedReport().endsWith("\n답:\n$words"))
+
+            tap("symptom-save")
+            awaitTag("symptom-saved")
+            val record = growthRecords().single { it.memo.endsWith("\n질문: $asked\n답:\n$kept") }
+            assertNoMetadata(runBlocking { AndroidGrowthPhotos(context).read(record.photo!!.id) }!!)
+            tap("symptom-edit")
+        }
     }
 
     @Test

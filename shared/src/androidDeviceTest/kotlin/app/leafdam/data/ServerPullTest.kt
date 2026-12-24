@@ -166,6 +166,29 @@ class ServerPullTest {
     }
 
     @Test
+    fun theLongestMemoIsSavedEditedAndSyncedWhole() = runBlocking {
+        val one = Device(1)
+        one.signIn(A)
+        val plant = PlantRepository(one.db).add("몬스테라")
+        val first = "잎🌱\n".repeat(1000)
+        assertEquals(4000, first.length)
+        assertIs<GrowthSaveResult.Saved>(GrowthRepository(one.db).save("g-1", plant.id, due, first, null, now))
+        assertEquals(0, one.queue.send(A))
+
+        val two = Device(2)
+        two.signIn(A)
+        two.pull(A)
+        val pulled = GrowthRepository(two.db).recordsFor(two.plantNamed("몬스테라").id).single()
+        assertEquals(first, pulled.memo)
+
+        val second = "끝🌱\n".repeat(1000)
+        assertIs<GrowthSaveResult.Saved>(GrowthRepository(two.db).save(pulled.id, pulled.plantId, due, second, null, now + 60_000))
+        assertEquals(0, two.queue.send(A))
+        one.pull(A)
+        assertEquals(second, GrowthRepository(one.db).recordsFor(plant.id).single().memo)
+    }
+
+    @Test
     fun deletedRowsDisappearFromEveryDeviceAndNeverComeBack() = runBlocking {
         val one = Device(1)
         one.signIn(A)

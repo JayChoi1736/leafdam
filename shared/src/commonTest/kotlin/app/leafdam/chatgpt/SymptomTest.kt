@@ -136,19 +136,45 @@ class SymptomTest {
 
         val sentence = "뿌리가 썩었을 수 있어요. "
         for ((unit, end) in listOf(sentence to "있어요.", "- 물은 1.5리터\n" to "1.5리터", "정말요?! " to "정말요?!", "  a@b.test 과습!\n" to "과습!")) {
-            val (kept, memo) = saved(unit.repeat(500))
-            assertTrue(kept.endsWith(end) && unit.repeat(500).startsWith(kept), kept.takeLast(40))
+            val (kept, memo) = saved(unit.repeat(1000))
+            assertTrue(kept.endsWith(end) && unit.repeat(1000).startsWith(kept), kept.takeLast(40))
             assertTrue(kept.length > room - 60, "as much as fits: ${kept.length} of $room")
             assertTrue(memo.endsWith("\n(기록에 다 담지 못해 줄였어요.)"))
         }
         // The number of a list item ends nothing, and the longest question still leaves room for an answer.
-        assertTrue(saved("흙을 보세요.\n1. ${"나".repeat(3000)}").first == "흙을 보세요.")
-        assertTrue(saved(sentence.repeat(500), asked = "가".repeat(MAX_QUESTION_LENGTH)).first.length > 800)
-        // No end of a line or sentence in reach: up to a word, and never half of an emoji.
-        assertTrue(saved("낱말 ".repeat(900)).first.endsWith("낱말"))
-        for (shift in listOf("", "가")) {
-            val kept = saved(shift + "🌱".repeat(1500)).first
-            assertTrue(kept.length > 1500 && !kept.last().isHighSurrogate())
+        assertTrue(saved("흙을 보세요.\n1. ${"나".repeat(5000)}").first == "흙을 보세요.")
+        assertTrue(saved(sentence.repeat(1000), asked = "가".repeat(MAX_QUESTION_LENGTH)).first.length > 2800)
+    }
+
+    @Test
+    fun anAnswerWhoseFirstSentenceDoesNotFitIsNotSavedInParts() {
+        val long = "잎에 난 반점을 살펴보면서 ".repeat(400)
+        val answers = listOf(
+            long + "답해요.", "가".repeat(4200), "🌱".repeat(2500), "\n\n $long",
+            // Marks that end no sentence.
+            "1. $long", "가. $long", "Ficus elastica var. $long", "음... $long", "글쎄… $long", "\"괜찮을까요?\" 하고 $long", "1.5 $long",
+        )
+        for (answer in answers) {
+            val (kept, memo) = saved(answer, photos = 2)
+            assertEquals("(답이 너무 길어 기록에 담지 못했어요.)", kept, answer.take(20))
+            assertTrue("질문: $ASKED\n" in memo && memo.startsWith(SAVED_ANSWER_MARK))
+        }
+        // One character decides: the sentence and the note fit exactly, or neither is kept in part.
+        val room = MAX_GROWTH_MEMO_LENGTH - saved("").second.length - "\n(기록에 다 담지 못해 줄였어요.)".length
+        val fits = "가".repeat(room - 1) + "."
+        assertEquals(fits, saved("$fits $long").first)
+        assertEquals("(답이 너무 길어 기록에 담지 못했어요.)", saved("가$fits $long").first)
+    }
+
+    @Test
+    fun theRequestAsksForAnAnswerThatAGrowthRecordCanHold() {
+        // The shortest and the longest question, with everything else a record says before the answer at its longest.
+        for ((asked, photos, model) in listOf(Triple(ASKED, 1, "M 1"), Triple("가".repeat(MAX_QUESTION_LENGTH), MAX_PHOTOS, "모".repeat(300)))) {
+            val question = Question(Model("m", model, null), asked, List(photos) { photo() }, emptyList(), TODAY)
+            assertTrue("답은 공백을 포함해 2000자 안에서 끝맺는다." in question.body().text("instructions")!!)
+            assertFalse("max_output_tokens" in question.body())
+            val answer = "가".repeat(2000)
+            assertTrue(memoOf(question, answer).endsWith("\n질문: $asked\n답:\n$answer"))
         }
     }
 

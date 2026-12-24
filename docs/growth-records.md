@@ -12,7 +12,7 @@
 입력 규칙(`parseGrowthInput`):
 
 - 날짜는 `2027-01-12` 형식만 받는다. 오늘(현재 기기 시간대, WD-1과 같은 기준) 이후 날짜는 받지 않는다.
-- 메모는 앞뒤 공백을 지운다. 최대 2000자. 사진이 있으면 비워도 되고, 사진도 메모도 없으면 저장하지 않는다.
+- 메모는 앞뒤 공백을 지운다. 최대 4000자. 사진이 있으면 비워도 되고, 사진도 메모도 없으면 저장하지 않는다.
 - 날짜·메모 오류는 각 칸 아래에 함께 보인다. 저장 전까지 아무것도 쓰지 않는다.
 
 ## 사진 파일 정책 (이 카드에서 정함)
@@ -61,6 +61,6 @@
 
 | 명령 | 내용 |
 | --- | --- |
-| `./gradlew :shared:testAndroidHostTest` | `GrowthTextTest`: 날짜 형식·미래 날짜·경계(1970-01-01, 1년 전), 메모 공백·2000자 경계, 오류 동시 표시, 선택 실패 문구, 목록 요약 |
+| `./gradlew :shared:testAndroidHostTest` | `GrowthTextTest`: 날짜 형식·미래 날짜·경계(1970-01-01, 1년 전), 메모 공백·4000자 경계, 오류 동시 표시, 선택 실패 문구, 목록 요약 |
 | `./gradlew :shared:api34AndroidDeviceTest` | `GrowthRecordsTest`: MediaStore 실제 `content:` URI 바이트 복사와 원본 삭제 뒤 유지, 접근 거부·없는 제공자·지워진 항목·비 `content:` URI, 크기 한도 경계, 폐기·삭제·이미지 아닌 파일, 경로 이탈 id 거절, 기록 저장·수정·사진 교체·제거·식물별 격리·재열기, 잘못된 저장 무변경, 물주기 데이터 무변경. `LeafdamMigrationTest`: V7 → V8 무손실, V8 이후 기록 재열기, 누락 마이그레이션 실패 |
 | `./gradlew :androidApp:api34DebugAndroidTest` | 실제 Activity·Room 파일·앱 저장소로, 선택기 실행을 `Instrumentation.ActivityMonitor`로 받아 결과만 돌려준다. 취소, 접근 거부, 지워진 항목, 성공, Activity 재생성, 원본 삭제 뒤 재시작, 복사본 상실 뒤 재시작에서 메모·물주기 이력 보존. 입력 오류, 수정, 사진 교체 후 취소, 사진 빼기, 재시작, 식물별 격리 |

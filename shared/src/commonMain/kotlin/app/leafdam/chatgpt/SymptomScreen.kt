@@ -234,7 +234,7 @@ private fun Review(check: SymptomCheck, stage: Stage.Review) {
         left.forEach { part -> ActionButton("${part.label} 다시 넣기", "symptom-on-${part.key}") { check.switch(part) } }
     }
     Section("앱이 함께 보내는 것")
-    AppText("답하는 방법을 적은 고정 지시문, 앱 이름과 버전, ChatGPT 로그인 확인용 토큰")
+    AppText("답하는 방법과 길이를 적은 고정 지시문, 앱 이름과 버전, ChatGPT 로그인 확인용 토큰")
     ActionButton(if (showInstructions) "지시문 접기" else "지시문 보기", "symptom-instructions") { showInstructions = !showInstructions }
     if (showInstructions) AppText(INSTRUCTIONS, Modifier.testTag("symptom-instructions-text"), TextRole.Supporting)
     ActionButton("동의하고 보내기", "symptom-send", style = ButtonStyle.Filled) { check.send() }
