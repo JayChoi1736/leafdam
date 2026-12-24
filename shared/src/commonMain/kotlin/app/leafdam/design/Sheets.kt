@@ -69,12 +69,14 @@ internal fun BottomSheet(
         contentColor = colors.onSurface,
         tonalElevation = 0.dp,
         scrimColor = colors.scrim.copy(alpha = 0.5f),
-        dragHandle = {
-            Box(Modifier.padding(top = Spacing.md, bottom = Spacing.sm).size(36.dp, 4.dp).clip(Corners.pill).background(colors.outline))
-        },
+        dragHandle = null,
     ) {
         CompositionLocalProvider(LocalSupportingColor provides colors.onSurfaceVariant) {
             Column(Modifier.fillMaxWidth().tagged(tag)) {
+                Box(
+                    Modifier.align(Alignment.CenterHorizontally).padding(top = Spacing.md, bottom = Spacing.sm).size(36.dp, 4.dp)
+                        .clip(Corners.pill).background(colors.outline),
+                )
                 Column(
                     Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = gutter, vertical = Spacing.sm),
                     Arrangement.spacedBy(Spacing.md),

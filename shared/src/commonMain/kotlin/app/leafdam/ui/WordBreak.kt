@@ -5,13 +5,18 @@ const val WORD_JOINER = '\u2060'
 
 private fun Char.isHangul() = this in '가'..'힣'
 
+private const val NO_BREAK_SPACE = '\u00A0'
+private val RELATIVE_DAY = Regex("(\\d일) (뒤|전|지남)")
+
 /**
- * [text] with a [WORD_JOINER] wherever a Hangul syllable touches another character that is not a
+ * [original] with a [WORD_JOINER] wherever a Hangul syllable touches another character that is not a
  * space. Android may break a line between any two Hangul syllables and between Hangul and a digit
- * or letter; with the joiners it breaks at spaces, as the design does. Only for drawing: what is
- * stored, compared or read aloud stays [text].
+ * or letter; with the joiners it breaks at spaces, as the design does. "3일 뒤" is one word here, so
+ * no line starts with a lone "뒤". Only for drawing: what is stored, compared or read aloud stays
+ * [original].
  */
-fun keepWords(text: String): String {
+fun keepWords(original: String): String {
+    val text = original.replace(RELATIVE_DAY, "$1$NO_BREAK_SPACE$2")
     val out = StringBuilder(text.length * 2)
     for (i in text.indices) {
         val here = text[i]

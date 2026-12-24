@@ -17,6 +17,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
@@ -187,6 +188,20 @@ class AppShellTest {
         compose.openPlant(1)
         compose.node("detail-next-due").assertTextEquals("오늘 물주기")
         compose.node("history-0").assertTextEquals("1월 12일 · 완료 · 취소됨")
+    }
+
+    @Test
+    fun typingInAFilledFieldGoesOnAtItsEndAndInAClearedOneStartsOver() {
+        storePlants(1)
+        launch()
+        compose.openPlant(1)
+        compose.tap("edit-plant")
+        compose.node("plant-name").performTextInput("호")
+        assertEquals(listOf("식물 1호"), compose.textsOf("plant-name"))
+        compose.tap("plant-name-clear")
+        compose.node("plant-name").performTextInput("식물 1호")
+        compose.tap("save")
+        compose.awaitText("detail-name", "식물 1호")
     }
 
     /** The form shows the day the undo would change, and saving it would store the old one again. */

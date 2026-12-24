@@ -7,7 +7,6 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.Configuration
 import android.graphics.Color
-import android.graphics.drawable.ColorDrawable
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Build
@@ -26,6 +25,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.drawable.toDrawable
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -197,7 +197,7 @@ class MainActivity : ComponentActivity() {
             val dark = theme.isDark()
             SideEffect {
                 fitSystemBars(theme)
-                window.setBackgroundDrawable(ColorDrawable(windowColor(dark)))
+                window.setBackgroundDrawable(windowColor(dark).toDrawable())
             }
             // Each resume (and pull): the zone, clock or permission may have changed while the app was away.
             LaunchedEffect(refreshCount) { WateringReminders.sync(applicationContext) }

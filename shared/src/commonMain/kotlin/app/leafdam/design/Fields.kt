@@ -18,6 +18,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,10 +37,12 @@ import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import app.leafdam.resources.Res
@@ -77,6 +80,10 @@ internal fun LabeledField(
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     var shown by remember { mutableStateOf(false) }
+    // The cursor starts at the end of what is already there. The caller's text wins over what was typed last.
+    var typed by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
+    val current = if (typed.text == value) typed else TextFieldValue(value, TextRange(value.length))
+    SideEffect { typed = current }
     val (borderWidth, borderColor) = when {
         error != null -> Dimens.emphasis to colors.error
         focused -> Dimens.emphasis to colors.primary
@@ -87,8 +94,12 @@ internal fun LabeledField(
     Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp)) {
         AppText(label, role = TextRole.Strong)
         BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
+            value = current,
+            onValueChange = { next ->
+                val changed = next.text != typed.text
+                typed = next
+                if (changed) onValueChange(next.text)
+            },
             modifier = Modifier.fillMaxWidth()
                 .focusRequester(focus)
                 .semantics {
