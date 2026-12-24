@@ -80,7 +80,7 @@ APK에는 키가 필요 없다. `assembleDebug`([설치용 APK](supabase-hosted.
 
 ### 테스트
 
-`python3 scripts/play_bundle_test.py`. 일회용 키를 임시 디렉터리에 만들어 위의 성공과 실패를 실제 빌드로 확인하고, 빌드 로그에 비밀번호와 별칭이 없는지 본다. JDK 17 이상과 Android SDK가 필요하다. `androidApp-release.aab`는 일회용 키로 다시 만들고 끝날 때 지우므로, 올릴 AAB가 그 자리에 있으면 먼저 옮긴다. 마지막 줄이 `ALL PASS`이고, 실패가 있으면 exit 1이다. CI에서는 실행하지 않는다.
+`python3 scripts/play_bundle_test.py`. 일회용 키를 임시 디렉터리에 만들어 위의 성공과 실패를 실제 빌드로 확인하고, 빌드 로그에 환경 변수로 넘긴 값이 없는지 본다. JDK 17 이상과 Android SDK가 필요하다. `androidApp-release.aab`는 일회용 키로 다시 만들고 끝날 때 지우므로, 올릴 AAB가 그 자리에 있으면 먼저 옮긴다. 마지막 줄이 `ALL PASS`이고, 실패가 있으면 exit 1이다. CI에서는 실행하지 않는다.
 
 ## `GH_PAT` secret
 

@@ -7,7 +7,7 @@
   reports its certificate and the package and version of androidApp/build.gradle.kts.
 * verifyReleaseBundle refuses a bundle that is unsigned, signed with another key or changed after
   signing.
-* No password or alias appears in the output of any build, and git sees no new file.
+* No value of the four settings appears in the output of any build, and git sees no new file.
 
 The keys live in a temporary directory. The bundle at Gradle's output path, whoever built it, is
 replaced and at the end deleted, so that none signed with a throwaway key is uploaded by mistake. Needs JDK 17 or later
@@ -35,7 +35,7 @@ SETTINGS = ("LEAFDAM_UPLOAD_STORE_FILE", "LEAFDAM_UPLOAD_STORE_PASSWORD", "LEAFD
 STORE_FILE, STORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD = SETTINGS
 SIGNATURE_FILE = re.compile(r"META-INF/(MANIFEST\.MF|[^/]+\.(SF|RSA|DSA|EC))")
 checks = Checks()
-hidden = []  # every password and alias of this run
+hidden = set()  # every value given to a build of this run
 builds = {}  # case name: Build
 
 
@@ -47,7 +47,7 @@ class Build(typing.NamedTuple):
         return sorted(set(re.findall("Play bundle: .*", self.output)))
 
     def __str__(self):
-        """The exit code and what went wrong, without the passwords and aliases it may hold."""
+        """The exit code and what went wrong, without the given values it may hold."""
         wrong = re.search(r"\* What went wrong:\n(.*?)\n\* Try:", self.output, re.S)
         text = f"exit code {self.code}: {wrong.group(1) if wrong else self.output[-500:]}"
         for value in hidden:
@@ -58,6 +58,7 @@ class Build(typing.NamedTuple):
 def gradle(case, *arguments, key=None):
     """Runs Gradle with these upload key settings and no others."""
     print(f"BUILD {case}", flush=True)
+    hidden.update(value for value in (key or {}).values() if value.strip())
     environment = {name: value for name, value in os.environ.items() if name not in SETTINGS} | (key or {})
     # In its own session Ctrl-C does not reach Gradle. The daemon finishes a task of a cancelled build
     # and could write the bundle after main() deleted it, so the build ends first.
@@ -81,16 +82,14 @@ def jdk(tool, *arguments, key=None):
                           env=os.environ | (key or {}), capture_output=True, encoding="utf-8", errors="replace")
 
 
-def hide(kind):
-    """A random password or alias, noted for the leak check."""
-    hidden.append(f"{kind}-{secrets.token_hex(12)}")
-    return hidden[-1]
+def random_value(kind):
+    return f"{kind}-{secrets.token_hex(12)}"
 
 
 def make_key(path, store_type="PKCS12"):
     """A new keystore with one key, as the four settings. PKCS12 has no separate key password."""
-    key = {STORE_FILE: str(path), STORE_PASSWORD: hide("store"), KEY_ALIAS: hide("alias")}
-    key[KEY_PASSWORD] = key[STORE_PASSWORD] if store_type == "PKCS12" else hide("key")
+    key = {STORE_FILE: str(path), STORE_PASSWORD: random_value("store"), KEY_ALIAS: random_value("alias")}
+    key[KEY_PASSWORD] = key[STORE_PASSWORD] if store_type == "PKCS12" else random_value("key")
     done = jdk("keytool", "-genkeypair", "-keystore", str(path), "-storetype", store_type,
                "-storepass:env", STORE_PASSWORD, "-keypass:env", KEY_PASSWORD, "-alias", key[KEY_ALIAS],
                "-keyalg", "RSA", "-keysize", "2048", "-validity", "30", "-dname", "CN=Leafdam throwaway", key=key)
@@ -125,9 +124,9 @@ def rewrite(source, target, change):
     return target
 
 
-def check_refused(case, key, reason):
+def check_refused(case, key, reason, task="bundleRelease"):
     BUNDLE.unlink(missing_ok=True)
-    build = gradle(case, ":androidApp:bundleRelease", key=key)
+    build = gradle(case, f":androidApp:{task}", key=key)
     checks.check(f"{case}: the build fails with only this reason: {reason}",
                  build.code != 0 and build.reasons() == [f"Play bundle: {reason} See docs/release.md."], build)
     checks.check(f"{case}: no bundle", not BUNDLE.exists())
@@ -148,11 +147,14 @@ def check_wrong_keys(tmp, upload, split):
     not_opened = f"{STORE_FILE} is not a keystore that {STORE_PASSWORD} opens."
     check_refused("no such keystore", upload | {STORE_FILE: str(tmp / "missing.p12")}, no_path)
     check_refused("relative keystore path", upload | {STORE_FILE: relative}, no_path)
+    # Gradle's own path parser stops at this value with an error that shows it.
+    for task in ("bundleRelease", "verifyReleaseBundle"):
+        check_refused(f"malformed URI as keystore path, {task}", upload | {STORE_FILE: f"file:%{random_value('path')}"}, no_path, task)
     check_refused("text file as keystore", upload | {STORE_FILE: str(text)}, not_opened)
     check_refused("keystore of a type that the Android Gradle Plugin does not open", make_key(tmp / "other.jceks", "JCEKS"), not_opened)
-    check_refused("wrong store password", upload | {STORE_PASSWORD: hide("store")}, not_opened)
-    check_refused("unknown alias", upload | {KEY_ALIAS: hide("alias")}, f"{KEY_ALIAS} names no private key in the keystore.")
-    check_refused("wrong key password", split | {KEY_PASSWORD: hide("key")}, f"{KEY_PASSWORD} does not open the key.")
+    check_refused("wrong store password", upload | {STORE_PASSWORD: random_value("store")}, not_opened)
+    check_refused("unknown alias", upload | {KEY_ALIAS: random_value("alias")}, f"{KEY_ALIAS} names no private key in the keystore.")
+    check_refused("wrong key password", split | {KEY_PASSWORD: random_value("key")}, f"{KEY_PASSWORD} does not open the key.")
 
 
 def check_apks_without_key():
@@ -166,7 +168,7 @@ def check_apks_without_key():
 
 def check_apk_with_wrong_key(upload):
     """The Android Gradle Plugin's own error for this shows the alias, so the check has to come first."""
-    build = gradle("release APK with a wrong store password", ":androidApp:assembleRelease", key=upload | {STORE_PASSWORD: hide("store")})
+    build = gradle("release APK with a wrong store password", ":androidApp:assembleRelease", key=upload | {STORE_PASSWORD: random_value("store")})
     checks.check("release APK with a wrong store password: the build fails and names the setting",
                  build.code != 0 and any(STORE_PASSWORD in reason for reason in build.reasons()), build)
 
@@ -244,7 +246,7 @@ def main():
     finally:
         BUNDLE.unlink(missing_ok=True)
     leaks = [case for case, build in builds.items() if any(value in build.output for value in hidden)]
-    checks.check(f"no password or alias is in the output of the {len(builds)} builds", not leaks, leaks)
+    checks.check(f"no given value is in the output of the {len(builds)} builds", not leaks, leaks)
     after = git_status()
     checks.check("git status is the same as before", after == before, after)
     sys.exit(checks.finish())
