@@ -9,6 +9,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import app.leafdam.data.GrowthPhoto
 import app.leafdam.data.GrowthPhotos
 import app.leafdam.data.GrowthRecord
@@ -118,6 +119,7 @@ private fun LoadedGrowthForm(
     var copying by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     val busy = copying || saving
+    val memoFocus = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
     val snackbars = LocalSnackbars.current
 
@@ -154,6 +156,7 @@ private fun LoadedGrowthForm(
         val result = checkGrowth(day, memo, hasPhoto = photo != null, todayEpochDay = clock.todayEpochDay())
         dateError = result.dateError
         memoError = result.memoError
+        if (memoError != null) memoFocus.requestFocus()
         val input = result.input ?: return
         saving = true
         scope.launch {
@@ -216,7 +219,10 @@ private fun LoadedGrowthForm(
             }
         }
         AppCard {
-            LabeledField("메모", memo, "growth-memo", memoError, placeholder = "새 잎, 물 준 양처럼 남기고 싶은 것", singleLine = false, enabled = !saving) {
+            LabeledField(
+                "메모", memo, "growth-memo", memoError, placeholder = "새 잎, 물 준 양처럼 남기고 싶은 것", singleLine = false,
+                enabled = !saving, focus = memoFocus,
+            ) {
                 memo = it
                 memoError = null
             }

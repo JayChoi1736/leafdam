@@ -8,9 +8,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActionScope
 import androidx.compose.foundation.text.KeyboardActions
@@ -24,12 +28,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.contentType
@@ -47,6 +54,8 @@ import app.leafdam.resources.Res
 import app.leafdam.resources.leafdam_ic_close
 import app.leafdam.resources.leafdam_ic_eye
 import app.leafdam.resources.leafdam_ic_eye_off
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.take
 
 /**
  * A text field under its [label]. [error] is shown below it and read with it. The keyboard's action
@@ -89,7 +98,7 @@ internal fun LabeledField(
     }
     val plainText = keyboardType == KeyboardType.Text && !password
     val action: (KeyboardActionScope.() -> Unit)? = onImeAction?.let { run -> { run() } }
-    Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp)) {
+    Column(Modifier.fillMaxWidth().scrolledTo(error.takeIf { focused }, followKeyboard = true), Arrangement.spacedBy(6.dp)) {
         AppText(label, role = TextRole.Strong)
         BasicTextField(
             value = current,
@@ -153,6 +162,27 @@ internal fun LabeledField(
             AppText(helper, role = TextRole.Supporting)
         }
     }
+}
+
+/**
+ * Scrolls to what carries it when [news] appears or changes: an answer must not wait above the
+ * screen, nor an error behind the keyboard. With [followKeyboard] it does so again each time the
+ * keyboard moves; only for the field in use, or it would pull the page away from that field.
+ */
+@Composable
+internal fun Modifier.scrolledTo(news: String?, followKeyboard: Boolean = false): Modifier {
+    val view = remember { BringIntoViewRequester() }
+    val keyboard = WindowInsets.ime
+    val density = LocalDensity.current
+    LaunchedEffect(news) {
+        if (news == null) return@LaunchedEffect
+        val heights = snapshotFlow { keyboard.getBottom(density) }
+        (if (followKeyboard) heights else heights.take(1)).collectLatest {
+            withFrameNanos {} // until it is laid out
+            view.bringIntoView()
+        }
+    }
+    return bringIntoViewRequester(view)
 }
 
 /** Puts the cursor into the screen's first field when the screen opens, once; not again after a rotation. */

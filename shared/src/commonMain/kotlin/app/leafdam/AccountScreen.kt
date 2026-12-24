@@ -31,10 +31,12 @@ import app.leafdam.design.ButtonStyle
 import app.leafdam.design.LabeledField
 import app.leafdam.design.Lead
 import app.leafdam.design.LocalSnackbars
+import app.leafdam.design.MainActionBar
 import app.leafdam.design.Notice
 import app.leafdam.design.ScreenScaffold
 import app.leafdam.design.TextRole
 import app.leafdam.design.leaveGuard
+import app.leafdam.design.scrolledTo
 import app.leafdam.design.tagged
 import app.leafdam.resources.Res
 import app.leafdam.resources.leafdam_ic_info
@@ -205,9 +207,11 @@ internal fun AccountScreen(
         val input = parseCredentials(email, password)
         emailError = input.emailError
         passwordError = input.passwordError
-        val checked = input.email ?: return
-        if (!input.valid) return
-        run(tag, action) { call(checked, password) }
+        when {
+            input.email == null -> emailFocus.requestFocus()
+            !input.valid -> passwordFocus.requestFocus()
+            else -> run(tag, action) { call(input.email, password) }
+        }
     }
 
     // The account is read when the picker answers: whoever is signed in then is the one exported.
@@ -235,6 +239,15 @@ internal fun AccountScreen(
 
     fun signIn() = submit("sign-in", "로그인") { address, secret -> accounts.signIn(address, secret) }
 
+    fun withdraw() {
+        if (password.length < MIN_PASSWORD_LENGTH) {
+            passwordError = ERROR_PASSWORD
+            passwordFocus.requestFocus()
+        } else {
+            act("withdraw-confirm") { withdrawMessage(accounts.withdraw(password, null), signedIn?.email).also { password = "" } }
+        }
+    }
+
     val title = when (state) {
         AccountState.Loading, is AccountState.SignedIn -> "계정"
         is AccountState.Deleted -> "계정 삭제됨"
@@ -243,30 +256,41 @@ internal fun AccountScreen(
     }
     // An export writes on after the screen is closed; every other request would stop halfway.
     val leave = leaveGuard(changed = false, busy = busy && runningTag != "export", navigator::back)
-    ScreenScaffold(title, onBack = leave, loading = state == AccountState.Loading) {
+    // The button the password leads to; in the bar it stays above the keyboard.
+    val mainButton: (@Composable () -> Unit)? = when {
+        state == AccountState.SignedOut || reauth != null -> {
+            { AccountButton("로그인", "sign-in", runningTag, ButtonStyle.Filled) { signIn() } }
+        }
+        signedIn != null && withdrawing -> {
+            { AccountButton("비밀번호 확인 후 탈퇴", "withdraw-confirm", runningTag, ButtonStyle.Destructive) { withdraw() } }
+        }
+        else -> null
+    }
+    ScreenScaffold(
+        title,
+        onBack = leave,
+        loading = state == AccountState.Loading,
+        bottomBar = mainButton?.let { button -> { MainActionBar { button() } } },
+    ) {
         when (val current = state) {
             AccountState.Loading -> Unit
             is AccountState.SignedIn -> {
                 Lead(current.email ?: "이메일 없는 계정", if (current.offline) null else "로그인되어 있어요", titleTag = "account-email")
                 if (current.offline) Notice(MESSAGE_ACCOUNT_OFFLINE, Res.drawable.leafdam_ic_info, textTag = "account-offline")
-                message?.let { AppCard { AppText(it, Modifier.announced().tagged("account-message")) } }
+                message?.let { AppCard(Modifier.scrolledTo(it)) { AppText(it, Modifier.announced().tagged("account-message")) } }
                 val waiting = unsentWaiting
                 if (withdrawing) {
                     WithdrawSection(
                         password = password,
                         passwordError = passwordError,
+                        passwordFocus = passwordFocus,
                         runningTag = runningTag,
                         googleEnabled = google != null && accounts.config.googleEnabled,
                         onPassword = {
                             password = it
                             passwordError = null
                         },
-                        onPasswordConfirm = {
-                            passwordError = if (password.length >= MIN_PASSWORD_LENGTH) null else ERROR_PASSWORD
-                            if (passwordError == null) {
-                                act("withdraw-confirm") { withdrawMessage(accounts.withdraw(password, null), current.email).also { password = "" } }
-                            }
-                        },
+                        onPasswordConfirm = { withdraw() },
                         onGoogleConfirm = { act("withdraw-google") { withdrawMessage(accounts.withdraw(null, google), current.email) } },
                         onCancel = {
                             withdrawing = false
@@ -350,7 +374,7 @@ internal fun AccountScreen(
                 } else {
                     Notice(reauthMessage(reauth), Res.drawable.leafdam_ic_info, textTag = "reauth-message", problem = true)
                 }
-                message?.let { AppCard { AppText(it, Modifier.announced().tagged("account-message")) } }
+                message?.let { AppCard(Modifier.scrolledTo(it)) { AppText(it, Modifier.announced().tagged("account-message")) } }
                 AppCard {
                     LabeledField(
                         "이메일", email, "account-email-input", emailError, placeholder = "name@example.com",
@@ -367,7 +391,6 @@ internal fun AccountScreen(
                         password = it
                         passwordError = null
                     }
-                    AccountButton("로그인", "sign-in", runningTag, ButtonStyle.Filled) { signIn() }
                     if (reauth == null) {
                         AccountButton("이메일로 가입", "sign-up", runningTag, ButtonStyle.Outlined) {
                             submit("sign-up", "가입") { address, secret -> accounts.signUp(address, secret) }
@@ -413,12 +436,14 @@ private suspend fun unsentCount(unsent: UnsentChanges, userId: String): Int = tr
 
 /**
  * "계정 탈퇴" (docs/withdrawal.md): what is deleted and that it cannot be undone, then the
- * re-authentication that deletes the account: the password again, or the Google account.
+ * re-authentication that deletes the account: the password again, or the Google account. The button
+ * that goes with the password is in the screen's bar.
  */
 @Composable
 private fun WithdrawSection(
     password: String,
     passwordError: String?,
+    passwordFocus: FocusRequester,
     runningTag: String?,
     googleEnabled: Boolean,
     onPassword: (String) -> Unit,
@@ -432,9 +457,8 @@ private fun WithdrawSection(
         AppText(if (googleEnabled) WITHDRAW_REAUTH_GOOGLE else WITHDRAW_REAUTH, Modifier.tagged("withdraw-reauth"), TextRole.Supporting)
         LabeledField(
             "비밀번호", password, "withdraw-password", passwordError, onImeAction = onPasswordConfirm, password = true,
-            autofill = ContentType.Password, enabled = runningTag == null, onValueChange = onPassword,
+            autofill = ContentType.Password, enabled = runningTag == null, focus = passwordFocus, onValueChange = onPassword,
         )
-        AccountButton("비밀번호 확인 후 탈퇴", "withdraw-confirm", runningTag, ButtonStyle.Destructive, onPasswordConfirm)
         if (googleEnabled) AccountButton("Google 계정 확인 후 탈퇴", "withdraw-google", runningTag, ButtonStyle.Destructive, onGoogleConfirm)
         AccountButton("탈퇴하지 않기", "withdraw-cancel", runningTag, ButtonStyle.Filled, onCancel)
     }
