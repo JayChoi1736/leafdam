@@ -19,6 +19,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -89,33 +90,36 @@ internal fun SymptomScreen(
     }
     val loaded = produceState<Loaded?>(null, plantId, refreshKey) { value = Loaded(readRecords()) }.value ?: return
     val records = loaded.records
-    ScreenColumn {
-        if (records == null) {
-            Title("식물을 찾을 수 없어요")
-            BackButton("돌아가기", navigator, style = ButtonStyle.Filled)
-            return@ScreenColumn
-        }
-        val stage = check.stage
-        Title(if (stage is Stage.Review) "보내기 전에 확인해 주세요" else "증상 살펴보기")
-        AppText(records.plant.name, Modifier.testTag("symptom-plant"), TextRole.Strong)
-        TestServerNotice(chatGpt)
-        when {
-            stage is Stage.Sending -> {
-                AppText("ChatGPT가 답을 쓰고 있어요. 1~2분 걸릴 수 있으니 앱을 켜 둔 채 기다려 주세요.", Modifier.testTag("symptom-sending"))
-                ActionButton("그만두기", "symptom-cancel", style = ButtonStyle.Outlined) { check.cancel() }
+    val stage = check.stage
+    // Each step starts at its top: the consent screen with the question, the answer with its beginning.
+    key(stage::class.simpleName) {
+        ScreenColumn {
+            if (records == null) {
+                Title("식물을 찾을 수 없어요")
+                BackButton("돌아가기", navigator, style = ButtonStyle.Filled)
+                return@ScreenColumn
             }
-            stage is Stage.Answered -> Answered(check, stage.run, chatGpt, growth, photos, clock, today, navigator)
-            connection == Connection.Loading -> Unit
-            connection !is Connection.Connected -> {
-                (connection as? Connection.NotConnected)?.problem?.let { ProblemText(it) }
-                AppText(CHATGPT_ABOUT, Modifier.testTag("symptom-not-connected"))
-                AppText("지금은 ChatGPT가 연결되어 있지 않아요. 연결하기 전에는 아무것도 보내지 않아요.", role = TextRole.Supporting)
-                ActionButton("ChatGPT 연결하러 가기", "symptom-connect", style = ButtonStyle.Filled) { navigator.open(Screen.ChatGpt) }
+            Title(if (stage is Stage.Review) "보내기 전에 확인해 주세요" else "증상 살펴보기")
+            AppText(records.plant.name, Modifier.testTag("symptom-plant"), TextRole.Strong)
+            TestServerNotice(chatGpt)
+            when {
+                stage is Stage.Sending -> {
+                    AppText("ChatGPT가 답을 쓰고 있어요. 1~2분 걸릴 수 있으니 앱을 켜 둔 채 기다려 주세요.", Modifier.testTag("symptom-sending"))
+                    ActionButton("그만두기", "symptom-cancel", style = ButtonStyle.Outlined) { check.cancel() }
+                }
+                stage is Stage.Answered -> Answered(check, stage.run, chatGpt, growth, photos, clock, today, navigator)
+                connection == Connection.Loading -> Unit
+                connection !is Connection.Connected -> {
+                    (connection as? Connection.NotConnected)?.problem?.let { ProblemText(it) }
+                    AppText(CHATGPT_ABOUT, Modifier.testTag("symptom-not-connected"))
+                    AppText("지금은 ChatGPT가 연결되어 있지 않아요. 연결하기 전에는 아무것도 보내지 않아요.", role = TextRole.Supporting)
+                    ActionButton("ChatGPT 연결하러 가기", "symptom-connect", style = ButtonStyle.Filled) { navigator.open(Screen.ChatGpt) }
+                }
+                stage is Stage.Review -> Review(check, stage)
+                else -> Draft(check, chatGpt, records, photos, today)
             }
-            stage is Stage.Review -> Review(check, stage)
-            else -> Draft(check, chatGpt, records, photos, today)
+            BackButton("식물로 돌아가기", navigator)
         }
-        BackButton("식물로 돌아가기", navigator)
     }
 }
 
@@ -318,7 +322,7 @@ private fun QuestionField(value: String, error: String?, onValueChange: (String)
         else -> Dimens.hairline to colors.outline
     }
     Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-        AppText(QUESTION_LABEL, role = TextRole.Strong)
+        BasicText(QUESTION_LABEL, style = MaterialTheme.typography.labelLarge.copy(color = colors.onSurface))
         BasicTextField(
             value = value,
             onValueChange = onValueChange,

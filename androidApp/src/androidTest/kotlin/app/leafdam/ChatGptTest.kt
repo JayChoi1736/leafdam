@@ -16,6 +16,7 @@ import android.provider.MediaStore
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
@@ -23,8 +24,10 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
@@ -161,6 +164,19 @@ class ChatGptTest {
         compose.onNodeWithTag(tag).performScrollTo().performClick()
     }
 
+    /** Writes and closes the keyboard, which could otherwise slide over a button between the scroll and the tap. */
+    private fun type(tag: String, text: String) {
+        awaitTag(tag)
+        compose.onNodeWithTag(tag).performScrollTo().performTextReplacement(text)
+        val keyboard = WindowInsetsCompat.Type.ime()
+        scenario!!.onActivity { WindowCompat.getInsetsController(it.window, it.window.decorView).hide(keyboard) }
+        compose.waitUntil("the keyboard is closed", 10_000) {
+            var open = true
+            scenario!!.onActivity { open = ViewCompat.getRootWindowInsets(it.window.decorView)!!.isVisible(keyboard) }
+            !open
+        }
+    }
+
     private fun textOf(tag: String): String {
         awaitTag(tag)
         return compose.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode().config.getOrNull(SemanticsProperties.Text)!!.joinToString("")
@@ -169,8 +185,7 @@ class ChatGptTest {
     private fun openSymptom() {
         launch()
         tap("add-plant")
-        awaitTag("plant-name")
-        compose.onNodeWithTag("plant-name").performTextInput("몬스테라")
+        type("plant-name", "몬스테라")
         tap("save")
         tap("plant-item-1")
         tap("open-symptom")
@@ -240,10 +255,7 @@ class ChatGptTest {
     private fun screenText() = compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.Text), useUnmergedTree = true).fetchSemanticsNodes()
         .joinToString("\n") { it.config[SemanticsProperties.Text].joinToString("") }
 
-    private fun write(question: String) {
-        awaitTag("symptom-question")
-        compose.onNodeWithTag("symptom-question").performScrollTo().performTextReplacement(question)
-    }
+    private fun write(question: String) = type("symptom-question", question)
 
     private fun growthRecords() = runBlocking { GrowthRepository(LeafdamEnvironment.database(context)).recordsFor(1) }
 
@@ -295,13 +307,14 @@ class ChatGptTest {
         awaitTag("symptom-photo-4")
         assertFalse("no sixth photo", shown("symptom-add-photo"))
         write(ASKED)
-        compose.onNodeWithTag("symptom-light").performScrollTo().performTextInput("남향 창가")
-        compose.onNodeWithTag("symptom-soil").performScrollTo().performTextInput("비밀 흙")
+        type("symptom-light", "남향 창가")
+        type("symptom-soil", "비밀 흙")
 
         tap("symptom-review")
+        assertEquals("the question is the first thing listed", ASKED, textOf("symptom-send-0"))
+        compose.onNodeWithTag("symptom-send-0").assertIsDisplayed() // without scrolling back up from the button
         tap("symptom-off-soil")
         awaitTag("symptom-on-soil")
-        assertEquals("the question is the first thing listed", ASKED, textOf("symptom-send-0"))
         screenText().let { listed ->
             assertTrue(listed, "식물 이름 빼기" in listed)
             assertFalse("the question has no switch", "궁금한 점 빼기" in listed)
@@ -309,6 +322,7 @@ class ChatGptTest {
         assertEquals("nothing goes out before the consent", 0, fake.questions.size)
         tap("symptom-send")
         assertTrue(textOf("symptom-answer").startsWith("사진 5장을 봤어요."))
+        compose.onNodeWithTag("symptom-asked").assertIsDisplayed()
         assertEquals("AI 참고 의견이며 틀릴 수 있어요.", textOf("symptom-reference"))
 
         val sent = fake.questions.single()
