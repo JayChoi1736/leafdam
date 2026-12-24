@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.pm.ApplicationInfo
 import androidx.test.platform.app.InstrumentationRegistry
 import app.leafdam.auth.SECRET_STORE_DIR
+import app.leafdam.chatgpt.CHATGPT_STORE_DIR
 import app.leafdam.data.LEAFDAM_DATABASE_FILE
 import java.io.File
 import org.junit.Assert.assertEquals
@@ -48,6 +49,7 @@ class BackupRulesTest {
         "kept growth photo" to File(context.filesDir, "growth-photos/photo-1"),
         "session store" to File(context.filesDir, "$SECRET_STORE_DIR/session.bin"),
         "re-auth marker" to File(context.filesDir, "$SECRET_STORE_DIR/reauth.bin"),
+        "ChatGPT tokens" to File(context.filesDir, "$CHATGPT_STORE_DIR/guest/session.bin"),
         "session DataStore" to File(context.filesDir, "datastore/session.preferences_pb"),
         "token SharedPreferences" to File(context.dataDir, "shared_prefs/session.xml"),
         "reminder state" to File(context.dataDir, "shared_prefs/${WateringReminders.PREFS_NAME}.xml"),

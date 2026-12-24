@@ -17,6 +17,8 @@ import app.leafdam.auth.AuthProblem
 import app.leafdam.auth.ReauthAccount
 import app.leafdam.auth.SECRET_STORE_DIR
 import app.leafdam.auth.ServerConfig
+import app.leafdam.chatgpt.CHATGPT_STORE_DIR
+import app.leafdam.chatgpt.Endpoints
 import app.leafdam.data.AccountPartitions
 import app.leafdam.data.AndroidGrowthPhotos
 import app.leafdam.data.GrowthPhoto
@@ -25,6 +27,7 @@ import app.leafdam.data.GrowthSaveResult
 import app.leafdam.data.LEAFDAM_DATABASE_FILE
 import app.leafdam.data.Partition
 import app.leafdam.data.UnsentChanges
+import app.leafdam.fake.FakeOpenAi
 import app.leafdam.ui.MESSAGE_DELETED_FILES_LEFT
 import app.leafdam.ui.MESSAGE_SIGNED_OUT
 import app.leafdam.ui.NOTE_SIGN_OUT_ANYWAY
@@ -417,6 +420,52 @@ class AccountSwitchTest {
         signIn(EMAIL_B)
         assertHomeShows(1)
         assertEquals(listOf<String?>("Bearer ${jwt(USER_A)}"), deletions.toList())
+    }
+
+    /** docs/chatgpt-symptom.md: the ChatGPT connection belongs to one account and goes with it. */
+    @Test
+    fun withdrawingDeletesTheChatGptConnectionOfThatAccountOnly() {
+        val fake = FakeOpenAi()
+        val browser = FakeBrowser(fake.url)
+        val servers = LeafdamEnvironment.openAi
+        val store = File(context.filesDir, CHATGPT_STORE_DIR)
+        LeafdamEnvironment.closeChatGpts()
+        LeafdamEnvironment.openAi = Endpoints.fake(fake.url)
+        InstrumentationRegistry.getInstrumentation().addMonitor(browser)
+        fun sessions() = store.walkTopDown().count { it.isFile && "session" in it.name }
+        try {
+            launch()
+            signIn(EMAIL_A)
+            tap("open-account")
+            tap("open-chatgpt")
+            tap("chatgpt-sign-in")
+            awaitTag("chatgpt-account")
+            tap("back")
+            tap("back")
+            signOut()
+            assertEquals("signing out keeps A's connection for A", 1, sessions())
+
+            signIn(EMAIL_B)
+            tap("open-account")
+            tap("open-chatgpt")
+            awaitTag("chatgpt-sign-in") // B is not connected
+            tap("chatgpt-sign-in")
+            awaitTag("chatgpt-account")
+            assertEquals(2, sessions())
+            tap("back")
+            tap("withdraw-open")
+            type("withdraw-password", "local-only-pw")
+            tap("withdraw-confirm")
+            awaitText("account-deleted", deletedMessage(ReauthAccount(USER_B, EMAIL_B)))
+            compose.waitUntil(20_000) { sessions() == 1 }
+        } finally {
+            InstrumentationRegistry.getInstrumentation().removeMonitor(browser)
+            scenario?.close()
+            LeafdamEnvironment.closeChatGpts()
+            LeafdamEnvironment.openAi = servers
+            store.deleteRecursively()
+            fake.close()
+        }
     }
 
     /**
