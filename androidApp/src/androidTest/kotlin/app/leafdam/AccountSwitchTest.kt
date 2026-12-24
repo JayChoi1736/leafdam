@@ -5,6 +5,9 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import app.leafdam.auth.AuthProblem
@@ -450,6 +453,27 @@ class AccountSwitchTest {
         signIn(EMAIL_B)
         assertPlantsShown(1)
         assertEquals(listOf<String?>("Bearer ${jwt(USER_A)}"), deletions.toList())
+    }
+
+    /** On a narrow phone with large text, too: the warning is long, and the button that acts must not slip under the keyboard. */
+    @Test
+    fun withdrawingKeepsThePasswordAndItsButtonAboveTheKeyboard() = onSmallScreen {
+        launch()
+        signIn(EMAIL_A)
+        compose.openAccount()
+        compose.tap("withdraw-open")
+        compose.node("withdraw-password").performClick()
+        compose.awaitAboveKeyboard(scenario!!, "withdraw-password", "withdraw-confirm")
+        compose.onNodeWithTag("withdraw-password").performTextInput("12345")
+        compose.onNodeWithTag("withdraw-password").performImeAction()
+        compose.awaitAboveKeyboard(scenario!!, "withdraw-password", "withdraw-password-error", "withdraw-confirm")
+
+        compose.type("withdraw-password", WRONG_PASSWORD)
+        compose.tap("withdraw-confirm")
+        compose.awaitText("account-message", withdrawProblemMessage(AuthProblem.WrongCredentials, EMAIL_A))
+        compose.awaitWhole("account-message")
+        assertEquals(emptyList<String?>(), deletions.toList())
+        scenario!!.close()
     }
 
     /**
