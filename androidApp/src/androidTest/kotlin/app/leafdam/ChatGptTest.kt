@@ -156,7 +156,9 @@ class ChatGptTest {
         atDeath.deleteRecursively()
     }
 
-    private fun shown(tag: String) = compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+    /** A paused activity shows nothing: it pauses for a moment when the app brings itself back from the browser. */
+    private fun shown(tag: String) =
+        compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
 
     private fun awaitTag(tag: String) = compose.waitUntil("a node tagged '$tag'", 30_000) { shown(tag) }
 
