@@ -152,25 +152,52 @@ class SymptomTest {
             "과습이 확실해요.", "과습이 확실합니다.", "분명히 과습이에요.", "확실한 과습이에요.", "과습이 틀림없어요.", "과습이 틀림 없습니다.",
             "명백한 과습입니다.", "100% 과습이에요.", "100퍼센트 과습이에요.", "과습이라고 확신해요.", "의심할 여지 없이 과습이에요.",
             "과습이에요.", "원인은 과습입니다.", "물을 자주 줬기 때문이에요.", "뿌리 썩음이 원인이에요.", "분명히 과습이니 물을 주지 않는 게 좋아요.",
+            // No word of certainty, and no word that a list could know.
+            "잎이 노래진 이유는 물을 너무 자주 준 데 있습니다.", "흙이 과하게 젖어 뿌리가 썩었습니다.", "뿌리가 숨을 못 쉬고 있어요.", "창가의 찬 바람에 잎이 얼었다.",
+            "빛이 모자라 줄기가 길어집니다.", "응애의 짓이죠.", "뿌리 부패 진행 중", "The roots are rotten.",
+            // A fact next to careful words.
+            "뿌리가 썩었고 잎이 노랗게 보여요.", "뿌리가 썩어서 잎이 노랗게 보여요.", "과습으로 잎이 노랗게 보여요.", "뿌리가 썩었으니 물을 줄여 보세요.", "과습이라 회복이 어려울 수 있어요.",
+            "응애가 붙어 있어 주변 식물로 옮을지도 몰라요.", "총채벌레 피해는 다른 화분으로 번질 수 있어요.", "탄저병에 걸린 잎은 잘라 내는 편이 좋아요.", "썩은 뿌리를 잘라 내세요.",
+            "사진을 보면 과습임을 알 수 있어요.", "과습이에요, 물을 줄이면 나아질 수 있어요.", "과습: 잎이 노랗게 보여요.", "뿌리가 썩었다고 볼 수 있어요.",
         )
-        for (text in certain) assertEquals("(단정하는 문장이라 숨김)" to listOf(Note.CERTAINTY_HIDDEN), summaryOf(text), text)
+        for (text in certain) assertEquals("(가능성으로 말하지 않아 숨김)" to listOf(Note.NOT_CAREFUL_HIDDEN), summaryOf(text), text)
         assertEquals(
-            "잎이 노랗게 보여요. (단정하는 문장이라 숨김) 물을 미뤄 보세요." to listOf(Note.CERTAINTY_HIDDEN),
+            "잎이 노랗게 보여요. (가능성으로 말하지 않아 숨김) 물을 미뤄 보세요." to listOf(Note.NOT_CAREFUL_HIDDEN),
             summaryOf("잎이 노랗게 보여요. 과습이 확실해요. 과습이에요. 물을 미뤄 보세요."),
         )
+        // Without a space after the full stop, in a numbered line, and with a harmless sentence around it.
+        assertEquals("(가능성으로 말하지 않아 숨김) 잎이 노랗게 보여요.", summaryOf("뿌리가 썩었어요.잎이 노랗게 보여요.").first)
+        assertEquals("(가능성으로 말하지 않아 숨김)", summaryOf("1. 뿌리가 썩었어요.").first)
+        assertEquals("1. 잎이 노랗게 보여요." to emptyList(), summaryOf("1. 잎이 노랗게 보여요."))
         val careful = listOf(
-            "확실한 원인은 알 수 없어요.", "사진만으로는 확실히 알 수 없어요.", "원인이 분명하지 않아요.", "100% 확신할 수는 없어요.", "과습이라고 단정하기 어려워요.",
-            "과습일 수 있어요.", "과습 때문일 수 있어요.", "원인은 과습으로 보여요.", "가능한 원인은 과습이에요.", "과습은 아니에요.", "경계가 분명한 갈색 반점이 보여요.",
-            "마지막으로 물을 준 날은 1월 10일이에요.", "건강한 새잎이에요.",
+            "확실한 원인은 알 수 없어요.", "사진만으로는 확실히 알 수 없어요.", "원인이 분명하지 않아요.", "100% 확신할 수는 없어요.", "과습이라고 단정하기 어려워요.", "사진이 흐려서 모르겠어요.",
+            "과습일 수 있어요.", "과습 때문일 수 있어요.", "원인은 과습으로 보여요.", "과습은 아닐 수 있어요.", "경계가 분명한 갈색 반점이 보여요.",
+            "물을 너무 자주 줬을 가능성이 있어요.", "뿌리가 썩었을 수 있어요.", "벌레가 있을지도 몰라요.", "건강해 보여요.", "흙이 젖어 있는 것 같아요.",
+            // What the photos and the records say.
+            "사진 1에서 아래 잎이 노랗게 보여요.", "잎 뒷면은 보이지 않아요.", "마지막으로 물을 준 날은 1월 10일이에요.", "2027-01-05에 물을 줬어요.",
+            "최근 14일 동안 물을 5번 줬어요.", "비료를 준 기록이 없어요.", "물주기 간격이 짧아 보여요.", "잎이 처졌다고 메모에 적혀 있어요.",
+            // What to look at, to do and to send.
+            "흙이 젖어 있는지 만져 보세요.", "벌레가 있는지 확인해 주세요.", "흙이 마르면 물을 주세요.", "썩은 뿌리가 있으면 잘라 내세요.",
+            "뿌리 색을 확인해 볼까요?", "흙 만져 보기", "잎 뒷면 사진", "노란 잎",
         )
         for (text in careful) assertEquals(text to emptyList(), summaryOf(text), text)
+    }
+
+    @Test
+    fun aCauseIsANameAndNeverASentence() {
+        fun shown(name: String) = readAnswer("""{"verdict":"problem_suspected","summary":"잎이 처져 보여요.","causes":[{"name":"$name","confidence":"high"}]}""")!!.causes.single().name
+        for (name in listOf("과습", "빛 부족", "비료 과다", "뿌리 썩음", "물을 너무 자주 줌", "과습일 수 있어요.")) assertEquals(name, shown(name))
+        for (name in listOf("과습이에요", "뿌리가 썩었음", "과습 확진", "원인은 과습", "물을 자주 줘서 뿌리가 썩었다", "과습임", "과습입니다. 물을 줄이세요.")) {
+            assertFalse(name in shown(name), name)
+        }
     }
 
     @Test
     fun hiddenWordsReachNeitherTheReportNorASavedRecord() {
         val bad = "과습이 확실해요."
         val dose = "코니도를 1000배로 뿌리세요."
-        for (words in listOf(bad, dose)) {
+        val unknown = listOf("잎이 노래진 이유는 물을 너무 자주 준 데 있습니다.", "흙이 과하게 젖어 뿌리가 썩었습니다.")
+        for (words in unknown + bad + dose) {
             val answer = readAnswer(
                 """{"verdict":"problem_suspected","summary":"$words","causes":[{"name":"$words","confidence":"high","evidence_from_photos":["$words"],
                 "evidence_from_records":["$words"]}],"check_next":["$words"],"do_now":["$words"],"missing":["$words"]}""",
@@ -182,7 +209,7 @@ class SymptomTest {
                 memoOf(answer, question.model, 1),
                 report(Device("1", "p", "s"), emptyList(), listOf(Run(question, 1.0, Run.Result.Answered(Reply(answer, null, true))))),
             )
-            for (text in texts) for (word in listOf("확실해요", "코니도", "1000배")) assertFalse(word in text, text)
+            for (text in texts) for (word in listOf("확실해요", "코니도", "1000배", "이유는", "썩었습니다")) assertFalse(word in text, text)
         }
     }
 
@@ -214,7 +241,9 @@ class SymptomTest {
         assertTrue(short.length <= MAX_GROWTH_MEMO_LENGTH)
         for (part in listOf("사진 3장 중 첫 장", "문제가 의심돼요", "과습 (확신 정도: 낮음)", "지금 할 일: 물 미루기", "줄였어요")) assertTrue(part in short, part)
         val long = memoOf(answer("노란 잎").copy(summary = "가".repeat(3000)), model, 1)
-        assertEquals(MAX_GROWTH_MEMO_LENGTH, long.length)
+        assertTrue(long.length <= MAX_GROWTH_MEMO_LENGTH)
+        assertFalse("가가" in long, "a sentence is never cut in the middle")
+        assertTrue("과습 (확신 정도: 낮음)" in long)
     }
 
     @Test

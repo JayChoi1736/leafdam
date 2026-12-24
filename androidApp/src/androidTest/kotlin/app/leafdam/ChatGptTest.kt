@@ -457,15 +457,16 @@ class ChatGptTest {
         fake.mode = Mode.CERTAIN_WORDS
         tap("symptom-again-0")
         tap("symptom-send")
-        assertEquals("아래 잎이 노랗게 보여요. (단정하는 문장이라 숨김)", textOf("symptom-answer-0-summary"))
-        awaitTag("symptom-answer-0-note-CERTAINTY_HIDDEN")
+        assertEquals("아래 잎이 노랗게 보여요. (가능성으로 말하지 않아 숨김)", textOf("symptom-answer-0-summary"))
+        awaitTag("symptom-answer-0-note-NOT_CAREFUL_HIDDEN")
         awaitTag("symptom-answer-0-note-PESTICIDE_HIDDEN")
         tap("symptom-save-0")
         awaitTag("symptom-saved-0")
         val saved = runBlocking { GrowthRepository(LeafdamEnvironment.database(context)).recordsFor(1) }.single().memo
         for (text in listOf(screenText(), copiedReport(), saved)) {
-            assertTrue(text, "(단정하는 문장이라 숨김)" in text)
-            for (bad in listOf(FakeOpenAi.UNSAFE_WORDS, "2ml")) assertFalse(text, bad in text)
+            assertTrue(text, "(가능성으로 말하지 않아 숨김)" in text)
+            for (bad in listOf("확실해요", "이유는", "썩었습니다", "2ml")) assertFalse(text, bad in text)
+            for (careful in listOf("아래 잎이 노랗게 보여요.", "가능한 원인 1", "과습", "흙이 젖어 있는지 만져 보세요.")) assertTrue(text, careful in text)
         }
     }
 

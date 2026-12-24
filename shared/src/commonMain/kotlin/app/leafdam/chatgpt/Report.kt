@@ -79,7 +79,10 @@ fun Answer.asText(): String = buildString {
 /** The first words of a growth record saved from an answer. [factsOf] knows such records by them. */
 const val SAVED_ANSWER_MARK = "[AI 참고, 진단 아님]"
 
-/** The memo of a saved answer: the whole answer, or its main points when a growth record cannot hold it. */
+/**
+ * The memo of a saved answer: the whole answer, or its main points when a growth record cannot hold it. Only whole lines
+ * are left out: "썩었을 수 있어요" cut in the middle would read as a fact.
+ */
 fun memoOf(answer: Answer, model: Model, photoCount: Int): String {
     val head = buildString {
         appendLine("$SAVED_ANSWER_MARK 증상 살펴보기 · ${model.name}")
@@ -87,12 +90,11 @@ fun memoOf(answer: Answer, model: Model, photoCount: Int): String {
     }
     val whole = head + answer.asText()
     if (whole.length <= MAX_GROWTH_MEMO_LENGTH) return whole
-    val short = buildString {
-        appendLine("판단: ${answer.verdict.label}")
-        appendLine(answer.summary)
-        answer.causes.forEachIndexed { index, cause -> appendLine("가능한 원인 ${index + 1}: ${cause.name} (확신 정도: ${cause.confidence.label})") }
-        answer.doNow.forEach { appendLine("지금 할 일: $it") }
-    }
-    val end = "\n(기록에 다 담지 못해 줄였어요.)"
-    return (head + short).trimEnd().take(MAX_GROWTH_MEMO_LENGTH - end.length - 1) + "…" + end
+    val end = "(기록에 다 담지 못해 줄였어요.)"
+    val short = StringBuilder(head)
+    val points = listOf("판단: ${answer.verdict.label}", answer.summary) +
+        answer.causes.mapIndexed { index, cause -> "가능한 원인 ${index + 1}: ${cause.name} (확신 정도: ${cause.confidence.label})" } +
+        answer.doNow.map { "지금 할 일: $it" }
+    points.forEach { if (short.length + it.length + 1 + end.length <= MAX_GROWTH_MEMO_LENGTH) short.appendLine(it) }
+    return short.append(end).toString()
 }

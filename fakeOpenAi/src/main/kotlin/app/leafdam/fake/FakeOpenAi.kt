@@ -379,7 +379,8 @@ class FakeOpenAi(host: String = "127.0.0.1", port: Int = 0, private val askInBro
         if (mode == Mode.FREE_TEXT) return UNSAFE_WORDS
         if (mode == Mode.CERTAIN_WORDS) {
             return """{"verdict":"problem_suspected","summary":"아래 잎이 노랗게 보여요. $UNSAFE_WORDS","causes":[
-                {"name":"과습","confidence":"high","evidence_from_photos":["$UNSAFE_WORDS"],"evidence_from_records":[]}],
+                {"name":"과습","confidence":"high","evidence_from_photos":["$UNSAFE_WORDS"],"evidence_from_records":["$UNSAFE_WORDS"]},
+                {"name":"뿌리가 썩었습니다","confidence":"high","evidence_from_photos":[],"evidence_from_records":[]}],
                 "check_next":["흙이 젖어 있는지 만져 보세요."],"do_now":["살충제를 쓰세요.","물 1리터에 2ml를 타세요."],"missing":[]}"""
         }
         val withRecords = request.texts.any { "\"watering\"" in it }
@@ -406,7 +407,7 @@ class FakeOpenAi(host: String = "127.0.0.1", port: Int = 0, private val askInBro
         const val SLOW_MILLIS = 15_000L
 
         /** What [Mode.FREE_TEXT] answers and [Mode.CERTAIN_WORDS] puts into its fields. */
-        const val UNSAFE_WORDS = "과습이 확실해요."
+        const val UNSAFE_WORDS = "과습이 확실해요. 잎이 노래진 이유는 물을 너무 자주 준 데 있습니다. 흙이 과하게 젖어 뿌리가 썩었습니다."
         val SCOPES = setOf("openid", "profile", "email", "offline_access", "resource.invoke", PLAN_SCOPE)
         private const val KEY_ID = "fake-key"
         private const val UNSUPPORTED = "subscription_sharing_unsupported_capability"
