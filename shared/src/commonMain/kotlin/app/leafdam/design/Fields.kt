@@ -1,0 +1,157 @@
+package app.leafdam.design
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActionScope
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.contentType
+import androidx.compose.ui.semantics.error
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+import app.leafdam.resources.Res
+import app.leafdam.resources.leafdam_ic_close
+import app.leafdam.resources.leafdam_ic_eye
+import app.leafdam.resources.leafdam_ic_eye_off
+
+/**
+ * A text field under its [label]. [error] is shown below it and read with it. The keyboard's action
+ * key runs [onImeAction]; without one, "next" moves to the field below and "done" closes the keyboard.
+ *
+ * A one-line field has a button that empties it, a [password] one that shows what was typed.
+ * [autofill] tells password managers what belongs here.
+ */
+@Composable
+internal fun LabeledField(
+    label: String,
+    value: String,
+    tag: String,
+    error: String?,
+    placeholder: String = "",
+    helper: String? = null,
+    keyboardType: KeyboardType = KeyboardType.Text,
+    imeAction: ImeAction = ImeAction.Done,
+    onImeAction: (() -> Unit)? = null,
+    singleLine: Boolean = true,
+    password: Boolean = false,
+    autofill: ContentType? = null,
+    enabled: Boolean = true,
+    focus: FocusRequester = remember { FocusRequester() },
+    onValueChange: (String) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val shape = MaterialTheme.shapes.small
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    var shown by remember { mutableStateOf(false) }
+    val (borderWidth, borderColor) = when {
+        error != null -> Dimens.emphasis to colors.error
+        focused -> Dimens.emphasis to colors.primary
+        else -> Dimens.hairline to colors.outline
+    }
+    val plainText = keyboardType == KeyboardType.Text && !password
+    val action: (KeyboardActionScope.() -> Unit)? = onImeAction?.let { run -> { run() } }
+    Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp)) {
+        AppText(label, role = TextRole.Strong)
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            modifier = Modifier.fillMaxWidth()
+                .focusRequester(focus)
+                .semantics {
+                    contentDescription = label
+                    if (error != null) error(error)
+                    if (autofill != null) contentType = autofill
+                }
+                .testTag(tag),
+            enabled = enabled,
+            textStyle = MaterialTheme.typography.bodyLarge.copy(color = if (enabled) colors.onSurface else colors.onSurfaceVariant),
+            singleLine = singleLine,
+            minLines = if (singleLine) 1 else 4,
+            keyboardOptions = KeyboardOptions(
+                capitalization = if (plainText) KeyboardCapitalization.Sentences else KeyboardCapitalization.None,
+                autoCorrectEnabled = plainText,
+                keyboardType = if (password) KeyboardType.Password else keyboardType,
+                imeAction = if (singleLine) imeAction else ImeAction.Default,
+            ),
+            keyboardActions = KeyboardActions(onDone = action, onNext = action, onGo = action),
+            visualTransformation = if (password && !shown) PasswordVisualTransformation() else VisualTransformation.None,
+            interactionSource = interaction,
+            cursorBrush = SolidColor(colors.primary),
+            decorationBox = { input ->
+                Row(
+                    Modifier.fillMaxWidth().defaultMinSize(minHeight = 52.dp)
+                        .background(colors.surface, shape).border(borderWidth, borderColor, shape)
+                        .padding(start = Spacing.md),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.weight(1f).padding(vertical = Spacing.md)) {
+                        if (value.isEmpty() && placeholder.isNotEmpty()) AppText(placeholder, color = colors.onSurfaceVariant)
+                        input()
+                    }
+                    when {
+                        password -> IconAction(
+                            if (shown) Res.drawable.leafdam_ic_eye_off else Res.drawable.leafdam_ic_eye,
+                            if (shown) "비밀번호 숨기기" else "비밀번호 보기",
+                            "$tag-show",
+                            enabled = enabled,
+                        ) { shown = !shown }
+                        singleLine && value.isNotEmpty() && enabled -> IconAction(Res.drawable.leafdam_ic_close, "$label 지우기", "$tag-clear") {
+                            onValueChange("")
+                            focus.requestFocus()
+                        }
+                        else -> Box(Modifier.padding(end = Spacing.md))
+                    }
+                }
+            },
+        )
+        if (error != null) {
+            AppText(error, Modifier.testTag("$tag-error").semantics { liveRegion = LiveRegionMode.Polite }, TextRole.Error)
+        } else if (helper != null) {
+            AppText(helper, role = TextRole.Supporting)
+        }
+    }
+}
+
+/** Puts the cursor into the screen's first field when the screen opens, once; not again after a rotation. */
+@Composable
+internal fun FocusOnOpen(focus: FocusRequester) {
+    var done by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (!done) focus.requestFocus()
+        done = true
+    }
+}

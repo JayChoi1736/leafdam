@@ -1,0 +1,17 @@
+<?xml version='1.0' encoding='utf-8'?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="240dp" android:height="160dp" android:viewportWidth="240" android:viewportHeight="160">
+    <path android:fillColor="#E5ECCE" android:pathData="M42 126V86C42 50 70 24 110 24H131C169 24 198 52 198 86V126Z" />
+    <path android:fillColor="#D8E2BC" android:pathData="M42 116H198V126H42Z" />
+    <path android:fillColor="#C5D7AF" android:pathData="M192 133C192 135.209 159.317 137 119 137C78.6832 137 46 135.209 46 133C46 130.791 78.6832 129 119 129C159.317 129 192 130.791 192 133Z" />
+    <path android:fillColor="#E9C77C" android:pathData="M68 58H71V77H68ZM60 66H79V69H60ZM182 91H185V102H182ZM178 95H189V98H178Z" />
+    <path android:fillColor="#164739" android:pathData="M124 110C126 85 126 66 120 52L124 51C131 68 131 86 129 110ZM126 100C136 80 148 70 158 65L160 68C145 76 138 88 131 101Z" />
+    <path android:fillColor="#08764A" android:pathData="M126 75C106 72 96 58 98 41C116 39 130 53 126 75Z" />
+    <path android:fillColor="#3D9259" android:pathData="M128 68C127 51 138 37 155 34C158 49 150 62 128 68Z" />
+    <path android:fillColor="#5BA962" android:pathData="M143 80C149 64 163 58 179 61C177 75 165 84 143 80Z" />
+    <path android:fillColor="#A6CC76" android:pathData="M130 68C135 56 145 43 152 39C146 47 138 56 132 67ZM124 72C115 60 107 51 101 45C111 50 121 61 125 69Z" />
+    <path android:fillColor="#709E92" android:pathData="M101 106H157L150 127Q149 133 144 133H115Q110 133 108 128Z" />
+    <path android:fillColor="#4B7D70" android:pathData="M137 111H156L150 127Q149 133 144 133H135Z" />
+    <path android:fillColor="#AEC8AD" android:pathData="M99 104H159L157 111H101Z" />
+    <path android:fillColor="#08764A" android:pathData="M101 110C101 119.941 92.9411 128 83 128C73.0589 128 65 119.941 65 110C65 100.059 73.0589 92 83 92C92.9411 92 101 100.059 101 110Z" />
+    <path android:fillColor="#EAF4D6" android:pathData="M73 110L75 107L81 112L90 102L93 105L81 117Z" />
+</vector>
