@@ -73,7 +73,8 @@ android {
         // Without the whole key the release APK stays unsigned and checkUploadKey stops the Play bundle.
         if (uploadKeySettings.size == UploadKey.entries.size) {
             create("upload") {
-                storeFile = file(uploadKeySettings.getValue(UploadKey.LEAFDAM_UPLOAD_STORE_FILE))
+                // Not file(): it parses URIs, and its error for a malformed one shows the value.
+                storeFile = File(uploadKeySettings.getValue(UploadKey.LEAFDAM_UPLOAD_STORE_FILE))
                 storePassword = uploadKeySettings.getValue(UploadKey.LEAFDAM_UPLOAD_STORE_PASSWORD)
                 keyAlias = uploadKeySettings.getValue(UploadKey.LEAFDAM_UPLOAD_KEY_ALIAS)
                 keyPassword = uploadKeySettings.getValue(UploadKey.LEAFDAM_UPLOAD_KEY_PASSWORD)
