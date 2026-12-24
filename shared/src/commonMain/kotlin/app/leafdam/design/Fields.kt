@@ -24,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -94,14 +95,22 @@ internal fun LabeledField(
     var typed by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
     val current = if (typed.text == value) typed else TextFieldValue(value, TextRange(value.length))
     SideEffect { typed = current }
-    // The page follows the cursor while text is typed and while the keyboard opens under it. Not when the
-    // window comes back from a sheet or the photo picker: what was chosen there is what to look at then.
+    var edits by remember { mutableIntStateOf(0) }
+    fun edit(next: TextFieldValue) {
+        val changed = next.text != typed.text
+        if (changed || next.selection != typed.selection) edits++
+        typed = next
+        if (changed) onValueChange(next.text)
+    }
+    // The page follows the cursor while the user types or moves it and while the keyboard opens under it.
+    // Not when the window comes back from a sheet or the photo picker, nor when the screen changes the text
+    // itself, as after a refused password: what was chosen or answered is what to look at then.
     val text = remember { BringIntoViewRequester() }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     val density = LocalDensity.current
     val keyboard = WindowInsets.ime
     val window = LocalWindowInfo.current
-    LaunchedEffect(focused, typed.text, typed.selection) {
+    LaunchedEffect(focused, edits) {
         if (!focused) return@LaunchedEffect
         var highest = -1
         snapshotFlow { if (window.isWindowFocused) keyboard.getBottom(density) else null }.takeWhile { it != null }.collectLatest { height ->
@@ -124,11 +133,7 @@ internal fun LabeledField(
         AppText(label, role = TextRole.Strong)
         BasicTextField(
             value = current,
-            onValueChange = { next ->
-                val changed = next.text != typed.text
-                typed = next
-                if (changed) onValueChange(next.text)
-            },
+            onValueChange = ::edit,
             modifier = Modifier.fillMaxWidth()
                 .focusRequester(focus)
                 .semantics {
@@ -171,7 +176,7 @@ internal fun LabeledField(
                             enabled = enabled,
                         ) { shown = !shown }
                         singleLine && value.isNotEmpty() && enabled -> IconAction(Res.drawable.leafdam_ic_close, "$label 지우기", "$tag-clear") {
-                            onValueChange("")
+                            edit(TextFieldValue())
                             focus.requestFocus()
                         }
                         else -> Box(Modifier.padding(end = Spacing.md))
