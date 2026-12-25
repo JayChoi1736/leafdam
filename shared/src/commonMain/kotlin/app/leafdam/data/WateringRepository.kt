@@ -259,6 +259,9 @@ class WateringRepository(private val database: LeafdamDatabase) {
         return latest.takeIf { editRefusal(it) == null }
     }
 
+    /** Whether an event that is not canceled, of any kind and plant, was recorded on [epochDay] (WD-2). */
+    suspend fun recordedOn(epochDay: Long): Boolean = dao.hasActiveOn(epochDay)
+
     /** Watering history of [plantId], every kind, canceled ones included, oldest first by instant. */
     suspend fun historyFor(plantId: Long): List<WateringEvent> = dao.getForPlant(plantId).map { it.toEvent() }
 
