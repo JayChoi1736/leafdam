@@ -21,17 +21,17 @@ fun kindLabel(kind: WateringEventKind): String = when (kind) {
     WateringEventKind.SKIPPED -> "건너뛰기"
 }
 
-private fun closedText(plantName: String, kind: WateringEventKind): String = when (kind) {
-    WateringEventKind.COMPLETED -> "${plantName}에 물을 줬어요."
-    WateringEventKind.SNOOZED -> "${plantName}의 물주기를 미뤘어요."
-    WateringEventKind.SKIPPED -> "${plantName}의 물주기를 건너뛰었어요."
+private fun closedText(kind: WateringEventKind): String = when (kind) {
+    WateringEventKind.COMPLETED -> "물주기 완료"
+    WateringEventKind.SNOOZED -> "물주기 미룸"
+    WateringEventKind.SKIPPED -> "물주기 건너뜀"
 }
 
 fun nextWateringText(dueEpochDay: Long, today: Today): String = "다음 물주기는 ${dateText(dueEpochDay, today.epochDay)}이에요."
 
-/** Shown after watering, postponing or skipping [plantName] on 오늘. */
+/** Shown after watering, postponing or skipping [plantName] on 오늘; short, as it stands over the page: "몬스테라 물주기 완료 · 다음 1월 15일". */
 fun closeMessage(plantName: String, result: CloseResult, today: Today): String = when (result) {
-    is CloseResult.Closed -> "${closedText(plantName, result.event.kind)} ${nextWateringText(result.nextDueEpochDay, today)}"
+    is CloseResult.Closed -> "${shortName(plantName)} ${closedText(result.event.kind)} · 다음 ${dateText(result.nextDueEpochDay, today.epochDay)}"
     CloseResult.AlreadyClosed -> MESSAGE_ALREADY_CLOSED
     CloseResult.NotDueYet -> MESSAGE_NOT_DUE_YET
     CloseResult.NoSchedule -> MESSAGE_NO_SCHEDULE

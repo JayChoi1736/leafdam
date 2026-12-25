@@ -31,7 +31,6 @@ import app.leafdam.data.WateringEvent
 import app.leafdam.data.WateringEventKind
 import app.leafdam.data.WateringRepository
 import app.leafdam.schedule.recordedDateAt
-
 import app.leafdam.ui.MESSAGE_SIGNED_OUT
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -349,7 +348,7 @@ class AccountExportScreenTest {
             compose.openBackup()
             compose.tap("export") // no answer set: the real picker opens, in Downloads, with the suggested name
             saveInTheSystemPicker()
-            compose.awaitBackupResult("백업 파일을 저장했어요", "식물 1개와 사진 0장이 들어 있어요.")
+            compose.awaitBackupResult("백업 파일을 저장했어요", "식물 1개가 들어 있어요.")
 
             val entries = ZipInputStream(shell("cat $saved").inputStream()).use { zip ->
                 generateSequence { zip.nextEntry }.map { it.name to zip.readBytes() }.toList()

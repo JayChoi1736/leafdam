@@ -80,8 +80,9 @@ class SettingsPagesTest {
         assertEquals("다른 기기와 기록을 맞춰요", syncLine(SyncOverview(unsent = null, checks = listOf(pick))))
     }
 
+    /** Lines cut to fit a page of text are put together again, short ones stay, and what heads a section is told apart. */
     @Test
-    fun aLicenceTextIsPutBackIntoParagraphsWithItsShortLinesKept() {
+    fun aLicenceTextIsPutBackIntoSectionsWithItsShortLinesKept() {
         val text = """
             |   Copyright 2026 Someone
             |   https://example.com
@@ -90,16 +91,29 @@ class SettingsPagesTest {
             |   not use this file except in compliance.
             |
             |
-            |   END
+            |-----------------------------------------------------------
+            |SIL OPEN FONT LICENSE
+            |-----------------------------------------------------------
             |
+            |   2. Grant of Copyright License. Subject to the terms and conditions of
+            |      this License, each Contributor grants You a license.
+            |
+            |PERMISSION & CONDITIONS
+            |Permission is hereby granted, free of charge.
         """.trimMargin()
         assertEquals(
             listOf(
-                "Copyright 2026 Someone\nhttps://example.com",
-                "Licensed under the Apache License, Version 2.0 (the \"License\"); you may not use this file except in compliance.",
-                "END",
+                LicensePart.Body("Copyright 2026 Someone\nhttps://example.com"),
+                LicensePart.Body("Licensed under the Apache License, Version 2.0 (the \"License\"); you may not use this file except in compliance."),
+                LicensePart.Rule,
+                LicensePart.Heading("SIL OPEN FONT LICENSE"),
+                LicensePart.Rule,
+                LicensePart.Heading("2. Grant of Copyright License."),
+                LicensePart.Body("Subject to the terms and conditions of this License, each Contributor grants You a license."),
+                LicensePart.Heading("PERMISSION & CONDITIONS"),
+                LicensePart.Body("Permission is hereby granted, free of charge."),
             ),
-            paragraphsOf(text),
+            licensePartsOf(text),
         )
     }
 }

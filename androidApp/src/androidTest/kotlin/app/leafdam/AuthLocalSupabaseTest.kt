@@ -17,9 +17,9 @@ import app.leafdam.auth.ServerConfig
 import app.leafdam.data.AccountPartitions
 import app.leafdam.data.LEAFDAM_DATABASE_FILE
 import app.leafdam.data.Partition
+import app.leafdam.ui.MESSAGE_CONFIRMATION_SENT
 import app.leafdam.ui.MESSAGE_SIGNED_OUT
 import app.leafdam.ui.authProblemMessage
-import app.leafdam.ui.confirmationSentMessage
 import app.leafdam.ui.reauthMessage
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.postgrest
@@ -110,7 +110,8 @@ class AuthLocalSupabaseTest {
         compose.typeAccount(email, password)
         compose.tap("mode-sign-up")
         compose.tap("sign-up")
-        compose.awaitText("account-message", confirmationSentMessage(email), WAIT)
+        compose.awaitText("account-message", MESSAGE_CONFIRMATION_SENT, WAIT)
+        compose.awaitText("account-message-email", email, WAIT)
         compose.tap("go-sign-in")
 
         // Before the mail is confirmed the server refuses the sign-in.
@@ -238,6 +239,7 @@ class AuthLocalSupabaseTest {
         restart()
         val account = ReauthAccount(userId, email)
         compose.awaitText("reauth-notice", reauthMessage(account), WAIT)
+        compose.awaitText("reauth-notice-email", email, WAIT)
         awaitOnPlants("plant-item-1")
 
         compose.openTab(Tab.TODAY)
@@ -252,7 +254,7 @@ class AuthLocalSupabaseTest {
         confirmFromMail(otherEmail)
         compose.typeAccount(otherEmail, password)
         compose.tap("sign-in")
-        compose.awaitText("account-message", authProblemMessage(AuthProblem.OtherAccount, "로그인", account), WAIT)
+        compose.awaitText("account-message", authProblemMessage(AuthProblem.OtherAccount, "로그인"), WAIT)
         compose.onNodeWithTag("reauth-message").assertTextEquals(reauthMessage(account))
         compose.onNodeWithTag("sign-out").assertDoesNotExist()
         assertNull("the other account's session is never stored", storedSession())

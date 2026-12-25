@@ -191,7 +191,7 @@ class SyncConflictTest {
 
     private fun assertNoTag(tag: String) = assertFalse(tag, compose.isShown(tag))
 
-    private fun note(memo: String) = listOf("날짜", "1월 10일 (일)", "메모", memo)
+    private fun memo(memo: String) = listOf("메모", memo)
 
     private fun signInAndOpenThePlant() {
         scenario = ActivityScenario.launch(MainActivity::class.java)
@@ -239,7 +239,7 @@ class SyncConflictTest {
         assertEquals("물 500ml", serverRow("growth_records", NOTE).getString("memo"))
         val sent = writes.size
 
-        // The comparison shows both whole values, and leaving it picks nothing.
+        // The comparison shows both values of what differs, and leaving it picks nothing.
         compose.tap("open-conflicts")
         compose.awaitText("conflict-text", "메모가 두 기기에서 다르게 바뀌었어요.")
         compose.tap("take-theirs")
@@ -250,7 +250,7 @@ class SyncConflictTest {
 
         // The user takes the other device's.
         compose.tap("open-conflicts")
-        compose.awaitConflict(mine = note("물 300ml"), theirs = note("물 500ml"))
+        compose.awaitConflict(mine = memo("물 300ml"), theirs = memo("물 500ml"))
         compose.settleConflict("take-theirs")
         compose.awaitText("detail-name", "몬스테라")
         compose.awaitText("growth-0", "물 500ml")
@@ -292,7 +292,7 @@ class SyncConflictTest {
         compose.awaitText("sync-detail-plant", syncLabel(SyncState.CONFLICT))
         compose.tap("open-conflicts")
         compose.awaitText("conflict-text", "장소가 두 기기에서 다르게 바뀌었어요. 이 기기에는 장소가 비어 있어요.")
-        compose.awaitConflict(mine = listOf("이름", "몬스테라", "장소", EMPTY_VALUE), theirs = listOf("이름", "몬스테라", "장소", EMPTY_VALUE))
+        compose.awaitConflict(mine = listOf("장소", EMPTY_VALUE), theirs = listOf("장소", EMPTY_VALUE))
         compose.awaitTag("conflict-mine-empty")
         assertNoTag("conflict-theirs-empty")
         compose.settleConflict("keep-mine")
@@ -308,7 +308,7 @@ class SyncConflictTest {
         compose.awaitText("sync-growth-0", syncLabel(SyncState.CONFLICT))
         compose.tap("open-conflicts")
         compose.awaitText("conflict-text", "메모가 두 기기에서 다르게 바뀌었어요. 다른 기기에는 메모가 비어 있어요.")
-        compose.awaitConflict(mine = note("메모 없음"), theirs = note(EMPTY_VALUE))
+        compose.awaitConflict(mine = memo("메모 없음"), theirs = memo(EMPTY_VALUE))
         compose.awaitTag("conflict-theirs-empty")
         assertNoTag("conflict-mine-empty")
         compose.settleConflict("keep-mine")
@@ -331,7 +331,7 @@ class SyncConflictTest {
         // The question says what is lost; 다시 비교하기 and the system's back leave both sides as they are.
         compose.tap("open-conflicts")
         compose.awaitText("conflict-title", "다른 기기에서 기록을 지웠어요")
-        compose.awaitConflict(mine = note("물 300ml"), theirs = listOf("성장 기록", "삭제됨"))
+        compose.awaitConflict(mine = listOf("날짜", "1월 10일 (일)") + memo("물 300ml"), theirs = listOf("성장 기록", "삭제됨"))
         compose.settleConflict("deletion-delete")
         compose.awaitText("deletion-question", "이 기록과 연결된 사진이 모든 기기에서 지워져요.")
         compose.tap("dismiss-deletion")
@@ -420,11 +420,12 @@ class SyncConflictTest {
         compose.openTab(Tab.TODAY)
         compose.awaitText("today-conflicts", "몬스테라의 기록이 다른 기기에서도 바뀌었어요.")
         compose.tap("today-open-conflicts")
-        compose.awaitConflict(mine = note("물 300ml"), theirs = note("물 500ml"))
+        compose.awaitConflict(mine = memo("물 300ml"), theirs = memo("물 500ml"))
         compose.settleConflict("take-theirs")
         compose.awaitTag("today-date")
         compose.awaitGone("today-conflicts")
     }
+
 
     @Test
     fun aPickThatCannotBeSavedSaysSoInSightAndCanBeMadeAgain() = onSmallScreen {
@@ -463,7 +464,7 @@ class SyncConflictTest {
         signInAndOpenThePlant()
         fun changeItElsewhereAndDeleteItHere(at: String) {
             changeElsewhere("care_events", WATERED_B, "corrected_at", at)
-            compose.tap("open-repeated-watering")
+            compose.tap("open-repeated")
             compose.tap("delete-repeat-0")
             compose.tap("confirm-delete-repeat")
             compose.awaitGone("same-day-0")
@@ -481,7 +482,7 @@ class SyncConflictTest {
         val sent = writes.size
         compose.settleConflict("deletion-keep")
         compose.awaitGone("open-conflicts")
-        compose.awaitTag("open-repeated-watering") // both completions are there again
+        compose.awaitTag("open-repeated") // both completions are there again
         assertEquals(sent, writes.size)
         assertTrue("the server keeps it", serverRow("care_events", WATERED_B).isNull("deleted_at"))
 
@@ -495,7 +496,7 @@ class SyncConflictTest {
         compose.waitUntil(10_000) { !serverRow("care_events", WATERED_B).isNull("deleted_at") }
         assertTrue("the other one stays", serverRow("care_events", WATERED_A).isNull("deleted_at"))
         compose.awaitText("detail-next-due", "1월 19일")
-        assertNoTag("open-repeated-watering")
+        assertNoTag("open-repeated")
     }
 
     @Test

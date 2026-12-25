@@ -204,8 +204,7 @@ internal fun ScheduleFields(draft: ScheduleDraft, choices: IntervalChoices, toda
     }
     if (pickingDay) {
         CalendarSheet(
-            NEXT_DAY,
-            choices.label,
+            "다음 ${choices.label} 날짜",
             draft.nextDue,
             nextCareDays(today.epochDay, choices.maxDays),
             today.epochDay,

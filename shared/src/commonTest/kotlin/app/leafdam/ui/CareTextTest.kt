@@ -34,7 +34,7 @@ class CareTextTest {
     @Test
     fun whatTheAppSaysAfterTappingDone() {
         assertEquals(
-            "산세베리아를 분갈이했어요. 다음 분갈이 예정일은 2월 10일이에요.",
+            "산세베리아 분갈이 완료 · 다음 2월 10일",
             careCloseMessage("산세베리아", CareType.REPOTTING, CareCloseResult.Closed(done, jan12 + 29), today),
         )
         assertEquals(
@@ -42,8 +42,13 @@ class CareTextTest {
             careCloseMessage("몬스테라", CareType.FERTILIZING, CareCloseResult.NotDueYet, today),
         )
         assertEquals(
-            "몬스테라에 비료를 줬어요. 다음 비료 예정일은 2월 10일이에요.",
+            "몬스테라 비료 완료 · 다음 2월 10일",
             careCloseMessage("몬스테라", CareType.FERTILIZING, CareCloseResult.Closed(done, jan12 + 29), today),
+        )
+        assertEquals(
+            "거실 창가에 둔 아주 큰… 비료 완료 · 다음 2028년 1월 12일",
+            careCloseMessage("거실 창가에 둔 아주 큰 떡갈고무나무", CareType.FERTILIZING, CareCloseResult.Closed(done, jan12 + 365), today),
+            "a long name leaves room for the date",
         )
         assertEquals(MESSAGE_ALREADY_CLOSED, careCloseMessage("몬스테라", CareType.REPOTTING, CareCloseResult.AlreadyClosed, today))
         assertEquals(
@@ -63,7 +68,7 @@ class CareTextTest {
         assertEquals("1월 12일에 비료 완료가 2건 기록됐어요.", careSameDayNotice(day, today))
         assertEquals(
             "1월 12일 오전 8시 10분에 남긴 비료 완료 1건을 지워요. 같은 날 다른 완료 기록은 남고 다음 비료 날짜는 그대로예요. 다른 기기에서도 지워져요.",
-            careSameDayDeleteQuestion(day, today),
+            careSameDayDeleteQuestion(day, today, onlyHere = false),
         )
         assertEquals(
             "1월 12일에 분갈이 완료가 3건 기록됐어요.",
@@ -75,7 +80,9 @@ class CareTextTest {
     fun conflictScreenShowsCareRecordsWhole() {
         val schedule = RecordValues.CareScheduleValues(CareType.REPOTTING, 365, jan12)
         assertEquals("분갈이 일정", conflictRecordLabel(schedule))
-        assertEquals(listOf(RecordField("주기", "365일마다"), RecordField("다음 분갈이", "1월 12일 (화)")), recordFields(schedule, today))
+        assertEquals(listOf(RecordField("주기", "1년마다"), RecordField("다음 분갈이", "1월 12일 (화)")), recordFields(schedule, today))
+        val fertilizing = RecordValues.CareScheduleValues(CareType.FERTILIZING, 365, jan12)
+        assertEquals(RecordField("주기", "365일마다"), recordFields(fertilizing, today).first(), "only repotting is counted in years")
         val record = RecordValues.CareCompletionValues(done)
         assertEquals("비료 기록", conflictRecordLabel(record))
         assertEquals(listOf("날짜", "기록", "상태"), recordFields(record, today).map { it.label })
@@ -84,16 +91,16 @@ class CareTextTest {
     @Test
     fun plantDeletionNamesEveryKindOfRecord() {
         assertEquals("식물과 일정, 돌봄 기록, 성장 기록과 사진이 모든 기기에서 지워져요. 되돌릴 수 없어요.", PLANT_DELETE_LOSS)
-        assertEquals("몬스테라를 삭제할까요?", plantDeleteQuestion("몬스테라"))
-        assertEquals("선인장을 삭제할까요?", plantDeleteQuestion("선인장"))
-        assertEquals("Monstera을(를) 삭제할까요?", plantDeleteQuestion("Monstera"))
+        assertEquals("이 기기에서 식물과 일정, 돌봄·성장 기록, 사진이 지워져요. 되돌릴 수 없어요.", PLANT_DELETE_LOSS_HERE)
+        assertEquals("“몬스테라” 삭제할까요?", plantDeleteQuestion("몬스테라"))
+        assertEquals("“Monstera” 삭제할까요?", plantDeleteQuestion("Monstera"))
     }
 
     @Test
     fun eachScheduleHasItsOwnIntervalsAndLimit() {
         assertEquals(IntervalChoices("물주기", listOf(7, 14, 30), 365), WATERING_INTERVALS)
         assertEquals(IntervalChoices("비료", listOf(14, 30, 60), 365), careIntervals(CareType.FERTILIZING))
-        assertEquals(IntervalChoices("분갈이", listOf(180, 365, 730), 1095), careIntervals(CareType.REPOTTING))
+        assertEquals(IntervalChoices("분갈이", listOf(180, 365, 730), 1095, inYears = true), careIntervals(CareType.REPOTTING))
         val repot = CareType.REPOTTING.maxIntervalDays
         assertEquals(ScheduleInput(1095, jan12 + 1095), checkSchedule(1095, jan12 + 1095, null, jan12, repot).input)
         assertEquals(ScheduleInputResult(null, ERROR_INTERVAL, ERROR_NEXT_DAY_RANGE), checkSchedule(1096, jan12 + 1096, null, jan12, repot))

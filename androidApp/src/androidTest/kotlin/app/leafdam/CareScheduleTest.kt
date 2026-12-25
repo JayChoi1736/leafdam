@@ -124,7 +124,7 @@ class CareScheduleTest {
         compose.awaitGone("interval-sheet")
         compose.pickDay("schedule-next-day", day("2027-01-15"))
         compose.submitSchedule()
-        assertCare("repotting", "1095일마다", "다음 분갈이 1월 15일 · 3일 뒤")
+        assertCare("repotting", "3년마다", "다음 분갈이 1월 15일 · 3일 뒤")
         compose.node("detail-no-schedule").assertIsDisplayed() // watering stays unset
 
         // Today: the fertilizing only; watering has nothing to do.
@@ -135,8 +135,8 @@ class CareScheduleTest {
 
         // 완료: recorded, the next one 30 days from today, gone from today's list.
         compose.tap("care-done-fertilizing-1")
-        compose.awaitText("snackbar", "비료를 줬어요")
-        compose.node("snackbar").assertTextEquals("몬스테라에 비료를 줬어요. 다음 비료 예정일은 2월 11일이에요.")
+        compose.awaitText("snackbar", "비료 완료")
+        compose.node("snackbar").assertTextEquals("몬스테라 비료 완료 · 다음 2월 11일")
         compose.node("snackbar-action").assertTextEquals("되돌리기")
         compose.awaitGone("today-care-fertilizing-1")
 
@@ -160,7 +160,7 @@ class CareScheduleTest {
         compose.tap("cancel-care-fertilizing")
         compose.tap("confirm-care-cancel")
         compose.awaitText("care-history-0", "취소됨")
-        compose.node("care-history-0").assertTextEquals("1월 12일 (화)", "비료 줌", "취소됨")
+        compose.node("care-history-0").assertTextEquals("1월 12일 (화)", "비료 취소", "‘비료 줌’ 기록을 취소했어요", "취소됨")
         compose.tap("history-kind-fertilizing")
         compose.awaitGone("cancel-care-fertilizing")
         compose.tap("back")
@@ -175,15 +175,15 @@ class CareScheduleTest {
         compose.node("today-care-fertilizing-1").assertTextContains("비료 1월 12일 예정").assertTextContains("3일 지남")
         compose.node("today-care-repotting-1").assertTextContains("오늘 분갈이")
         compose.tap("care-done-repotting-1")
-        compose.awaitText("snackbar", "몬스테라를 분갈이했어요. 다음 분갈이 예정일은 2030년 1월 14일이에요.")
+        compose.awaitText("snackbar", "몬스테라 분갈이 완료 · 다음 2030년 1월 14일")
         compose.awaitGone("today-care-repotting-1")
         compose.node("today-care-fertilizing-1").assertIsDisplayed()
 
         restart()
         compose.openPlant(1)
-        assertCare("repotting", "1095일마다", "다음 분갈이 2030년 1월 14일 · 1095일 뒤")
+        assertCare("repotting", "3년마다", "다음 분갈이 2030년 1월 14일 · 1095일 뒤")
         compose.openHistory()
         compose.node("care-history-0").assertTextEquals("1월 15일 (금)", "분갈이함", "다음 분갈이는 2030년 1월 14일 (월)")
-        compose.node("care-history-1").assertTextEquals("1월 12일 (화)", "비료 줌", "취소됨")
+        compose.node("care-history-1").assertTextEquals("1월 12일 (화)", "비료 취소", "‘비료 줌’ 기록을 취소했어요", "취소됨")
     }
 }

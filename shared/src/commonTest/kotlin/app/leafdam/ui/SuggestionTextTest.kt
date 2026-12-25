@@ -38,7 +38,7 @@ class SuggestionTextTest {
         assertEquals("1월 12일 (화) → 1월 14일 (목)", nextDueChange(watering, jan12).drawn)
         assertEquals("이전 1월 12일 (화), 변경 후 1월 14일 (목)", nextDueChange(watering, jan12).spoken)
         assertEquals("30일마다 → 60일마다", intervalChange(suggestion(ScheduleKind.FERTILIZING, SuggestionBasis.WinterFertilizing, 30, 60)).drawn)
-        assertEquals("365일마다 → 274일마다", intervalChange(suggestion(ScheduleKind.REPOTTING, SuggestionBasis.CompactedSoil, 365, 274)).drawn)
+        assertEquals("1년마다 → 274일마다", intervalChange(suggestion(ScheduleKind.REPOTTING, SuggestionBasis.CompactedSoil, 365, 274)).drawn)
         assertEquals("2027년 1월 12일 (화) → 2027년 1월 14일 (목)", nextDueChange(watering, jan12 - 30).drawn, "another year is named")
     }
 
@@ -76,7 +76,7 @@ class SuggestionTextTest {
         )
         val repotting = suggestion(ScheduleKind.REPOTTING, SuggestionBasis.LateCompletions(listOf(1200, 1300), 25), 100, 1095)
         assertEquals(
-            "최근 분갈이 기록 세 번 사이의 간격은 1200일과 1300일이었어요. 둘 다 정해 둔 100일보다 25일 이상 길어요. 실제로 돌보는 간격에 맞춰 1095일로 늘려 보세요.",
+            "최근 분갈이 기록 세 번 사이의 간격은 1200일과 1300일이었어요. 둘 다 정해 둔 100일보다 25일 이상 길어요. 실제로 돌보는 간격에 맞춰 3년으로 늘려 보세요.",
             suggestionReason(repotting),
         )
     }
@@ -109,6 +109,7 @@ class SuggestionTextTest {
             listOf("물주기 일정이 먼저 바뀌었어요", "비료 일정이 먼저 바뀌었어요", "분갈이 일정이 먼저 바뀌었어요"),
             ScheduleKind.entries.map(::suggestionStaleTitle),
         )
-        assertEquals("비료는 60일마다 · 다음은 1월 14일 (목)", scheduleNow(ScheduleKind.FERTILIZING, 60, jan12 + 2, jan12))
+        assertEquals("60일마다 · 1월 14일 (목)", scheduleNow(ScheduleKind.FERTILIZING, 60, jan12 + 2, jan12))
+        assertEquals("2년마다 · 1월 14일 (목)", scheduleNow(ScheduleKind.REPOTTING, 730, jan12 + 2, jan12))
     }
 }

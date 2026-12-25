@@ -12,14 +12,22 @@ import kotlinx.datetime.yearMonth
 
 private const val WEEKDAYS = "월화수목금토일"
 
-data class IntervalChoices(val label: String, val presets: List<Int>, val maxDays: Int)
+/** [inYears]: whole years are called years, as nobody thinks of repotting in 730 days. */
+data class IntervalChoices(val label: String, val presets: List<Int>, val maxDays: Int, val inYears: Boolean = false)
 
 val WATERING_INTERVALS = IntervalChoices("물주기", listOf(7, 14, 30), MAX_SCHEDULE_DAYS)
 
 fun careIntervals(type: CareType): IntervalChoices = when (type) {
     CareType.FERTILIZING -> IntervalChoices(careLabel(type), listOf(14, 30, 60), type.maxIntervalDays)
-    CareType.REPOTTING -> IntervalChoices(careLabel(type), listOf(180, 365, 730), type.maxIntervalDays)
+    CareType.REPOTTING -> IntervalChoices(careLabel(type), listOf(180, 365, 730), type.maxIntervalDays, inYears = true)
 }
+
+private const val YEAR_DAYS = 365
+
+private fun wholeYears(days: Int, inYears: Boolean): Int? = (days / YEAR_DAYS).takeIf { inYears && days > 0 && days % YEAR_DAYS == 0 }
+
+/** "7일"; with [inYears] a whole number of years is "2년". */
+fun intervalName(days: Int, inYears: Boolean): String = wholeYears(days, inYears)?.let { "${it}년" } ?: "${days}일"
 
 val CALENDAR_WEEKDAYS = listOf("일", "월", "화", "수", "목", "금", "토")
 
@@ -61,6 +69,13 @@ fun nextCareDays(todayEpochDay: Long, maxDays: Int) = DayRange(todayEpochDay, to
 
 fun growthDays(todayEpochDay: Long) = DayRange(LocalDate(1, 1, 1).toEpochDays(), todayEpochDay)
 
+/** Why some days of a calendar cannot be picked. */
+fun rangeHint(range: DayRange, todayEpochDay: Long): String? = when (todayEpochDay) {
+    range.first -> "오늘부터 날짜를 고를 수 있어요"
+    range.last -> "오늘까지 날짜를 고를 수 있어요"
+    else -> null
+}
+
 data class QuickDay(val label: String, val epochDay: Long)
 
 fun nextCareQuickDays(todayEpochDay: Long) =
@@ -94,9 +109,9 @@ class CalendarMonths(range: DayRange, shown: Long) {
 /** The empty places before the first of the month in a week that starts on Sunday. */
 fun YearMonth.blanksBeforeFirstDay(): Int = firstDay.dayOfWeek.isoDayNumber % 7
 
-/** What an interval and a next day mean together: "7일마다 · 다음은 1월 12일 (화)". */
-fun intervalSummary(intervalDays: Int?, nextDueEpochDay: Long?, todayEpochDay: Long): String = when {
-    intervalDays == null -> "주기를 골라 주세요."
-    nextDueEpochDay == null -> "${intervalDays}일마다"
-    else -> "${intervalDays}일마다 · 다음은 ${dayLabel(nextDueEpochDay, todayEpochDay)}"
+/** What an interval and a next day mean together: "7일마다 · 다음은 1월 12일 (화)"; [inYears] "2년(730일)마다". */
+fun intervalSummary(intervalDays: Int?, nextDueEpochDay: Long?, todayEpochDay: Long, inYears: Boolean = false): String {
+    if (intervalDays == null) return "주기를 골라 주세요."
+    val every = (wholeYears(intervalDays, inYears)?.let { "${it}년(${intervalDays}일)" } ?: "${intervalDays}일") + "마다"
+    return if (nextDueEpochDay == null) every else "$every · 다음은 ${dayLabel(nextDueEpochDay, todayEpochDay)}"
 }

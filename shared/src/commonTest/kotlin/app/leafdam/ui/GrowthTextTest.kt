@@ -44,6 +44,13 @@ class GrowthTextTest {
     }
 
     @Test
+    fun aMemoIsCountedOnlyNearItsLimitAndLikeTheLimitWithoutTheSpacesAroundIt() {
+        assertNull(memoCount("가".repeat(MAX_GROWTH_MEMO_LENGTH - 201)))
+        assertEquals("1,800/2,000", memoCount("가".repeat(1800)))
+        assertEquals("2,001/2,000", memoCount("  " + "가".repeat(2001) + "\n"))
+    }
+
+    @Test
     fun bothErrorsAreReportedTogether() {
         val result = checkGrowth(today + 1, "", hasPhoto = false, todayEpochDay = today)
         assertEquals(GrowthInputResult(null, ERROR_GROWTH_FUTURE, ERROR_GROWTH_EMPTY), result)

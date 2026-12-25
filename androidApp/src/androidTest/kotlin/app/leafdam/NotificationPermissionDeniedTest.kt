@@ -9,10 +9,8 @@ import android.content.pm.PackageManager
 import android.provider.Settings
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
-import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
-import androidx.compose.ui.test.onNodeWithText
 import androidx.test.core.app.ActivityScenario
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
@@ -74,8 +72,8 @@ class NotificationPermissionDeniedTest {
     /** N-1: today's list shows the plant, and the notice about the reminders. */
     private fun assertPlantAndNoticeOnToday() {
         compose.awaitTag("notifications-blocked", 20_000)
-        compose.onNodeWithText(TITLE_NOTIFICATIONS_BLOCKED).assertIsDisplayed()
-        compose.node("notifications-blocked").assertTextEquals(MESSAGE_NOTIFICATIONS_BLOCKED)
+        compose.node("notifications-blocked").assertIsDisplayed()
+        assertEquals(listOf(TITLE_NOTIFICATIONS_BLOCKED), compose.textsOf("notifications-blocked"))
         compose.node("today-item-1").assertTextContains("몬스테라")
     }
 
@@ -102,7 +100,7 @@ class NotificationPermissionDeniedTest {
         compose.awaitText("detail-next-due", "오늘 물주기", 20_000)
         assertFalse(WateringReminders.canPost(context))
 
-        // N-1: the plant is on today's list, with the notice and the way to the settings above it.
+        // N-1: the plant is on today's list, with the notice and the way to the settings below it.
         compose.openTab(Tab.TODAY)
         assertPlantAndNoticeOnToday()
         val settings = Instrumentation.ActivityMonitor(

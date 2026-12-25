@@ -17,6 +17,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
@@ -746,6 +747,10 @@ class ChangeQueue(
     private val dao = database.syncDao()
     private val sending = Mutex()
 
+    private val photoUnderWay = MutableStateFlow<String?>(null)
+
+    override val sendingPhoto: StateFlow<String?> get() = photoUnderWay
+
     /** What a photo's change does before its request: go on, skip to the next change, or stop this round. */
     private enum class Step { GO, NEXT, STOP }
 
@@ -772,6 +777,14 @@ class ChangeQueue(
      * still wait.
      */
     suspend fun send(userId: String, early: Boolean): Int = sending.withLock {
+        try {
+            sendRound(userId, early)
+        } finally {
+            photoUnderWay.value = null
+        }
+    }
+
+    private suspend fun sendRound(userId: String, early: Boolean): Int {
         val tried = mutableSetOf<Long>()
         val remade = mutableSetOf<Long>()
         while (true) {
@@ -782,6 +795,7 @@ class ChangeQueue(
             } ?: break
             tried += item.seq
             if (server.sessionUserId() != userId) break
+            photoUnderWay.value = item.localId.takeIf { item.table == SyncTable.PHOTOS.stored }
             if (item.table == SyncTable.PHOTOS.stored) {
                 when (photoStep(item)) {
                     Step.GO -> Unit
@@ -821,7 +835,7 @@ class ChangeQueue(
                 }
             }
         }
-        dao.countRows(userId)
+        return dao.countRows(userId)
     }
 
     /**

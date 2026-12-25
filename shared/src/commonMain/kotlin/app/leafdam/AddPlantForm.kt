@@ -1,6 +1,8 @@
 package app.leafdam
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -37,6 +39,7 @@ import app.leafdam.design.LocalSnackbars
 import app.leafdam.design.MainActionBar
 import app.leafdam.design.Motion
 import app.leafdam.design.ScreenScaffold
+import app.leafdam.design.Spacing
 import app.leafdam.design.StepProgress
 import app.leafdam.design.TextRole
 import app.leafdam.design.WhileOnTop
@@ -212,17 +215,21 @@ internal fun AddPlantForm(
                 AddStep.WATERING -> StepPage(
                     page, "물 주는 날을 정해요", "지금 정하기 어렵다면 나중에 추가해도 돼요.", ::back,
                     button = {
-                        val busy = saving && withSchedule
-                        ActionButton(if (busy) "저장 중" else "식물과 일정 추가", "save", it, ButtonStyle.Filled, enabled = !saving, busy = busy) {
-                            submit(scheduled = true)
+                        // Both ways to finish stay in sight, whatever of the schedule is on screen.
+                        Column(it, Arrangement.spacedBy(Spacing.sm)) {
+                            val adding = saving && !withSchedule
+                            val whole = Modifier.fillMaxWidth()
+                            ActionButton(if (adding) "저장 중" else "일정 없이 추가", "save-without-schedule", whole, enabled = !saving, busy = adding) {
+                                submit(scheduled = false)
+                            }
+                            val busy = saving && withSchedule
+                            ActionButton(if (busy) "저장 중" else "식물과 일정 추가", "save", whole, ButtonStyle.Filled, enabled = !saving, busy = busy) {
+                                submit(scheduled = true)
+                            }
                         }
                     },
                 ) {
                     ScheduleFields(schedule, WATERING_INTERVALS, today, enabled = !saving)
-                    val busy = saving && !withSchedule
-                    ActionButton(if (busy) "저장 중" else "일정 없이 추가", "save-without-schedule", enabled = !saving, busy = busy) {
-                        submit(scheduled = false)
-                    }
                     saveError?.let { AnswerNotice(it, "save-error") }
                 }
             }

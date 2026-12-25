@@ -1,6 +1,7 @@
 package app.leafdam.ui
 
 import app.leafdam.Today
+import app.leafdam.data.CareType
 import app.leafdam.data.ConflictChoice
 import app.leafdam.data.DeleteChoice
 import app.leafdam.data.DeleteConflict
@@ -34,6 +35,9 @@ fun syncBadge(state: SyncState): String = when (state) {
     SyncState.REJECTED -> "보내지 못한 기록 있음"
 }
 
+/** In place of [photoSyncLabel] while the photo is on its way. */
+const val MESSAGE_PHOTO_UPLOADING = "사진을 올리고 있어요"
+
 /**
  * The line under a photo that has not reached the server (docs/photo-storage.md, P-4). It is
  * separate from its record's line: the record's text goes on its own way whatever the photo does
@@ -54,8 +58,14 @@ fun photoSyncLabel(status: PhotoSyncStatus): String = when (status.state) {
 /** Under a photo the server has. A photo kept only on this device says nothing. */
 const val MARK_PHOTO_UPLOADED = "사진 업로드됨"
 
-/** Whether the user can ask for another try now: after a failure or a refusal, not while it waits or conflicts. */
-fun photoRetryable(status: PhotoSyncStatus): Boolean = status.state == SyncState.FAILED || status.state == SyncState.REJECTED
+/** Whether the photo did not get through, so that only the user can do something about it now. */
+fun photoStuck(status: PhotoSyncStatus): Boolean = status.state == SyncState.FAILED || status.state == SyncState.REJECTED
+
+/** Whether another photo is the way on: the server or this device said what is wrong with this one. */
+fun photoReplaceable(status: PhotoSyncStatus): Boolean = status.state == SyncState.REJECTED && status.refusal != null
+
+/** Whether sending the same photo again may work. */
+fun photoRetryable(status: PhotoSyncStatus): Boolean = photoStuck(status) && !photoReplaceable(status)
 
 /** The plant screen's way to the comparison when [count] records of the plant wait for a pick. */
 fun conflictButtonLabel(count: Int): String = "기록 ${count}건 비교하기"
@@ -125,7 +135,10 @@ fun recordFields(values: RecordValues, today: Today): List<RecordField> = when (
 }
 
 private fun scheduleFields(label: String, intervalDays: Int, nextDueEpochDay: Long, today: Today) =
-    listOf(RecordField("주기", "${intervalDays}일마다"), RecordField("다음 $label", dayLabel(nextDueEpochDay, today.epochDay)))
+    listOf(
+        RecordField("주기", "${intervalName(intervalDays, inYears = label == careLabel(CareType.REPOTTING))}마다"),
+        RecordField("다음 $label", dayLabel(nextDueEpochDay, today.epochDay)),
+    )
 
 private fun stateField(changed: Boolean, canceled: Boolean) =
     RecordField("상태", listOfNotNull(MARK_CHANGED.takeIf { changed }, MARK_CANCELED.takeIf { canceled }).joinToString(", ").ifEmpty { "그대로" })
@@ -134,13 +147,18 @@ const val CONFLICT_SCREEN_TITLE = "기록 비교"
 
 const val EDIT_CONFLICT_TITLE = "기록이 서로 달라요"
 
+/** Both devices made the same change: there is nothing to pick, only to confirm. */
+const val EDIT_SAME_TITLE = "두 기기의 내용이 같아요"
+const val EDIT_SAME_KEEP = "이대로 두기"
+const val EDIT_SAME_DONE = "두 기기의 내용을 그대로 뒀어요."
+
 /**
  * CF-1: names what differs between [mine] and [theirs] and which side is empty, as bold type and a
  * pill alone tell a screen reader nothing. Only equal values are called equal: two records can look
  * the same here and still differ, for example in when they were canceled.
  */
 fun editConflictText(mine: RecordValues, theirs: RecordValues, today: Today): String {
-    if (mine == theirs) return "두 기기에서 바뀌었지만 보이는 내용은 같아요. 어느 쪽을 남겨도 괜찮아요."
+    if (mine == theirs) return "두 기기에서 똑같이 바꿨어요. 이대로 두면 확인이 끝나요."
     val different = recordFields(mine, today).zip(recordFields(theirs, today)).filter { (here, there) -> here != there }
     if (different.isEmpty()) return "여기에 보이는 내용은 같지만, 고친 시각처럼 보이지 않는 정보가 서로 달라요."
     val names = different.joinToString(", ") { (here, _) -> here.label }
@@ -150,11 +168,11 @@ fun editConflictText(mine: RecordValues, theirs: RecordValues, today: Today): St
     return "$names${subjectParticle(names)} 두 기기에서 다르게 바뀌었어요.$empty"
 }
 
-/** CF-2, CF-3: what happened on the other device. */
+/** CF-2, CF-3: what the account says about the record. A plant brought back from a backup was perhaps deleted on this very device. */
 fun deleteConflictTitle(kind: DeleteConflictKind): String = when (kind) {
     DeleteConflictKind.CHANGED_DELETED_RECORD -> "다른 기기에서 기록을 지웠어요"
     DeleteConflictKind.DELETED_CHANGED_RECORD -> "다른 기기에서 기록을 바꿨어요"
-    DeleteConflictKind.CHANGED_DELETED_PLANT -> "다른 기기에서 식물을 지웠어요"
+    DeleteConflictKind.CHANGED_DELETED_PLANT -> "계정에서는 지워진 식물이에요"
     DeleteConflictKind.DELETED_CHANGED_PLANT -> "다른 기기에서 식물을 바꿨어요"
 }
 
@@ -227,7 +245,7 @@ fun deleteChoiceDone(conflict: DeleteConflict, choice: DeleteChoice): String {
         DeleteConflictKind.CHANGED_DELETED_RECORD, DeleteConflictKind.DELETED_CHANGED_RECORD ->
             if (choice == DeleteChoice.DELETE) "기록을 지웠어요. 식물과 다른 기록은 그대로예요." else "기록을 되살렸어요."
         DeleteConflictKind.CHANGED_DELETED_PLANT, DeleteConflictKind.DELETED_CHANGED_PLANT ->
-            "$plant${objectParticle(plant)} ${if (choice == DeleteChoice.DELETE) "삭제했어요." else "되살렸어요."}"
+            "${quoted(plant)} ${if (choice == DeleteChoice.DELETE) "삭제했어요." else "되살렸어요."}"
     }
 }
 
@@ -258,22 +276,25 @@ internal fun timeOf(epochMillis: Long, zone: TimeZone): String {
     return "${if (time.hour < 12) "오전" else "오후"} ${hour}시${if (time.minute == 0) "" else " ${time.minute}분"}"
 }
 
-/** CF-4: asked before "하나 지우기" deletes the day's latest completion. */
-fun sameDayDeleteQuestion(day: SameDayCompletions, today: Today): String =
-    deleteRepeatText(day.epochDay, day.repeat.occurredAtEpochMillis, "물주기", today)
+/** CF-4: asked before "하나 지우기" deletes the day's latest completion. [onlyHere]: no account has the plant. */
+fun sameDayDeleteQuestion(day: SameDayCompletions, today: Today, onlyHere: Boolean): String =
+    deleteRepeatText(day.epochDay, day.repeat.occurredAtEpochMillis, "물주기", today, onlyHere)
 
-internal fun deleteRepeatText(epochDay: Long, atMillis: Long, label: String, today: Today) =
+internal fun deleteRepeatText(epochDay: Long, atMillis: Long, label: String, today: Today, onlyHere: Boolean) =
     "${dateText(epochDay, today.epochDay)} ${timeOf(atMillis, today.zone)}에 남긴 $label 완료 1건을 지워요. " +
-        "같은 날 다른 완료 기록은 남고 다음 $label 날짜는 그대로예요. 다른 기기에서도 지워져요."
+        "같은 날 다른 완료 기록은 남고 다음 $label 날짜는 그대로예요." + if (onlyHere) "" else " 다른 기기에서도 지워져요."
 
 const val MESSAGE_REPEAT_WAITS_FOR_CONFLICT = "다른 기기에서 바뀐 내용부터 확인해야 이 기록을 지울 수 있어요."
 
 const val MESSAGE_NOT_A_REPEAT = "같은 날 기록이 이제 하나뿐이에요. 지우지 않고 목록을 다시 불러왔어요."
 
 /** CF-3: asked before a plant is deleted with everything under it. */
-fun plantDeleteQuestion(name: String): String = "$name${objectParticle(name)} 삭제할까요?"
+fun plantDeleteQuestion(name: String): String = "${quoted(name)} 삭제할까요?"
 
 const val PLANT_DELETE_LOSS = "식물과 일정, 돌봄 기록, 성장 기록과 사진이 모든 기기에서 지워져요. 되돌릴 수 없어요."
+
+/** [PLANT_DELETE_LOSS] for a plant that no account has. */
+const val PLANT_DELETE_LOSS_HERE = "이 기기에서 식물과 일정, 돌봄·성장 기록, 사진이 지워져요. 되돌릴 수 없어요."
 
 const val MESSAGE_PLANT_WAITS_FOR_CONFLICT = "다른 기기에서 바뀐 내용부터 확인해야 이 식물을 지울 수 있어요."
 

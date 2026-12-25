@@ -51,6 +51,7 @@ import app.leafdam.design.AppText
 import app.leafdam.design.ButtonStyle
 import app.leafdam.design.FULL_SIDE
 import app.leafdam.design.LeafdamTheme
+import app.leafdam.design.LightBarIcons
 import app.leafdam.design.PhotoImage
 import app.leafdam.design.PhotoState
 import app.leafdam.design.ScreenFrame
@@ -106,18 +107,19 @@ internal fun GrowthPhotoScreen(
     }
     var zoomed by remember { mutableStateOf(false) }
 
-    ScreenFrame(
-        dayLabel(record.epochDay, today.epochDay),
-        onBack = navigator::back,
-        actions = {
-            if (data.records.size > 1) {
-                AppText("${pager.currentPage + 1} / ${data.records.size}", Modifier.padding(end = Spacing.lg).tagged("photo-place"), TextRole.Supporting)
-            }
-        },
-        bottomBar = { Caption(plant, record) { navigator.open(Screen.EditGrowth(plantId, record.id)) } },
-    ) {
-        // Dark behind the photo in both themes, so the paper around it does not outshine it.
-        LeafdamTheme(dark = true) {
+    // Dark all around the photo in both themes, so that nothing outshines it.
+    LightBarIcons(refreshKey)
+    LeafdamTheme(dark = true) {
+        ScreenFrame(
+            dayLabel(record.epochDay, today.epochDay),
+            onBack = navigator::back,
+            actions = {
+                if (data.records.size > 1) {
+                    AppText("${pager.currentPage + 1} / ${data.records.size}", Modifier.padding(end = Spacing.lg).tagged("photo-place"), TextRole.Supporting)
+                }
+            },
+            bottomBar = { Caption(plant, record) { navigator.open(Screen.EditGrowth(plantId, record.id)) } },
+        ) {
             HorizontalPager(pager, Modifier.fillMaxSize().background(MaterialTheme.colorScheme.scrim), userScrollEnabled = !zoomed, key = { data.records[it].id }) { page ->
                 val shown = data.records[page]
                 val photo = checkNotNull(shown.photo)
@@ -181,7 +183,7 @@ private fun Caption(plant: Plant, record: GrowthRecord, onEdit: () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(horizontal = Spacing.xl, vertical = Spacing.md), Arrangement.spacedBy(Spacing.xs)) {
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(Spacing.sm), Alignment.CenterVertically) {
             AppText(plant.name, Modifier.weight(1f), TextRole.Title)
-            ActionButton("기록 바꾸기", "edit-growth", style = ButtonStyle.Outlined, icon = Res.drawable.leafdam_ic_edit, onClick = onEdit)
+            ActionButton("기록 편집", "edit-growth", style = ButtonStyle.Outlined, icon = Res.drawable.leafdam_ic_edit, onClick = onEdit)
         }
         if (record.memo.isNotEmpty()) {
             Column(Modifier.fillMaxWidth().heightIn(max = 140.dp).verticalScroll(rememberScrollState())) { AppText(record.memo, Modifier.tagged("full-photo-memo")) }

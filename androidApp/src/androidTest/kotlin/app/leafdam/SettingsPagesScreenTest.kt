@@ -9,6 +9,7 @@ import android.provider.Settings
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
@@ -29,6 +30,9 @@ import app.leafdam.data.UnsentChanges
 import app.leafdam.data.WateringEvent
 import app.leafdam.data.WateringEventKind
 import app.leafdam.data.WateringRepository
+import app.leafdam.ui.EMPTY_VALUE
+import app.leafdam.ui.conflictsLeftMessage
+import app.leafdam.ui.interruptedMessage
 import app.leafdam.ui.syncLabel
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -38,6 +42,7 @@ import io.ktor.http.headersOf
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.Base64
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -68,8 +73,13 @@ class SettingsPagesScreenTest {
         override suspend fun send(userId: String) = count(userId)
     }
 
+    /** Holds the answer to a sign-in back until it completes. */
+    @Volatile
+    private var tokenGate: CompletableDeferred<Unit>? = null
+
     private val fakeServer = MockEngine { request ->
         if (!request.url.encodedPath.endsWith("/token")) error("unexpected request ${request.url}")
+        tokenGate?.await()
         val encoder = Base64.getUrlEncoder().withoutPadding()
         val token = listOf("""{"alg":"HS256","typ":"JWT"}""", """{"sub":"$USER","role":"authenticated"}""")
             .joinToString(".") { encoder.encodeToString(it.toByteArray()) } + ".c2ln"
@@ -139,6 +149,19 @@ class SettingsPagesScreenTest {
                 "\"row\":{\"name\":\"거실 몬스테라\",\"location\":null}}' WHERE table_name = 'plants' AND local_id = '1'",
         )
         compose.awaitText("sync-state", "확인이 필요한 기록이 1건 있어요")
+
+        // It cannot be sent before signing out either: the way out leads to the pick, not to the connection.
+        compose.openAccount()
+        compose.tap("sign-out")
+        compose.awaitText("account-message", conflictsLeftMessage(1))
+        assertFalse(compose.isShown("sync-then-sign-out"))
+        compose.tap("sign-out-conflicts")
+        compose.awaitConflict(mine = listOf("이름", "몬스테라"), theirs = listOf("이름", "거실 몬스테라"))
+        compose.tap("back")
+        compose.awaitTag("account-email")
+        compose.tap("back")
+
+        compose.tap("open-sync")
         compose.awaitText("sync-check-1", "몬스테라")
         compose.tap("sync-check-1")
         compose.settleConflict("take-theirs")
@@ -150,6 +173,26 @@ class SettingsPagesScreenTest {
         compose.awaitText("sync-summary", "보낼 기록이 없어요")
         compose.openTab(Tab.PLANTS)
         compose.awaitText("plant-item-1", "거실 몬스테라")
+    }
+
+    /** The same change on both devices leaves nothing to compare: one card, and one button that ends it. */
+    @Test
+    fun theSameChangeOnBothDevicesIsConfirmedNotPicked() {
+        compose.signInAs(EMAIL, PASSWORD, USER)
+        compose.addPlant("몬스테라")
+        sql(
+            "UPDATE sync_queue SET state = 'conflict', answer = '{\"status\":\"conflict\",\"server_version\":2," +
+                "\"row\":{\"name\":\"몬스테라\",\"location\":null}}' WHERE table_name = 'plants' AND local_id = '1'",
+        )
+        compose.openTab(Tab.SETTINGS)
+        compose.tap("open-sync")
+        compose.tap("sync-check-1")
+        compose.awaitText("conflict-title", "두 기기의 내용이 같아요")
+        assertEquals(listOf("두 기기", "이름", "몬스테라", "장소", EMPTY_VALUE), compose.textsOf("conflict-same"))
+        assertFalse(compose.isShown("conflict-theirs"))
+        compose.tap("conflict-apply")
+        compose.awaitText("sync-state", "아직 보내지 않은 기록이 1건 있어요")
+        compose.awaitGone("sync-check-1")
     }
 
     /** A plant to check is known by its newest photo, or by the drawing that is its own without one. */
@@ -264,6 +307,7 @@ class SettingsPagesScreenTest {
         for ((license, part) in words) {
             compose.tap(license)
             compose.awaitText("license-text", part)
+            assertTrue("$license says what it covers", compose.textsOf("license-covers").single().isNotBlank())
             compose.tap("sheet-close")
             compose.awaitGone("license-text")
         }
@@ -280,5 +324,26 @@ class SettingsPagesScreenTest {
         assertTrue(compose.isShown("sign-up"))
         val typed = compose.onNodeWithTag("account-password").fetchSemanticsNode().config.getOrNull(SemanticsProperties.EditableText)?.text
         assertEquals("", typed)
+    }
+
+    /** A request ends with its activity, for example when the phone turns dark: the new screen says so where to go on. */
+    @Test
+    fun aSignInCutOffByARotationSaysSoUnderThePassword() {
+        val gate = CompletableDeferred<Unit>().also { tokenGate = it }
+        compose.openAccount()
+        compose.typeAccount(EMAIL, PASSWORD)
+        compose.tap("sign-in")
+        compose.awaitText("sign-in", "로그인하는 중")
+        scenario!!.recreate()
+        compose.awaitText("account-password-error", interruptedMessage("로그인"))
+        compose.onNodeWithTag("account-password").assertIsFocused()
+        compose.awaitText("account-email-input", EMAIL)
+        gate.complete(Unit)
+        tokenGate = null
+
+        compose.type("account-password", PASSWORD)
+        compose.awaitGone("account-password-error")
+        compose.submitSignIn()
+        compose.awaitSignedIn(EMAIL)
     }
 }

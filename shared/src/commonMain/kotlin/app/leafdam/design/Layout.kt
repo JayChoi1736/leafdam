@@ -129,16 +129,18 @@ internal fun ScreenFrame(
 
 @Composable
 private fun AppBar(title: String, onBack: (() -> Unit)?, actions: @Composable RowScope.() -> Unit) {
+    // The arrow is drawn 16dp inside its button; it starts on the same line as the content below.
+    val arrowStart = gutter() - Spacing.lg
     Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
         Row(
             Modifier.fillMaxWidth()
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                 .defaultMinSize(minHeight = Dimens.appBar)
-                .padding(start = if (onBack == null) Spacing.xl else Spacing.xs, end = Spacing.xs),
+                .padding(start = if (onBack == null) gutter() else arrowStart.coerceAtLeast(0.dp), end = Spacing.xs),
             Arrangement.spacedBy(Spacing.xs),
             Alignment.CenterVertically,
         ) {
-            if (onBack != null) IconAction(Res.drawable.leafdam_ic_back, "뒤로", "back", onClick = onBack)
+            if (onBack != null) IconAction(Res.drawable.leafdam_ic_back, "뒤로", "back", shift = arrowStart.coerceAtMost(0.dp), onClick = onBack)
             AppText(title, Modifier.weight(1f).padding(vertical = Spacing.sm), TextRole.Bar)
             actions()
         }
@@ -158,11 +160,12 @@ internal fun Hairline(modifier: Modifier = Modifier) {
     Box(modifier.fillMaxWidth().height(Dimens.hairline).background(MaterialTheme.colorScheme.outlineVariant))
 }
 
-/** The largest text of a screen: what it is about, and one quiet line under it. */
+/** The largest text of a screen: what it is about, the account [email] if it is about one, and one quiet line under it. */
 @Composable
-internal fun Lead(title: String, supporting: String? = null, titleTag: String = "", supportingTag: String = "") {
+internal fun Lead(title: String, supporting: String? = null, titleTag: String = "", supportingTag: String = "", email: String? = null) {
     Column(Modifier.fillMaxWidth().padding(bottom = Spacing.xs), Arrangement.spacedBy(Spacing.xs)) {
         AppText(title, Modifier.tagged(titleTag), TextRole.Headline)
+        if (email != null) EmailText(email, Modifier.tagged("$supportingTag-email"), TextRole.Strong)
         if (supporting != null) AppText(supporting, Modifier.tagged(supportingTag), TextRole.Supporting)
     }
 }
@@ -238,8 +241,9 @@ private fun Modifier.block(
 
 /**
  * Something the user should know, with at most one way to act on it. [title] says it in a few words
- * when [text] goes on. [problem] is for what went wrong; [news] came while the page was open, so a
- * screen reader reads it out.
+ * when [text] goes on. [problem] is for what went wrong, [quiet] for what is good to know and asks
+ * for nothing; [news] came while the page was open, so a screen reader reads it out. [email] is the
+ * account it is about.
  */
 @Composable
 internal fun Notice(
@@ -249,26 +253,49 @@ internal fun Notice(
     textTag: String = "",
     title: String? = null,
     problem: Boolean = false,
+    quiet: Boolean = false,
     news: Boolean = false,
+    email: String? = null,
     action: (@Composable () -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
-    val content = if (problem) colors.error else colors.onPrimaryContainer
+    val (paper, content) = when {
+        problem -> colors.errorContainer to colors.error
+        quiet -> colors.surface to colors.onSurfaceVariant
+        else -> colors.primaryContainer to colors.onPrimaryContainer
+    }
     CardColors(content, content) {
         Row(
-            modifier.fillMaxWidth().block(MaterialTheme.shapes.large, if (problem) colors.errorContainer else colors.primaryContainer)
+            modifier.fillMaxWidth().block(MaterialTheme.shapes.large, paper, if (quiet) colors.outlineVariant else null)
                 .padding(Spacing.lg),
             Arrangement.spacedBy(10.dp),
         ) {
             AppIcon(icon, tint = content)
             Column(Modifier.weight(1f), Arrangement.spacedBy(Spacing.sm)) {
                 Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-                    if (title != null) AppText(title, role = TextRole.Strong)
+                    if (title != null) AppText(title, role = TextRole.Strong, color = if (quiet) colors.onSurface else content)
+                    if (email != null) EmailText(email, Modifier.tagged("$textTag-email"), TextRole.Strong)
                     AppText(text, (if (news) Modifier.announced() else Modifier).tagged(textTag))
                 }
                 action?.invoke()
             }
         }
+    }
+}
+
+/** A [Notice] in one line, for what can wait below the page's own content. The whole row leads to where it is settled. */
+@Composable
+internal fun NoticeRow(text: String, icon: DrawableResource, tag: String, clickLabel: String, textTag: String = "", onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().block(MaterialTheme.shapes.large, colors.surface, colors.outlineVariant, onClick, clickLabel)
+            .tagged(tag).defaultMinSize(minHeight = Dimens.touchTarget).padding(horizontal = Spacing.lg, vertical = Spacing.md),
+        Arrangement.spacedBy(Spacing.sm),
+        Alignment.CenterVertically,
+    ) {
+        AppIcon(icon, tint = colors.onPrimaryContainer)
+        AppText(text, Modifier.weight(1f).tagged(textTag), color = colors.onSurface)
+        AppIcon(Res.drawable.leafdam_ic_next, tint = colors.onSurfaceVariant)
     }
 }
 
@@ -299,6 +326,7 @@ internal fun MenuRow(
     supporting: String? = null,
     supportingTag: String = "",
     enabled: Boolean = true,
+    email: String? = null,
     trailing: @Composable () -> Unit = { AppIcon(Res.drawable.leafdam_ic_next, tint = LocalSupportingColor.current) },
     onClick: () -> Unit,
 ) {
@@ -308,10 +336,10 @@ internal fun MenuRow(
             AppIcon(icon, tint = colors.onPrimaryContainer)
         }
     }
-    MenuRow(picture, title, tag, supporting, supportingTag, enabled, trailing, onClick)
+    MenuRow(picture, title, tag, supporting, supportingTag, enabled, email, trailing, onClick)
 }
 
-/** With a [picture] of what the row is about in place of an icon, as in a list of plants. */
+/** With a [picture] of what the row is about in place of an icon, as in a list of plants. [email]: the account it is about. */
 @Composable
 internal fun MenuRow(
     picture: @Composable () -> Unit,
@@ -320,6 +348,7 @@ internal fun MenuRow(
     supporting: String? = null,
     supportingTag: String = "",
     enabled: Boolean = true,
+    email: String? = null,
     trailing: @Composable () -> Unit = { AppIcon(Res.drawable.leafdam_ic_next, tint = LocalSupportingColor.current) },
     onClick: () -> Unit,
 ) {
@@ -335,21 +364,27 @@ internal fun MenuRow(
         picture()
         Column(Modifier.weight(1f)) {
             AppText(title, role = TextRole.Strong)
+            if (email != null) EmailText(email, Modifier.tagged("$supportingTag-email"), TextRole.Supporting)
             if (supporting != null) AppText(supporting, Modifier.tagged(supportingTag), TextRole.Supporting)
         }
         trailing()
     }
 }
 
-/** [news]: the page answers what the user just did, so a screen reader reads it out. */
+/**
+ * [news]: the page answers what the user just did, so a screen reader reads it out. [email] is the
+ * account it is about. [details] is for what a sentence would make hard to compare.
+ */
 @Composable
 internal fun EmptyState(
     title: String,
-    supporting: String,
+    supporting: String?,
     tag: String,
     drawing: DrawableResource = Res.drawable.leafdam_scene_empty,
     supportingTag: String = "",
     news: Boolean = false,
+    email: String? = null,
+    details: (@Composable () -> Unit)? = null,
     action: (@Composable (Modifier) -> Unit)? = null,
 ) {
     val spoken = if (news) Modifier.announced() else Modifier
@@ -357,8 +392,10 @@ internal fun EmptyState(
         Artwork(drawing, Modifier.fillMaxWidth().height(180.dp))
         Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally) {
             AppText(title, spoken.tagged(tag), TextRole.Section, align = TextAlign.Center)
-            AppText(supporting, spoken.tagged(supportingTag), TextRole.Supporting, align = TextAlign.Center)
+            if (email != null) EmailText(email, spoken.tagged("$supportingTag-email"), TextRole.Strong)
+            if (supporting != null) AppText(supporting, spoken.tagged(supportingTag), TextRole.Supporting, align = TextAlign.Center)
         }
+        details?.invoke()
         action?.invoke(Modifier.fillMaxWidth())
     }
 }

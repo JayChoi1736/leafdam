@@ -43,34 +43,37 @@ class AccountTextTest {
         )
         assertEquals(
             "인터넷에 연결하지 못해 탈퇴하지 않았어요. 연결을 확인한 뒤 다시 시도해 주세요. 이 기기의 기록은 그대로예요.",
-            withdrawProblemMessage(AuthProblem.Network, "a@example.com"),
+            withdrawProblemMessage(AuthProblem.Network),
         )
         assertEquals(
-            "다른 계정이에요. 전에 쓰던 a@example.com으로 다시 로그인해 주세요. 이 기기의 기록은 그대로예요.",
-            authProblemMessage(AuthProblem.OtherAccount, "로그인", ReauthAccount("u", "a@example.com")),
+            "다른 계정이에요. 전에 쓰던 계정으로 다시 로그인해 주세요. 이 기기의 기록은 그대로예요.",
+            authProblemMessage(AuthProblem.OtherAccount, "로그인"),
         )
         assertEquals("다시 로그인해 주세요", TITLE_REAUTH)
-        assertEquals(
-            "기존에 쓰던 a@example.com으로 로그인하면 돼요. 이 기기의 기록은 그대로예요.",
-            reauthMessage(ReauthAccount("u", "a@example.com")),
-        )
+        assertEquals("이 계정으로 로그인하면 돼요. 이 기기의 기록은 그대로예요.", reauthMessage(ReauthAccount("u", "a@example.com")), "under its address")
+        assertEquals("기존에 쓰던 계정으로 로그인하면 돼요. 이 기기의 기록은 그대로예요.", reauthMessage(ReauthAccount("u", null)))
+        assertEquals("로그인이 중단됐어요. 비밀번호를 다시 입력해 주세요.", interruptedMessage("로그인"))
     }
 
     @Test
     fun signOutWithUnsentChangesSaysHowManyAndWhereTheyStay() {
         assertEquals("아직 보내지 않은 기록이 3건 있어요", unsentNotice(3))
         assertEquals("기록 1건을 보내지 못해 로그아웃하지 않았어요. 인터넷 연결을 확인하고 다시 시도해 주세요.", unsentLeftMessage(1))
-        assertTrue("이 계정으로 다시 로그인할 때만 보내고, 다른 계정으로는 보내지 않아요" in NOTE_SIGN_OUT_ANYWAY)
-        assertTrue("보내지 않은 기록은 이 기기에 남아요" in NOTE_SIGN_OUT_ANYWAY)
+        for (note in listOf(NOTE_SIGN_OUT_ANYWAY, NOTE_UNSENT_STAYS)) {
+            assertTrue("이 계정으로 다시 로그인할 때만 보내고, 다른 계정으로는 보내지 않아요" in note)
+            assertTrue("보내지 않은 기록은 이 기기에 남아요" in note)
+        }
+        assertEquals("확인이 필요한 기록 1건이 있어 아직 로그아웃하지 않았어요. 남길 내용을 먼저 골라 주세요.", conflictsLeftMessage(1))
+        assertFalse("먼저 보내고" in NOTE_UNSENT_STAYS, "records that wait for a pick cannot be sent first")
         // Signing out hides the account's records; it never says they are gone or still on screen.
         assertEquals("로그아웃했어요", TITLE_SIGNED_OUT)
+        assertEquals("기록을 보내고 로그아웃했어요", TITLE_SENT_AND_SIGNED_OUT)
         assertEquals("이 계정의 기록은 이 기기에 남아요. 같은 계정으로 다시 로그인하면 볼 수 있어요.", MESSAGE_SIGNED_OUT)
     }
 
     @Test
-    fun withdrawalNamesTheAccountEverythingThatGoesAndThatItIsForGood() {
-        assertEquals("a@example.com 계정을 탈퇴할까요?", withdrawQuestion("a@example.com"))
-        assertEquals("계정을 탈퇴할까요?", withdrawQuestion(null))
+    fun withdrawalNamesEverythingThatGoesAndThatItIsForGood() {
+        assertEquals("이 계정을 탈퇴할까요?", WITHDRAW_QUESTION)
         for (part in listOf("식물", "물주기·비료·분갈이 일정과 기록", "성장 기록과 사진", "서버와 이 기기", "다른 기기에서 아직 보내지 않은 기록", "되돌릴 수 없어요")) {
             assertTrue(part in WITHDRAW_WARNING, part)
         }
@@ -87,7 +90,8 @@ class AccountTextTest {
             BackupResult(saved, "식물 1개와 사진 1장이 들어 있어요. 이 기기에 없는 사진 2장은 담지 못했어요.", done = true),
             exportResult(ExportOutcome.Saved(plants = 1, photos = 1, missingPhotos = 2)),
         )
-        assertEquals(BackupResult(saved, "식물 0개와 사진 0장이 들어 있어요.", done = true), exportResult(ExportOutcome.Saved(0, 0, 0)))
+        assertEquals(BackupResult(saved, "식물 1개가 들어 있어요.", done = true), exportResult(ExportOutcome.Saved(1, 0, 0)))
+        assertEquals(BackupResult(saved, "아직 담을 식물이 없어 빈 파일이에요.", done = true), exportResult(ExportOutcome.Saved(0, 0, 0)))
         assertEquals(
             BackupResult("백업 파일을 저장하지 못했어요", "기록은 그대로예요. 다시 시도해 주세요.", done = false),
             exportResult(ExportOutcome.Failed),
@@ -103,9 +107,18 @@ class AccountTextTest {
             restoreResult(RestoreOutcome.Restored(plants = 3, photos = 2, added = 17, kept = 0, photosWithoutFile = 0)),
         )
         assertEquals(
-            BackupResult(restored, "식물 2개와 사진 0장을 더했어요. 이미 있는 기록 12건은 그대로 뒀어요.", done = true),
+            BackupResult(restored, "식물 2개를 더했어요. 이미 있는 기록 12건은 그대로 뒀어요.", done = true),
             restoreResult(RestoreOutcome.Restored(plants = 2, photos = 0, added = 5, kept = 12, photosWithoutFile = 0)),
         )
+        assertEquals(
+            BackupResult(restored, "사진 2장을 더했어요. 이미 있는 기록 12건은 그대로 뒀어요.", done = true),
+            restoreResult(RestoreOutcome.Restored(plants = 0, photos = 2, added = 4, kept = 12, photosWithoutFile = 0)),
+        )
+        assertEquals(
+            BackupResult(restored, "기록 3건을 더했어요. 이미 있는 기록 12건은 그대로 뒀어요.", done = true),
+            restoreResult(RestoreOutcome.Restored(plants = 0, photos = 0, added = 3, kept = 12, photosWithoutFile = 0)),
+        )
+        assertEquals("되살릴지 골라야 하는 식물이 1개 있어요.", reviveNotice(1))
         assertEquals(
             BackupResult(
                 restored,
@@ -115,7 +128,7 @@ class AccountTextTest {
             restoreResult(RestoreOutcome.Restored(plants = 1, photos = 1, added = 6, kept = 4, photosWithoutFile = 2)),
         )
         assertEquals(
-            BackupResult(restored, "식물 1개와 사진 0장을 더했어요. 백업 파일에 빠진 사진 1장은 복원하지 못했어요.", done = true),
+            BackupResult(restored, "식물 1개를 더했어요. 백업 파일에 빠진 사진 1장은 복원하지 못했어요.", done = true),
             restoreResult(RestoreOutcome.Restored(plants = 1, photos = 0, added = 3, kept = 0, photosWithoutFile = 1)),
         )
         val nothingNew = "새로 더할 기록이 없어요"

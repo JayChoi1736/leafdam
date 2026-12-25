@@ -38,6 +38,16 @@ private fun SemanticsNode.allTexts(): List<String> =
     config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } +
         listOfNotNull(config.getOrNull(SemanticsProperties.EditableText)?.text) + children.flatMap { it.allTexts() }
 
+/** What a screen reader calls the control tagged [tag], when that is more than the words on it. */
+private fun ComposeTestRule.spokenName(tag: String): String =
+    onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }.joinToString()
+
+/** Waits until the date row [field] stands on [day], as in "1월 14일 목요일, 2일 뒤". */
+internal fun ComposeTestRule.awaitDay(field: String, day: String) {
+    awaitTag(field)
+    waitUntil("$field on $day, not '${spokenName(field)}'", WAIT_MILLIS) { spokenName(field).endsWith(", $day") }
+}
+
 /** A long page also composes the item it would show next; that one has no place on the page yet and is not shown. */
 internal fun ComposeTestRule.isShown(tag: String): Boolean =
     onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().any { it.layoutInfo.isPlaced }
@@ -190,7 +200,7 @@ internal fun ComposeTestRule.pickDay(field: String, epochDay: Long) {
     awaitTag("calendar-month")
     val wanted = LocalDate.fromEpochDays(epochDay).let { it.year * 12 + it.month.number - 1 }
     fun shown(): Int {
-        val (year, month) = Regex("(\\d+)년 (\\d+)월").find(textsOf("calendar-month").single())!!.destructured
+        val (year, month) = Regex("(\\d+)년 (\\d+)월").find(spokenName("calendar-month"))!!.destructured
         return year.toInt() * 12 + month.toInt() - 1
     }
     while (shown() != wanted) {
@@ -241,7 +251,7 @@ internal fun ComposeTestRule.answerSoil(soil: String) {
     tap("suggestion-show")
 }
 
-/** The open comparison shows exactly [mine] under 이 기기 and [theirs] under 다른 기기, label and value in turn. */
+/** The open comparison shows exactly [mine] under 이 기기 and [theirs] under 다른 기기, label and value in turn: of two edits only what differs. */
 internal fun ComposeTestRule.awaitConflict(mine: List<String>, theirs: List<String>) {
     awaitText("conflict-mine", mine.last())
     awaitText("conflict-theirs", theirs.last())
@@ -311,21 +321,21 @@ internal fun ComposeTestRule.submitSignIn(timeoutMillis: Long = WAIT_MILLIS) {
 }
 
 internal fun ComposeTestRule.awaitSignedIn(email: String, timeoutMillis: Long = WAIT_MILLIS) =
-    awaitAccountRow(email, timeoutMillis)
+    awaitAccountRow("account-summary-email", email, timeoutMillis)
 
 internal fun ComposeTestRule.awaitSignedOut(timeoutMillis: Long = WAIT_MILLIS) =
-    awaitAccountRow("로그인 또는 가입", timeoutMillis)
+    awaitAccountRow("account-summary", "로그인 또는 가입", timeoutMillis)
 
 /**
  * The screens start over a moment after the account and the stored partition changed. A test that
  * opened another tab before that would lose its screen, so the row has to stay for a while.
  */
-private fun ComposeTestRule.awaitAccountRow(state: String, timeoutMillis: Long) {
+private fun ComposeTestRule.awaitAccountRow(tag: String, state: String, timeoutMillis: Long) {
     openTab(Tab.SETTINGS)
     var since: Long? = null
     waitUntil("설정 saying '$state'", timeoutMillis) {
         val now = System.currentTimeMillis()
-        val start = if (textsOf("account-summary") == listOf(state)) since ?: now else null
+        val start = if (textsOf(tag) == listOf(state)) since ?: now else null
         since = start
         start != null && now - start >= SETTLED_MILLIS
     }

@@ -7,7 +7,7 @@ import app.leafdam.data.PhotoPick
 
 const val ERROR_GROWTH_FUTURE = "오늘이나 지난 날짜만 기록할 수 있어요."
 const val ERROR_GROWTH_EMPTY = "사진이나 메모 중 하나를 남겨 주세요."
-const val ERROR_GROWTH_MEMO_LONG = "메모는 ${MAX_GROWTH_MEMO_LENGTH}자까지 쓸 수 있어요."
+val ERROR_GROWTH_MEMO_LONG = "메모는 ${grouped(MAX_GROWTH_MEMO_LENGTH)}자까지 쓸 수 있어요."
 const val MESSAGE_PHOTO_DENIED = "이 사진을 열 수 없어요. 메모는 그대로 저장할 수 있어요."
 const val MESSAGE_PHOTO_UNREADABLE = "사진을 열지 못했어요. 다른 사진을 고르거나 메모만 저장해 주세요."
 const val MESSAGE_PHOTO_TOO_LARGE = "사진이 너무 커요. 20MB 이하인 사진을 고르거나 메모만 저장해 주세요."
@@ -19,6 +19,14 @@ const val MESSAGE_PHOTO_NOT_FETCHED = "다른 기기의 사진을 아직 받지 
 data class GrowthInput(val epochDay: Long, val memo: String)
 
 data class GrowthInputResult(val input: GrowthInput?, val dateError: String?, val memoError: String?)
+
+private const val COUNTED_FROM_THE_END = 200
+
+/** How full the memo is, once it nears its end: "1,850/2,000". */
+fun memoCount(memo: String): String? =
+    memo.trim().length.takeIf { it >= MAX_GROWTH_MEMO_LENGTH - COUNTED_FROM_THE_END }?.let { "${grouped(it)}/${grouped(MAX_GROWTH_MEMO_LENGTH)}" }
+
+private fun grouped(number: Int): String = number.toString().reversed().chunked(3).joinToString(",").reversed()
 
 /** What is wrong with a growth record's memo, or null when it can be stored. It may be blank only when the record [hasPhoto]. */
 fun memoProblem(memo: String, hasPhoto: Boolean): String? {

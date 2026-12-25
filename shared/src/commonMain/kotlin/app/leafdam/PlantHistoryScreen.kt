@@ -73,6 +73,8 @@ import app.leafdam.ui.MESSAGE_NOT_A_REPEAT
 import app.leafdam.ui.MESSAGE_REPEAT_WAITS_FOR_CONFLICT
 import app.leafdam.ui.NOTE_DAY_NOT_FIXED
 import app.leafdam.ui.RecordKind
+import app.leafdam.ui.canceledNote
+import app.leafdam.ui.canceledTitle
 import app.leafdam.ui.careCancelQuestion
 import app.leafdam.ui.careLabel
 import app.leafdam.ui.careSameDayDeleteQuestion
@@ -106,7 +108,7 @@ private class HistoryData(
 
 private enum class Question { DELETE_WATERING_REPEAT, DELETE_CARE_REPEAT, CANCEL_CARE }
 
-/** Everything recorded about a plant, newest first, and next to each record what can still be changed about it. [initialKind] null shows all kinds. */
+/** Everything recorded about a plant, newest first, and next to each record what can still be changed about it. [initialKind] null shows all kinds; [onlyHere]: no account has the plant. */
 @Composable
 internal fun PlantHistoryScreen(
     plantId: Long,
@@ -123,6 +125,7 @@ internal fun PlantHistoryScreen(
     sync: SyncStatuses,
     unsent: UnsentChanges,
     clock: AppClock,
+    onlyHere: Boolean,
 ) {
     var reload by remember { mutableIntStateOf(0) }
     val data = produceState<HistoryData?>(null, plantId, refreshKey, reload) {
@@ -222,7 +225,7 @@ internal fun PlantHistoryScreen(
         Question.DELETE_WATERING_REPEAT -> data.sameDay.firstOrNull { it.repeat.id == questionId }?.let { day ->
             ConfirmDialog(
                 "${plant.name}의 중복 물주기 기록을 지울까요?",
-                sameDayDeleteQuestion(day, today),
+                sameDayDeleteQuestion(day, today, onlyHere),
                 DialogAction("한 건 지우기", "confirm-delete-repeat") {
                     confirm("중복 기록 1건을 지웠어요.") { repeatMessage(watering.deleteRepeat(day.repeat.id)) }
                 },
@@ -234,7 +237,7 @@ internal fun PlantHistoryScreen(
         Question.DELETE_CARE_REPEAT -> data.careSameDay.firstOrNull { it.repeat.id == questionId }?.let { day ->
             ConfirmDialog(
                 "${plant.name}의 중복 ${careLabel(day.type)} 기록을 지울까요?",
-                careSameDayDeleteQuestion(day, today),
+                careSameDayDeleteQuestion(day, today, onlyHere),
                 DialogAction("한 건 지우기", "confirm-care-delete-repeat") {
                     confirm("중복 기록 1건을 지웠어요.") { repeatMessage(care.deleteRepeat(day.repeat.id)) }
                 },
@@ -251,7 +254,7 @@ internal fun PlantHistoryScreen(
                 DialogAction("기록 취소하기", "confirm-care-cancel") {
                     confirm("${careLabel(type)} 기록을 취소했어요.") { editMessage(care.cancel(completion.id, clock.nowMillis())) }
                 },
-                DialogAction("그만두기", "dismiss-care-cancel", dismiss),
+                DialogAction("기록 유지", "dismiss-care-cancel", dismiss),
                 textTag = "care-cancel-question",
                 busy = busy,
             )
@@ -354,7 +357,7 @@ private fun CareRecordCard(
     }
 }
 
-/** One finished care: what, when, what became of the record, and the [actions] it still allows. */
+/** One finished care: what, when, what became of the record, and the [actions] it still allows. A canceled one has no green, so it is not taken for done. */
 @Composable
 private fun CareEntryCard(
     kind: RecordKind,
@@ -379,13 +382,14 @@ private fun CareEntryCard(
             }
             Column(Modifier.weight(1f), Arrangement.spacedBy(Spacing.xs)) {
                 AppText(dayLabel(epochDay, today.epochDay), role = TextRole.Supporting)
-                AppText(title, role = TextRole.Title, color = if (canceled) colors.onSurfaceVariant else colors.onSurface)
+                AppText(if (canceled) canceledTitle(kind) else title, role = TextRole.Title, color = if (canceled) colors.onSurfaceVariant else colors.onSurface)
+                if (canceled) AppText(canceledNote(title), role = TextRole.Supporting)
                 if (note != null) AppText(note, role = TextRole.Supporting)
                 if (nextDue != null) AppText("다음 ${kind.label}는 ${dayLabel(nextDue, today.epochDay)}", role = TextRole.Supporting)
                 if (changed || canceled) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.xs), verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-                        if (changed) Badge(MARK_CHANGED)
-                        if (canceled) Badge(MARK_CANCELED)
+                        if (changed) Badge(MARK_CHANGED, quiet = canceled)
+                        if (canceled) Badge(MARK_CANCELED, quiet = true)
                     }
                 }
             }

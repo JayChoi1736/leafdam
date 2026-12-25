@@ -14,6 +14,7 @@ import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.room.useReaderConnection
+import androidx.room.useWriterConnection
 import androidx.test.core.app.ActivityScenario
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
@@ -35,6 +36,7 @@ import app.leafdam.data.WateringSchedule
 import app.leafdam.data.WateringScheduleRepository
 import app.leafdam.data.sha256Hex
 import app.leafdam.ui.NOTE_RESTORE
+import app.leafdam.ui.reviveNotice
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
@@ -57,6 +59,7 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -289,6 +292,32 @@ class AccountRestoreScreenTest {
         compose.askRestore()
         compose.awaitBackupResult(result.first, result.second)
         assertEquals(launches + 1, opener.launches.size)
+    }
+
+    /** The account deleted the plant that came back: the result says there is something left to pick and leads to it. */
+    @Test
+    fun aRestoredPlantTheAccountDeletedLeadsFromTheResultToThePick() {
+        val export = exportA()
+        reinstall()
+        signIn(EMAIL_A)
+        compose.openBackup()
+        restore(export, RESTORED)
+        assertFalse(compose.isShown("backup-conflicts"))
+        runBlocking {
+            val database = LeafdamEnvironment.database(context)
+            val gone = "{\"status\":\"conflict\",\"server_version\":3,\"row\":{\"id\":\"p\",\"server_version\":3,\"deleted_at\":\"2027-01-12T00:00:00+00:00\"}}"
+            database.useWriterConnection { connection ->
+                connection.usePrepared("UPDATE sync_queue SET state = 'conflict', answer = '$gone' WHERE table_name = 'plants'") { it.step() }
+            }
+            database.invalidationTracker.refreshAsync()
+        }
+        compose.awaitText("backup-conflicts", reviveNotice(1))
+        compose.tap("backup-open-conflicts")
+        compose.awaitText("conflict-title", "계정에서는 지워진 식물이에요")
+        compose.tap("back")
+        compose.awaitTag("backup-conflicts")
+        compose.tap("backup-done")
+        compose.awaitTag("restore")
     }
 
     /** Nothing of the file is on the device: no plant, photo, server id or waiting change, and no photo file. */

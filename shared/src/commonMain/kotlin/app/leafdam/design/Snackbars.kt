@@ -8,15 +8,16 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
@@ -38,6 +39,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalAccessibilityManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -146,30 +148,36 @@ internal fun SnackbarHost(snackbars: Snackbars, modifier: Modifier = Modifier) {
     ) { snack ->
         if (snack == null) return@AnimatedContent
         Box(Modifier.fillMaxWidth(), Alignment.Center) {
-            Row(
-                Modifier.widthIn(max = Dimens.maxContentWidth).fillMaxWidth().defaultMinSize(minHeight = 52.dp)
-                    .shadow(3.dp, MaterialTheme.shapes.medium).clip(MaterialTheme.shapes.medium).background(colors.inverseSurface)
-                    .pointerInput(Unit) {} // a tap beside 되돌리기 must not reach the button behind the message
-                    .padding(start = Spacing.lg, end = Spacing.xs),
-                Arrangement.spacedBy(Spacing.sm),
-                Alignment.CenterVertically,
-            ) {
-                AppText(
-                    snack.text,
-                    Modifier.weight(1f).padding(vertical = Spacing.md).announced().tagged("snackbar"),
-                    TextRole.Supporting,
-                    colors.inverseOnSurface,
-                )
-                if (snack.undo != null) {
-                    val interaction = remember { MutableInteractionSource() }
-                    Box(
-                        Modifier.defaultMinSize(Dimens.touchTarget, Dimens.touchTarget).clip(MaterialTheme.shapes.small)
-                            .clickable(interaction, ripple(), role = Role.Button) { snackbars.undo(snack) }
-                            .tagged("snackbar-action").padding(horizontal = Spacing.md),
-                        Alignment.Center,
-                    ) { AppText("되돌리기", role = TextRole.Strong, color = colors.inversePrimary) }
+            val frame = Modifier.widthIn(max = Dimens.maxContentWidth).fillMaxWidth().defaultMinSize(minHeight = 52.dp)
+                .shadow(3.dp, MaterialTheme.shapes.medium).clip(MaterialTheme.shapes.medium).background(colors.inverseSurface)
+                .pointerInput(Unit) {} // a tap beside 되돌리기 must not reach the button behind the message
+            // Beside the button large text would break into short lines, so it gets the whole width then.
+            if (snack.undo != null && LocalDensity.current.fontScale >= Dimens.LARGE_FONT_SCALE) {
+                Column(frame.padding(horizontal = Spacing.xs, vertical = Spacing.xs), Arrangement.spacedBy(Spacing.sm)) {
+                    Message(snack, Modifier.fillMaxWidth().padding(start = Spacing.md, end = Spacing.md, top = Spacing.sm))
+                    UndoButton(Modifier.align(Alignment.End)) { snackbars.undo(snack) }
+                }
+            } else {
+                Row(frame.padding(start = Spacing.lg, end = Spacing.xs), Arrangement.spacedBy(Spacing.sm), Alignment.CenterVertically) {
+                    Message(snack, Modifier.weight(1f).padding(vertical = Spacing.md))
+                    if (snack.undo != null) UndoButton { snackbars.undo(snack) }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun Message(snack: Snack, modifier: Modifier) =
+    AppText(snack.text, modifier.announced().tagged("snackbar"), TextRole.Supporting, MaterialTheme.colorScheme.inverseOnSurface)
+
+@Composable
+private fun UndoButton(modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    Box(
+        modifier.defaultMinSize(Dimens.touchTarget, Dimens.touchTarget).clip(MaterialTheme.shapes.small)
+            .clickable(interaction, ripple(), role = Role.Button, onClick = onClick)
+            .tagged("snackbar-action").padding(horizontal = Spacing.md),
+        Alignment.Center,
+    ) { AppText("되돌리기", role = TextRole.Strong, color = MaterialTheme.colorScheme.inversePrimary) }
 }

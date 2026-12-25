@@ -1,12 +1,12 @@
 package app.leafdam.data
 
+import app.leafdam.Today
 import app.leafdam.data.DeleteConflictKind.CHANGED_DELETED_PLANT
 import app.leafdam.data.DeleteConflictKind.CHANGED_DELETED_RECORD
 import app.leafdam.data.DeleteConflictKind.DELETED_CHANGED_PLANT
 import app.leafdam.data.DeleteConflictKind.DELETED_CHANGED_RECORD
-import app.leafdam.Today
-import app.leafdam.ui.deleteChoiceLabel
 import app.leafdam.ui.deleteChoiceEffect
+import app.leafdam.ui.deleteChoiceLabel
 import app.leafdam.ui.deleteChoiceQuestion
 import app.leafdam.ui.deleteConflictSides
 import app.leafdam.ui.deleteConflictText
@@ -96,7 +96,7 @@ class DeleteConflictRulesTest {
             deleteChoiceQuestion(conflict(DELETED_CHANGED_RECORD, RecordValues.ScheduleValues(7, 20_830), 1)),
         )
         assertEquals(
-            "몬스테라를 삭제할까요?" to "식물과 일정, 돌봄 기록, 성장 기록과 사진이 모든 기기에서 지워져요. 되돌릴 수 없어요.",
+            "“몬스테라” 삭제할까요?" to "식물과 일정, 돌봄 기록, 성장 기록과 사진이 모든 기기에서 지워져요. 되돌릴 수 없어요.",
             deleteChoiceQuestion(conflict(DELETED_CHANGED_PLANT, null, 4)),
         )
     }

@@ -77,7 +77,7 @@ class TodayScreenTest {
 
     private fun recorded(kind: String) = countRows(context, "SELECT COUNT(*) FROM watering_events WHERE kind = '$kind'")
 
-    private fun assertSummary(text: String, count: String) = assertEquals(listOf(text, "오늘 돌볼 식물", count), compose.textsOf("today-summary"))
+    private fun assertSummary(text: String, count: String) = assertEquals(listOf(text, "오늘 돌볼 식물 $count"), compose.textsOf("today-summary"))
 
     @Test
     fun theSummaryCountsPlantsAndTheDayEndsWithWhatIsComing() {
@@ -92,12 +92,12 @@ class TodayScreenTest {
         compose.node("today-care-fertilizing-1").assertTextContains("비료 1월 10일 예정").assertTextContains("2일 지남")
 
         compose.tap("done-2")
-        compose.awaitText("snackbar", "스투키에 물을 줬어요. 다음 물주기는 1월 15일이에요.")
+        compose.awaitText("snackbar", "스투키 물주기 완료 · 다음 1월 15일")
         compose.awaitText("today-summary", "1개")
         assertSummary("아직 할 일이 있어요", "1개")
         compose.tap("done-1")
         compose.tap("care-done-fertilizing-1")
-        compose.node("today-empty").assertTextEquals("오늘 돌봄을 마쳤어요")
+        compose.node("today-empty").assertTextEquals("오늘 남은 돌봄이 없어요")
         compose.awaitGone("today-summary")
 
         // The next seven days, the closest first; the repotting in 30 days is not among them.
@@ -118,7 +118,7 @@ class TodayScreenTest {
         store("몬스테라", TODAY)
         launch()
         compose.tap("done-1")
-        compose.awaitText("today-empty", "오늘 돌봄을 마쳤어요")
+        compose.awaitText("today-empty", "오늘 남은 돌봄이 없어요")
         compose.tap("snackbar-action")
         compose.node("today-item-1").assertTextContains("오늘 물주기")
         assertSummary("지금 할 수 있는 돌봄", "1개") // a record that was taken back does not count
@@ -143,7 +143,7 @@ class TodayScreenTest {
         assertEquals(0, recorded("snoozed") + recorded("skipped"))
 
         compose.insteadOfWatering(1, "skip")
-        compose.awaitText("snackbar", "몬스테라의 물주기를 건너뛰었어요. 다음 물주기는 1월 14일이에요.")
+        compose.awaitText("snackbar", "몬스테라 물주기 건너뜀 · 다음 1월 14일")
         compose.awaitTag("today-empty")
         assertEquals(1, recorded("skipped"))
     }
@@ -178,7 +178,7 @@ class TodayScreenTest {
         compose.awaitText("today-empty", "아직 돌봄 일정이 없어요")
         compose.setWatering(1, 7, TODAY + 1)
         compose.openTab(Tab.TODAY)
-        compose.awaitText("today-empty", "오늘 할 일이 없어요")
+        compose.awaitText("today-empty", "오늘 남은 돌봄이 없어요")
         compose.node("upcoming-watering-1").assertTextEquals("몬스테라 물주기", "1월 13일 (수) · 내일")
     }
 
@@ -186,14 +186,14 @@ class TodayScreenTest {
     fun aScheduleMoreThanAWeekAwayIsNeitherListedNorTakenForNone() {
         store("몬스테라", TODAY + 8)
         launch()
-        compose.awaitText("today-empty", "오늘 할 일이 없어요")
+        compose.awaitText("today-empty", "오늘 남은 돌봄이 없어요")
         compose.awaitText("today-empty-text", "앞으로 일주일은 돌볼 일이 없어요.")
         assertFalse(compose.isShown("upcoming-watering-1"))
 
         storeCare(1, CareType.FERTILIZING, TODAY) // every 30 days
         scenario!!.recreate()
         compose.tap("care-done-fertilizing-1")
-        compose.awaitText("today-empty", "오늘 돌봄을 마쳤어요")
+        compose.awaitText("today-empty", "오늘 남은 돌봄이 없어요")
         compose.awaitText("today-empty-text", "앞으로 일주일은 돌볼 일이 없어요.")
         assertFalse(compose.isShown("upcoming-fertilizing-1"))
 

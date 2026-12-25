@@ -4,6 +4,7 @@ import app.leafdam.auth.Accounts
 import app.leafdam.auth.AuthOutcome
 import app.leafdam.auth.MemorySecrets
 import app.leafdam.auth.ServerConfig
+import app.leafdam.ui.photoReplaceable
 import app.leafdam.ui.photoRetryable
 import app.leafdam.ui.photoSyncLabel
 import io.ktor.client.engine.mock.MockEngine
@@ -99,6 +100,11 @@ class PhotoRulesTest {
             SyncState.entries.filter { photoRetryable(PhotoSyncStatus(it)) },
             "the user can ask again after a failure or a refusal",
         )
+        PhotoRefusal.entries.forEach {
+            val refused = PhotoSyncStatus(SyncState.REJECTED, it)
+            assertTrue(photoReplaceable(refused) && !photoRetryable(refused), "$it: only another photo helps")
+        }
+        assertFalse(SyncState.entries.any { photoReplaceable(PhotoSyncStatus(it)) }, "the same photo may still go through")
         PhotoRefusal.entries.forEach { assertEquals(it, PhotoRefusal.of(it.stored)) }
         assertNull(PhotoRefusal.of(null))
     }

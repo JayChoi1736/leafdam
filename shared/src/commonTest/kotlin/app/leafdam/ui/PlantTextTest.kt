@@ -48,6 +48,13 @@ class PlantTextTest {
     }
 
     @Test
+    fun aLongNameIsCutWhereTheRestOfTheLineMattersMore() {
+        assertEquals("열네 글자로 된 식물이름", shortName("열네 글자로 된 식물이름"))
+        assertEquals("거실 창가에 둔 아주 큰…", shortName("거실 창가에 둔 아주 큰 떡갈고무나무"))
+        assertEquals("“Monstera”", quoted("Monstera"))
+    }
+
+    @Test
     fun aPlantsCardNamesTheNextWateringShort() {
         assertEquals(
             listOf("물주기 오늘", "물주기 내일", "물주기 3일 뒤", "물주기 2일 지남", "물주기 일정 없음"),

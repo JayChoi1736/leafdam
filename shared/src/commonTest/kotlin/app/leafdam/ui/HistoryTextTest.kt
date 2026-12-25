@@ -88,5 +88,7 @@ class HistoryTextTest {
         assertEquals(listOf("물 줌", "물주기 미룸", "물주기 건너뜀"), WateringEventKind.entries.map(::wateringTitle))
         assertEquals(listOf("비료 줌", "분갈이함"), CareType.entries.map(::careTitle))
         assertEquals(listOf("물주기", "비료", "분갈이", "성장"), RecordKind.entries.map { it.label })
+        assertEquals("물주기 취소", canceledTitle(RecordKind.WATERING))
+        assertEquals("‘비료 줌’ 기록을 취소했어요", canceledNote(careTitle(CareType.FERTILIZING)))
     }
 }

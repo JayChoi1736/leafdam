@@ -14,10 +14,11 @@ import androidx.compose.ui.focus.FocusRequester
 import app.leafdam.auth.AccountState
 import app.leafdam.auth.Accounts
 import app.leafdam.auth.AuthOutcome
+import app.leafdam.auth.AuthProblem
 import app.leafdam.auth.GoogleIdTokens
 import app.leafdam.design.AppCard
-import app.leafdam.design.AppText
 import app.leafdam.design.ButtonStyle
+import app.leafdam.design.EmailText
 import app.leafdam.design.FocusOnOpen
 import app.leafdam.design.LabeledField
 import app.leafdam.design.Lead
@@ -32,6 +33,7 @@ import app.leafdam.resources.leafdam_ic_info
 import app.leafdam.ui.NO_EMAIL
 import app.leafdam.ui.WITHDRAW_REAUTH
 import app.leafdam.ui.WITHDRAW_REAUTH_GOOGLE
+import app.leafdam.ui.interruptedMessage
 import app.leafdam.ui.passwordProblem
 import app.leafdam.ui.withdrawProblemMessage
 
@@ -70,14 +72,30 @@ private fun ConfirmPage(
     var password by remember { mutableStateOf("") } // never saved into instance state
     var passwordError by rememberSaveable { mutableStateOf<String?>(null) }
     var answer by rememberSaveable(stateSaver = Answer.Saver) { mutableStateOf<Answer?>(null) }
+    var refused by remember { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
     FocusOnOpen(focus)
+    LaunchedEffect(requests.interrupted) {
+        if (requests.interrupted != "withdraw-confirm") return@LaunchedEffect
+        passwordError = interruptedMessage("본인 확인")
+        requests.forgetInterrupted()
+        focus.requestFocus()
+    }
+    // A field takes the cursor only once the request is over and it can be used again.
+    LaunchedEffect(refused, requests.busy) {
+        if (!refused || requests.busy) return@LaunchedEffect
+        refused = false
+        focus.requestFocus()
+    }
 
+    /** A wrong password is said at its field, everything else on the page. */
     fun request(tag: String, password: String?, google: GoogleIdTokens?, onAnswer: () -> Unit = {}) = requests.run(tag) {
         answer = null
         val outcome = withdraw(password, google)
         onAnswer()
-        answer = (outcome as? AuthOutcome.Failed)?.let { Answer(withdrawProblemMessage(it.problem, account.email)) }
+        val problem = (outcome as? AuthOutcome.Failed)?.problem ?: return@run
+        refused = password != null && problem == AuthProblem.WrongCredentials
+        if (refused) passwordError = withdrawProblemMessage(problem) else answer = Answer(withdrawProblemMessage(problem))
     }
 
     fun submit() {
@@ -94,12 +112,12 @@ private fun ConfirmPage(
     ) {
         Lead("본인인지 확인할게요", if (google != null) WITHDRAW_REAUTH_GOOGLE else WITHDRAW_REAUTH, supportingTag = "withdraw-reauth")
         AppCard {
-            AppText(account.email ?: NO_EMAIL, Modifier.tagged("account-email"), TextRole.Title)
+            EmailText(account.email ?: NO_EMAIL, Modifier.tagged("account-email"), TextRole.Title)
             LabeledField(
                 "비밀번호", password, "withdraw-password", passwordError, onImeAction = { submit() }, password = true,
                 autofill = ContentType.Password, enabled = !requests.busy, focus = focus,
             ) { typed ->
-                passwordError = passwordError?.let { passwordProblem(typed) }
+                passwordError = passwordError.takeIf { passwordProblem(typed) != null }
                 password = typed
             }
             if (google != null) {
@@ -109,7 +127,7 @@ private fun ConfirmPage(
             }
         }
         answer?.let { AnswerNotice(it, "account-message") }
-        Notice("확인하면 이 계정의 기록과 사진이 바로 지워지고 되돌릴 수 없어요.", Res.drawable.leafdam_ic_info, problem = true)
+        Notice("확인하면 이 계정의 기록과 사진이 바로 지워지고 되돌릴 수 없어요.", Res.drawable.leafdam_ic_info, quiet = true)
         RequestButton("탈퇴하지 않기", "탈퇴하지 않기", "withdraw-cancel", requests, ButtonStyle.Text, onBack)
     }
 }

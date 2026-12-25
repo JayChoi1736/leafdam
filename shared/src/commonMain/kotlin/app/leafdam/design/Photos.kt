@@ -24,6 +24,7 @@ import app.leafdam.data.GrowthPhotos
 import app.leafdam.resources.Res
 import app.leafdam.resources.leafdam_ic_photo
 import app.leafdam.resources.leafdam_plant_aloe
+import app.leafdam.resources.leafdam_plant_any
 import app.leafdam.resources.leafdam_plant_calathea
 import app.leafdam.resources.leafdam_plant_monstera
 import app.leafdam.resources.leafdam_plant_pothos
@@ -31,15 +32,22 @@ import app.leafdam.resources.leafdam_plant_rubber_plant
 import app.leafdam.resources.leafdam_plant_snake_plant
 import app.leafdam.ui.MESSAGE_PHOTO_MISSING
 import kotlin.coroutines.cancellation.CancellationException
+import org.jetbrains.compose.resources.DrawableResource
 
 private val PLANT_DRAWINGS = listOf(
-    Res.drawable.leafdam_plant_monstera,
-    Res.drawable.leafdam_plant_snake_plant,
-    Res.drawable.leafdam_plant_rubber_plant,
-    Res.drawable.leafdam_plant_pothos,
-    Res.drawable.leafdam_plant_calathea,
-    Res.drawable.leafdam_plant_aloe,
+    "몬스테라" to Res.drawable.leafdam_plant_monstera,
+    "산세베리아" to Res.drawable.leafdam_plant_snake_plant,
+    "고무나무" to Res.drawable.leafdam_plant_rubber_plant,
+    "스킨답서스" to Res.drawable.leafdam_plant_pothos,
+    "칼라데아" to Res.drawable.leafdam_plant_calathea,
+    "알로에" to Res.drawable.leafdam_plant_aloe,
 )
+
+/** The drawing of the species a plant is named after, or one that shows no species in particular. */
+internal fun plantDrawing(name: String): DrawableResource {
+    val word = name.filterNot(Char::isWhitespace)
+    return PLANT_DRAWINGS.firstOrNull { (species, _) -> species in word }?.second ?: Res.drawable.leafdam_plant_any
+}
 
 /** The px a photo is read at: the whole screen, across a card, and in a list where many are in memory at once. */
 internal const val FULL_SIDE = 1536
@@ -68,35 +76,36 @@ internal fun photoState(photos: GrowthPhotos, photoId: String, reloadKey: Int, m
     }.value
 }
 
-/** [state]'s photo, whole and centered whatever its shape, fading in over the waiting color. */
+/** [state]'s photo, centered, fading in over the waiting color. A small frame is filled ([ContentScale.Crop]), a large one shows it whole. */
 @Composable
-internal fun PhotoImage(state: PhotoState, description: String?, modifier: Modifier = Modifier) {
+internal fun PhotoImage(state: PhotoState, description: String?, modifier: Modifier = Modifier, scale: ContentScale = ContentScale.Fit) {
     val opacity by animateFloatAsState(if (state is PhotoState.Shown) 1f else 0f, tween(Motion.CONTENT))
-    if (state is PhotoState.Shown) Image(state.bitmap, description, modifier.graphicsLayer { alpha = opacity }, contentScale = ContentScale.Fit)
+    if (state is PhotoState.Shown) Image(state.bitmap, description, modifier.graphicsLayer { alpha = opacity }, contentScale = scale)
 }
 
 /**
- * The picture of a plant: its newest growth photo [photoId], or a drawing that stays the same for
- * this plant. Only a picture next to the plant's name, so screen readers skip it.
+ * The picture of the plant called [name]: its newest growth photo [photoId], or a drawing. Only a
+ * picture next to the plant's name, so screen readers skip it.
  */
 @Composable
 internal fun PlantPicture(
-    plantId: Long,
+    name: String,
     photoId: String?,
     photos: GrowthPhotos,
     reloadKey: Int,
     modifier: Modifier = Modifier,
     shape: Shape = MaterialTheme.shapes.medium,
     maxSide: Int = TILE_SIDE,
+    scale: ContentScale = ContentScale.Crop,
 ) {
     val state = photoId?.let { photoState(photos, it, reloadKey, maxSide) } ?: PhotoState.Missing
     val colors = MaterialTheme.colorScheme
     val paper = if (state == PhotoState.Loading) colors.surfaceContainerHighest else colors.primaryContainer
     Box(modifier.clip(shape).background(paper), Alignment.Center) {
         if (state == PhotoState.Missing) {
-            Artwork(PLANT_DRAWINGS[(plantId % PLANT_DRAWINGS.size).toInt()], Modifier.matchParentSize())
+            Artwork(plantDrawing(name), Modifier.matchParentSize())
         } else {
-            PhotoImage(state, description = null, Modifier.matchParentSize())
+            PhotoImage(state, description = null, Modifier.matchParentSize(), scale)
         }
     }
 }
