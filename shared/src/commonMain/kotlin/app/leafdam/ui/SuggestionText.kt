@@ -1,6 +1,5 @@
 package app.leafdam.ui
 
-import app.leafdam.Today
 import app.leafdam.schedule.CycleSuggestion
 import app.leafdam.schedule.ScheduleKind
 import app.leafdam.schedule.Season
@@ -9,9 +8,7 @@ import app.leafdam.schedule.SuggestionBasis
 
 // Texts of docs/care-suggestions.md.
 
-const val SUGGESTION_INTRO = "흙 상태를 골라 주세요. 계절과 최근 관리 간격을 함께 살펴 주기를 제안해요. 승인하기 전에는 일정이 바뀌지 않아요."
-const val SUGGESTIONS_NONE = "바꿀 주기가 없어요."
-const val SUGGESTIONS_NO_SCHEDULE = "식물 상세에서 물주기·비료·분갈이 일정을 먼저 설정해 주세요."
+const val SUGGESTION_INTRO = "계절과 최근에 돌본 날짜도 함께 살펴요. 제안을 적용하기 전에는 일정이 바뀌지 않아요."
 
 /** What the screens call the schedule [kind] changes. */
 fun scheduleKindLabel(kind: ScheduleKind): String = when (kind) {
@@ -20,12 +17,12 @@ fun scheduleKindLabel(kind: ScheduleKind): String = when (kind) {
     ScheduleKind.REPOTTING -> "분갈이"
 }
 
-/** The soil state button's label. */
+/** The soil state chip's label; it also ends the sentence "흙이 …". */
 fun soilLabel(soil: SoilState): String = when (soil) {
-    SoilState.DRY -> "말라 있음"
-    SoilState.MOIST -> "촉촉함"
-    SoilState.WET -> "축축함"
-    SoilState.COMPACTED -> "굳어서 물이 잘 안 빠짐"
+    SoilState.DRY -> "말라 있어요"
+    SoilState.MOIST -> "촉촉해요"
+    SoilState.WET -> "축축해요"
+    SoilState.COMPACTED -> "굳어서 물이 잘 안 빠져요"
 }
 
 fun seasonLabel(season: Season): String = when (season) {
@@ -35,47 +32,55 @@ fun seasonLabel(season: Season): String = when (season) {
     Season.WINTER -> "겨울"
 }
 
-/** The picked soil and today's season, shown above the suggestions. */
-fun suggestionCondition(soil: SoilState, season: Season): String = "흙 상태: ${soilLabel(soil)} · 계절: ${seasonLabel(season)}"
+/** What the suggestions were made for: "흙이 축축해요 · 겨울". */
+fun suggestionCondition(soil: SoilState, season: Season): String = "흙이 ${soilLabel(soil)} · ${seasonLabel(season)}"
 
-/** What the suggestion changes: the interval and the next due date, before and after. */
-fun suggestionChange(s: CycleSuggestion, today: Today): String {
-    val label = scheduleKindLabel(s.kind)
-    return "$label 주기 ${s.fromIntervalDays}일 → ${s.intervalDays}일 · " +
-        "다음 $label ${dateText(s.fromNextDueEpochDay, today.epochDay)} → ${dateText(s.nextDueEpochDay, today.epochDay)}"
+/** Something that changes, as it is drawn and as a screen reader says it, which skips the arrow. */
+class Change(from: String, to: String) {
+    val drawn = "$from → $to"
+    val spoken = "이전 $from, 변경 후 $to"
 }
+
+fun intervalChange(s: CycleSuggestion): Change = Change("${s.fromIntervalDays}일마다", "${s.intervalDays}일마다")
+
+fun nextDueChange(s: CycleSuggestion, todayEpochDay: Long): Change =
+    Change(dayLabel(s.fromNextDueEpochDay, todayEpochDay), dayLabel(s.nextDueEpochDay, todayEpochDay))
 
 /** The sentence that says why, from the rule and the numbers it used. */
 fun suggestionReason(s: CycleSuggestion): String = when (val basis = s.basis) {
     is SuggestionBasis.SoilStillWet -> if (basis.season == Season.WINTER) {
-        "물 줄 날이 됐는데 흙이 아직 축축해요. 겨울(12~2월)에는 흙이 더디게 말라 주기를 1/3만큼 늘려요."
+        "물 줄 날인데 흙이 아직 축축해요. 겨울(12~2월)에는 흙이 천천히 말라 물 주는 간격을 3분의 1 늘려 보세요."
     } else {
-        "물 줄 날이 됐는데 흙이 아직 축축해요. 흙이 마르는 것보다 주기가 짧다는 뜻이라 주기를 1/4만큼 늘려요."
+        "물 줄 날인데 흙이 아직 축축해요. 흙이 마를 시간을 더 주도록 물 주는 간격을 4분의 1 늘려 보세요."
     }
     is SuggestionBasis.SoilDryEarly -> if (basis.season == Season.SUMMER) {
-        "다음 물주기까지 ${basis.daysUntilDue}일 남았는데 흙이 벌써 말랐어요. 여름(6~8월)에는 흙이 빨리 말라 주기를 1/3만큼 줄여요."
+        "${basis.daysUntilDue}일 뒤가 물 줄 날인데 흙이 벌써 말랐어요. 여름(6~8월)에는 흙이 빨리 말라 물 주는 간격을 3분의 1 줄여 보세요."
     } else {
-        "다음 물주기까지 ${basis.daysUntilDue}일 남았는데 흙이 벌써 말랐어요. 흙이 마르는 것보다 주기가 길다는 뜻이라 주기를 1/4만큼 줄여요."
+        "${basis.daysUntilDue}일 뒤가 물 줄 날인데 흙이 벌써 말랐어요. 물 주는 간격을 4분의 1 줄여 보세요."
     }
     is SuggestionBasis.LateCompletions ->
-        "최근 ${scheduleKindLabel(s.kind)} 완료 3번의 간격이 ${basis.gaps[0]}일, ${basis.gaps[1]}일로 " +
-            "두 번 모두 주기 ${s.fromIntervalDays}일보다 ${basis.longerBy}일 이상 길었어요. " +
-            "실제로 하는 간격에 맞춰 주기를 ${s.intervalDays}일로 늘려요."
+        "최근 ${scheduleKindLabel(s.kind)} 기록 세 번 사이의 간격은 ${basis.gaps[0]}일과 ${basis.gaps[1]}일이었어요. " +
+            "둘 다 정해 둔 ${s.fromIntervalDays}일보다 ${basis.longerBy}일 이상 길어요. " +
+            "실제로 돌보는 간격에 맞춰 ${s.intervalDays}일로 늘려 보세요."
     SuggestionBasis.WinterFertilizing ->
-        "겨울(12~2월)에는 식물이 거의 자라지 않아 비료를 덜 줘요. 주기가 ${s.intervalDays}일보다 짧아 ${s.intervalDays}일로 늘려요. " +
-            "봄이 되면 비료 일정 수정에서 다시 줄일 수 있어요."
+        "겨울(12~2월)에는 식물이 천천히 자라요. 지금보다 비료를 덜 주도록 간격을 ${s.intervalDays}일로 늘려 보세요. " +
+            "봄이 되면 비료 일정에서 다시 줄일 수 있어요."
     SuggestionBasis.CompactedSoil ->
-        "흙이 굳어 물이 잘 빠지지 않으면 분갈이할 때가 가까워졌다는 신호예요. 주기를 1/4만큼 줄여 다음 분갈이를 앞당겨요."
+        "흙이 굳고 물이 잘 안 빠지면 분갈이할 때가 가까워졌다는 뜻이에요. 간격을 4분의 1 줄여 다음 분갈이를 앞당겨 보세요."
 }
 
-/** Shown after the user approved [s] and it was applied. */
-fun suggestionApprovedMessage(s: CycleSuggestion, today: Today): String {
-    val label = scheduleKindLabel(s.kind)
-    return "$label 주기를 ${s.intervalDays}일로 바꿨어요. 다음 $label ${dateText(s.nextDueEpochDay, today.epochDay)}."
-}
+/** Shown after [s] was applied. */
+fun suggestionAppliedMessage(s: CycleSuggestion, todayEpochDay: Long): String =
+    "${scheduleKindLabel(s.kind)} 간격을 ${s.intervalDays}일로 바꿨어요. 다음 예정일은 ${dateText(s.nextDueEpochDay, todayEpochDay)}이에요."
 
-/** Shown after the user rejected the suggestion for [kind]; nothing was saved. */
-fun suggestionRejectedMessage(kind: ScheduleKind): String = "제안을 거절했어요. ${scheduleKindLabel(kind)} 일정은 그대로예요."
+/** Shown after the user kept the [kind] schedule as it is; nothing was saved. */
+fun suggestionKeptMessage(kind: ScheduleKind): String = "${scheduleKindLabel(kind)} 일정은 그대로 뒀어요."
 
-/** Shown when the [kind] schedule changed after the suggestion was computed, so it was not applied. */
-fun suggestionStaleMessage(kind: ScheduleKind): String = "그 사이 ${scheduleKindLabel(kind)} 일정이 바뀌어 적용하지 않았어요. 다시 확인해 주세요."
+/** The [kind] schedule changed after the suggestion was computed, so it was not applied. */
+fun suggestionStaleTitle(kind: ScheduleKind): String = "${scheduleKindLabel(kind)} 일정이 먼저 바뀌었어요"
+
+const val SUGGESTION_STALE = "제안은 적용하지 않았어요. 지금 일정을 확인해 주세요."
+
+/** A schedule once every suggestion is answered: "물주기는 10일마다 · 다음은 1월 15일 (금)". */
+fun scheduleNow(kind: ScheduleKind, intervalDays: Int, nextDueEpochDay: Long, todayEpochDay: Long): String =
+    "${scheduleKindLabel(kind)}는 ${intervalSummary(intervalDays, nextDueEpochDay, todayEpochDay)}"

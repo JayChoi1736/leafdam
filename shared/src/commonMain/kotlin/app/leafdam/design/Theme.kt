@@ -192,7 +192,6 @@ internal object Spacing {
     val md = 12.dp
     val lg = 16.dp
     val xl = 20.dp
-    val xxl = 24.dp
 }
 
 internal object Dimens {
@@ -211,7 +210,6 @@ internal object Dimens {
 
 /** Durations in ms. Compose drops them to nothing when the system removes animations. */
 internal object Motion {
-    const val PRESS = 80
     const val SNACKBAR = 160
     const val CONTENT = 180
     const val SHEET = 240
