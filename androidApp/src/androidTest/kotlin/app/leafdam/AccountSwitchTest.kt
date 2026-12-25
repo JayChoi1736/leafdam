@@ -331,7 +331,7 @@ class AccountSwitchTest {
 
         scenario!!.recreate()
         gate.complete(Unit)
-        compose.awaitTag("sign-in")
+        compose.awaitText("account-message", MESSAGE_SIGNED_OUT)
         compose.tap("back")
         compose.awaitSignedOut()
         assertPlantsShown()
@@ -354,7 +354,7 @@ class AccountSwitchTest {
         compose.onNodeWithTag("sign-out-anyway-note").assertTextEquals(NOTE_SIGN_OUT_ANYWAY)
         val sync = compose.onNodeWithTag("sync-then-sign-out").fetchSemanticsNode().boundsInRoot.top
         val anyway = compose.onNodeWithTag("sign-out-anyway").fetchSemanticsNode().boundsInRoot.top
-        assertTrue("동기화 후 로그아웃 comes first", sync < anyway)
+        assertTrue("기록을 보내고 로그아웃 comes first", sync < anyway)
 
         // (a) Offline: nothing could be sent, so A stays signed in with its records.
         compose.tap("sync-then-sign-out")
@@ -387,7 +387,7 @@ class AccountSwitchTest {
         compose.waitUntil(10_000) { unsent.waiting[USER_A] == 0 }
         assertEverySendUsedItsOwnSession()
 
-        // With a connection "동기화 후 로그아웃" sends and then signs out.
+        // With a connection "기록을 보내고 로그아웃" sends and then signs out.
         unsent.waiting[USER_A] = 2
         compose.openAccount()
         compose.tap("sign-out")
@@ -419,6 +419,10 @@ class AccountSwitchTest {
         compose.openAccount()
         compose.tap("withdraw-open")
         compose.awaitText("withdraw-warning", WITHDRAW_WARNING)
+        compose.tap("withdraw-dismiss")
+        compose.awaitGone("withdraw-warning")
+        assertEquals("nothing goes without a yes", emptyList<String?>(), deletions.toList())
+        compose.openWithdrawal()
         compose.type("withdraw-password", WRONG_PASSWORD)
         compose.tap("withdraw-confirm")
         compose.awaitText("account-message", withdrawProblemMessage(AuthProblem.WrongCredentials, EMAIL_A))
@@ -429,7 +433,7 @@ class AccountSwitchTest {
         compose.awaitTag("sign-out")
         assertEquals(1, localRowsOf(context, USER_A).first)
 
-        compose.tap("withdraw-open")
+        compose.openWithdrawal()
         compose.type("withdraw-password", PASSWORD)
         compose.tap("withdraw-confirm")
         compose.awaitText("account-deleted", deletedMessage(ReauthAccount(USER_A, EMAIL_A)))
@@ -462,7 +466,7 @@ class AccountSwitchTest {
         launch()
         signIn(EMAIL_A)
         compose.openAccount()
-        compose.tap("withdraw-open")
+        compose.openWithdrawal()
         compose.node("withdraw-password").performClick()
         compose.awaitAboveKeyboard(scenario!!, "withdraw-password", "withdraw-confirm")
         compose.onNodeWithTag("withdraw-password").performTextInput("12345")
@@ -510,13 +514,13 @@ class AccountSwitchTest {
             Os.chmod(kept.path, READ_ONLY_DIR)
             assertFalse("storage refuses to delete files in the folder", File(kept, "p-a").delete())
             compose.openAccount()
-            compose.tap("withdraw-open")
+            compose.openWithdrawal()
             compose.type("withdraw-password", PASSWORD)
             compose.tap("withdraw-confirm")
             compose.awaitText("account-deleted", notice)
             compose.tap("deleted-ack")
             compose.awaitText("deleted-files-left", MESSAGE_DELETED_FILES_LEFT)
-            compose.onNodeWithTag("account-deleted").assertExists()
+            compose.onNodeWithTag("account-deleted-title").assertExists()
             assertTrue("the refused file is still there", File(kept, "p-a").isFile)
             assertEquals("A's plant stays, out of sight", 1, localRowsOf(context, USER_A).first)
             assertEquals(1, countRows(context, "SELECT COUNT(*) FROM growth_photos"))

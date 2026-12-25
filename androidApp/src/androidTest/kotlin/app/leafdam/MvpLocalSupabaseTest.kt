@@ -504,7 +504,7 @@ class MvpLocalSupabaseTest {
         compose.openTab(Tab.PLANTS)
         compose.awaitText("plant-item-1", "몬스테라", 20_000)
         compose.openTab(Tab.SETTINGS)
-        compose.awaitText("open-account", "로그인 · 가입", 20_000)
+        compose.awaitSignedOut()
         assertEquals(emptyList<String>(), File(context.filesDir, SECRET_STORE_DIR).list()?.toList().orEmpty())
 
         // The connection is back: the sign-in goes through and the record reaches the server once (AB-1).

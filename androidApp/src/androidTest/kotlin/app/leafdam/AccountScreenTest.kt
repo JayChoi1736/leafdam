@@ -99,6 +99,8 @@ class AccountScreenTest {
         compose.awaitText("account-message", authProblemMessage(AuthProblem.Network, "로그인"))
         compose.onNodeWithTag("account-email-input").assertTextEquals("plant@leafdam.test")
 
+        compose.tap("mode-sign-up")
+        compose.onNodeWithTag("account-email-input").assertTextEquals("plant@leafdam.test")
         compose.tap("sign-up")
         compose.awaitText("account-message", authProblemMessage(AuthProblem.Network, "가입"))
 

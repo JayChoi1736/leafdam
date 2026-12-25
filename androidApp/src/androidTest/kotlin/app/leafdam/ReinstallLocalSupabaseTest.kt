@@ -90,10 +90,9 @@ private val TABLES = listOf(
     "care_events", "care_completions", "growth_records", "growth_photos",
 )
 
-private const val EXPORTED = "식물 1개, 사진 1장을 내보냈어요."
-private const val RESTORED = "식물 1개, 사진 1장을 복원했어요."
-private const val NOTHING_NEW = "새로 복원할 기록이 없어 기존 기록을 유지했어요."
-private const val OTHER_ACCOUNT = "다른 계정에서 내보낸 파일이에요. 아무것도 복원하지 않았어요. 내보낸 계정으로 로그인한 뒤 다시 시도해 주세요."
+private val RESTORED = "기록을 복원했어요" to "식물 1개와 사진 1장을 더했어요."
+private val NOTHING_NEW = "새로 더할 기록이 없어요" to "기존 기록은 그대로예요."
+private val OTHER_ACCOUNT = "다른 계정의 백업 파일이에요" to "아무것도 복원하지 않았어요. 백업을 만든 계정으로 로그인한 뒤 다시 시도해 주세요."
 
 private val SERVER_ID = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
@@ -292,7 +291,7 @@ class ReinstallLocalSupabaseTest {
         compose.openTab(Tab.SETTINGS)
         compose.tap("open-account")
         compose.tap("sign-out")
-        compose.awaitTag("sign-in", 20_000)
+        compose.awaitTag("go-sign-in")
         compose.tap("back")
     }
 
@@ -482,28 +481,26 @@ class ReinstallLocalSupabaseTest {
 
     private fun ok(uri: Uri) = Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().setData(uri))
 
-    /** Exports the signed-in account's records through the account screen and goes back to 설정; returns the download. */
+    /** Exports the signed-in account's records through the backup page and goes back to 설정; returns the download. */
     private fun export(): Uri {
         val target = newDownload()
         saver.answer = ok(target)
-        compose.openTab(Tab.SETTINGS)
-        compose.tap("open-account")
+        compose.openBackup()
         compose.tap("export")
-        compose.awaitText("account-message", EXPORTED, 20_000)
+        compose.awaitBackupResult("백업 파일을 저장했어요", "식물 1개와 사진 1장이 들어 있어요.")
         compose.tap("back")
         return target
     }
 
-    /** Picks [source] in the stubbed "open" picker on the account screen, waits for [message] and goes back to 설정. */
-    private fun restore(source: Uri, message: String) {
+    /** Picks [source] in the stubbed "open" picker on the backup page, waits for [result] and goes back to 설정. */
+    private fun restore(source: Uri, result: Pair<String, String>) {
         opener.answer = ok(source)
         val launches = opener.launches.size
-        compose.openTab(Tab.SETTINGS)
-        compose.tap("open-account")
-        compose.awaitTag("restore", 20_000)
+        compose.openBackup()
+        compose.awaitTag("restore")
         compose.onNodeWithTag("account-message").assertDoesNotExist()
-        compose.tap("restore")
-        compose.awaitText("account-message", message, 20_000)
+        compose.askRestore()
+        compose.awaitBackupResult(result.first, result.second)
         assertEquals(launches + 1, opener.launches.size)
         compose.tap("back")
     }
