@@ -164,6 +164,7 @@ class SyncLocalSupabaseTest {
         compose.awaitText("sync-history-0", syncLabel(SyncState.WAITING), WAIT)
         compose.tap("edit-event")
         compose.tap("choose-skipped")
+        compose.tap("change-event")
         compose.tap("confirm")
         compose.awaitText("sync-history-0", syncLabel(SyncState.WAITING), WAIT)
         compose.tap("edit-plant")

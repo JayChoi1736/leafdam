@@ -491,7 +491,7 @@ class DeleteConflictLocalSupabaseTest {
         picker.answer = Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().setData(insertImage()))
         compose.tap("pick-photo")
         compose.tap("photo-gallery")
-        compose.awaitTag("growth-form-photo", 20_000)
+        compose.awaitTag("form-photo", 20_000)
         compose.tap("save")
         compose.awaitTag("growth-photo-0", 20_000)
         compose.awaitGone("sync-growth-0", 60_000)

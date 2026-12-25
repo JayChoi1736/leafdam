@@ -88,7 +88,9 @@ class CareScheduleTest {
         more.assertIsNotEnabled()
     }
 
+    /** Waits first: the detail stays on screen behind the form and reads the saved schedule a moment later. */
     private fun assertCare(type: String, interval: String, due: String) {
+        compose.awaitText("detail-care-$type", due)
         compose.node("detail-care-$type").assertTextEquals(due)
         assertEquals(listOf(interval), compose.textsOf("detail-care-interval-$type"))
     }
@@ -112,14 +114,14 @@ class CareScheduleTest {
         compose.tap("interval-apply")
         compose.awaitGone("interval-sheet")
         compose.pickDay("schedule-next-day", day("2027-01-12"))
-        compose.tap("save")
+        compose.submitSchedule()
         assertCare("fertilizing", "30일마다", "오늘 비료")
         compose.tap("edit-care-repotting")
         holdToLongestInterval(from = 730, max = 1095)
         compose.tap("interval-apply")
         compose.awaitGone("interval-sheet")
         compose.pickDay("schedule-next-day", day("2027-01-15"))
-        compose.tap("save")
+        compose.submitSchedule()
         assertCare("repotting", "1095일마다", "다음 분갈이 1월 15일 · 3일 뒤")
         compose.node("detail-no-schedule").assertIsDisplayed() // watering stays unset
 
@@ -146,7 +148,7 @@ class CareScheduleTest {
 
         // Cancel asks first and names the date that opens again.
         compose.tap("cancel-care-fertilizing")
-        compose.node("care-cancel-question").assertTextContains("다음 비료 2월 11일 → 1월 12일", substring = true)
+        compose.node("care-cancel-question").assertTextContains("다음 비료가 2월 11일 (목)에서 1월 12일 (화)로 돌아가요.", substring = true)
         compose.tap("dismiss-care-cancel")
         compose.awaitGone("care-cancel-question")
         compose.node("detail-care-fertilizing").assertTextContains("다음 비료 2월 11일", substring = true)

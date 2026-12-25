@@ -357,7 +357,7 @@ class MvpLocalSupabaseTest {
         picker.answer = Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().setData(insertImage(android.graphics.Color.GREEN)))
         compose.tap("pick-photo")
         compose.tap("photo-gallery")
-        compose.awaitTag("growth-form-photo", 20_000)
+        compose.awaitTag("form-photo", 20_000)
         compose.tap("save")
         compose.awaitTag("growth-photo-0", 20_000)
         listOf("sync-detail-plant", "sync-schedule", "sync-history-0", "sync-growth-0", "photo-sync-0").forEach { compose.awaitGone(it, 60_000) }

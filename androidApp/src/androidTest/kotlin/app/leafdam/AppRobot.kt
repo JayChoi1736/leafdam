@@ -1,5 +1,6 @@
 package app.leafdam
 
+import android.accessibilityservice.AccessibilityService
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -91,11 +92,23 @@ internal fun ComposeTestRule.type(tag: String, text: String) {
     onNodeWithTag(tag).performTextInput(text)
 }
 
-/** Opens [tab] by its button in the tab bar, leaving the screens above the open tab's root first. */
+/** The system's back, for the window in front: a dialog, a sheet or the app. An open keyboard takes it first. */
+internal fun ComposeTestRule.systemBack() {
+    waitForIdle()
+    InstrumentationRegistry.getInstrumentation().uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+}
+
+/** Leaves the open sheet, which must hold nothing unsaved: it would ask first. */
+internal fun ComposeTestRule.closeSheet() {
+    tap("sheet-close")
+    awaitGone("sheet-close")
+}
+
+/** Opens [tab] by its button in the tab bar, leaving the sheet and the screens above the open tab's root first. */
 internal fun ComposeTestRule.openTab(tab: Tab) {
     val button = "tab-${tab.name.lowercase()}"
     waitForIdle()
-    while (!isShown(button)) tap("back")
+    while (!isShown(button)) if (isShown("sheet-close")) closeSheet() else tap("back")
     tap(button)
 }
 
@@ -105,13 +118,29 @@ internal fun ComposeTestRule.openPlant(plantId: Long) {
     awaitTag("detail-name")
 }
 
-/** Adds a plant from 내 식물 and waits until the list is back. */
-internal fun ComposeTestRule.addPlant(name: String, location: String = "") {
+/** Opens the form that adds a plant from 내 식물 and types [name] in its first step. */
+internal fun ComposeTestRule.startPlant(name: String) {
     openTab(Tab.PLANTS)
     tap("add-plant")
     type("plant-name", name)
+}
+
+/** Goes on from the step before [step] of the form that adds a plant. */
+internal fun ComposeTestRule.goToStep(step: Int) {
+    tap("next")
+    awaitTag("step-$step")
+}
+
+/** Adds a plant without a photo or a schedule from 내 식물, leaves its detail and waits until the list is back. */
+internal fun ComposeTestRule.addPlant(name: String, location: String = "") {
+    startPlant(name)
+    goToStep(2)
     if (location.isNotEmpty()) type("plant-location", location)
-    tap("save")
+    goToStep(3)
+    goToStep(4)
+    tap("save-without-schedule")
+    awaitTag("detail-name")
+    tap("back")
     awaitTag("tab-plants")
 }
 
@@ -145,12 +174,18 @@ internal fun ComposeTestRule.pickDay(field: String, epochDay: Long) {
     awaitGone("calendar")
 }
 
+/** Saves the open schedule form as it is. The plant's detail is behind it all along, so only the sheet's end says it is over. */
+internal fun ComposeTestRule.submitSchedule() {
+    tap("save")
+    awaitGone("schedule")
+    awaitTag("detail-name")
+}
+
 /** Fills the open schedule form with both values and saves it. */
 internal fun ComposeTestRule.saveSchedule(intervalDays: Int, nextDueEpochDay: Long) {
     pickInterval(intervalDays)
     pickDay("schedule-next-day", nextDueEpochDay)
-    tap("save")
-    awaitTag("detail-name")
+    submitSchedule()
 }
 
 /** Gives plant [plantId] a watering schedule from its detail and leaves the detail open. */

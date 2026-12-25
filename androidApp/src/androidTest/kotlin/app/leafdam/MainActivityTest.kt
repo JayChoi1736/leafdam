@@ -17,6 +17,7 @@ import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.assertWidthIsEqualTo
@@ -41,6 +42,9 @@ import app.leafdam.ui.ERROR_NEXT_DAY
 import app.leafdam.ui.MESSAGE_PHOTO_DENIED
 import app.leafdam.ui.MESSAGE_PHOTO_MISSING
 import app.leafdam.ui.MESSAGE_PHOTO_UNREADABLE
+import app.leafdam.ui.MESSAGE_PLANT_ADDED
+import app.leafdam.ui.MESSAGE_PLANT_ADDED_WITHOUT_PHOTO
+import app.leafdam.ui.MESSAGE_SAVE_FAILED
 import app.leafdam.ui.plantDeleteQuestion
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
@@ -122,10 +126,15 @@ class MainActivityTest {
         scenario!!.moveToState(Lifecycle.State.RESUMED)
     }
 
+    /** Waits first: the detail stays on screen behind the schedule form and reads the saved schedule a moment later. */
     private fun assertWatering(interval: String, due: String) {
+        compose.awaitText("detail-interval", interval)
+        compose.awaitText("detail-next-due", due)
         compose.node("detail-next-due").assertTextEquals(due)
         assertEquals(listOf(interval), compose.textsOf("detail-interval"))
     }
+
+    private fun rowsIn(table: String): Int = countRows(context, "SELECT COUNT(*) FROM $table")
 
     @Test
     fun launchShowsEmptyStates() {
@@ -142,13 +151,12 @@ class MainActivityTest {
     fun registerEditScheduleTodayAndRestartKeepEveryValue() {
         launch()
 
-        // Blank name: error on the field, nothing stored.
-        compose.openTab(Tab.PLANTS)
-        compose.tap("add-plant")
-        compose.type("plant-name", "   ")
-        compose.tap("save")
+        // Blank name: error on the field, the step stays, nothing stored.
+        compose.startPlant("   ")
+        compose.tap("next")
         compose.node("plant-name-error").assertTextEquals(ERROR_BLANK_NAME)
         compose.onNodeWithContentDescription("식물 이름").assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Error))
+        compose.awaitTag("step-1")
         compose.tap("back")
         compose.tap("leave-discard")
         compose.node("plants-empty").assertIsDisplayed()
@@ -176,8 +184,9 @@ class MainActivityTest {
         compose.tap("save")
         compose.node("interval-error").assertTextEquals(ERROR_INTERVAL)
         compose.node("schedule-next-day-error").assertTextEquals(ERROR_NEXT_DAY)
-        compose.tap("back")
+        compose.closeSheet()
         compose.node("detail-no-schedule").assertIsDisplayed()
+        assertEquals(0, rowsIn("watering_schedules"))
 
         // Valid schedule: every 3 days, next today (2027-01-12 in Seoul).
         compose.tap("edit-schedule")
@@ -201,7 +210,7 @@ class MainActivityTest {
         compose.openPlant(1)
         compose.tap("edit-schedule")
         compose.pickInterval(7)
-        compose.tap("save")
+        compose.submitSchedule()
         assertWatering("7일마다", "다음 물주기 1월 14일 · 2일 뒤")
 
         // Restart: activity and database reopened from the file.
@@ -384,14 +393,17 @@ class MainActivityTest {
         compose.openPlant(1)
         compose.node("history-0").assertTextEquals("1월 12일 · 완료")
         compose.tap("edit-event")
-        compose.node("edit-target").assertTextEquals("1월 12일 · 완료")
-        compose.node("edit-current-due").assertTextEquals("다음 물주기 1월 15일 · 3일 뒤")
+        compose.awaitText("edit-target", "완료")
+        assertEquals(listOf("완료"), compose.textsOf("edit-target"))
+        compose.onNodeWithText("몬스테라 · 1월 12일 (화)").assertIsDisplayed()
+        compose.node("edit-current-due").assertTextEquals("다음 물주기는 1월 15일 (금)")
 
-        // Picking a change only asks; backing out writes nothing.
+        // Picking a kind asks nothing yet and its button only asks; backing out writes nothing.
         compose.tap("choose-skipped")
-        compose.node("confirm-question").assertTextEquals(
-            "'완료' 기록을 '건너뛰기'로 정정할까요? 기록 날짜는 그대로예요. 다음 물주기 1월 15일 → 1월 15일",
-        )
+        compose.onNodeWithTag("confirm-question").assertDoesNotExist()
+        compose.tap("change-event")
+        compose.node("confirm-question").assertTextEquals("기록 날짜는 그대로예요. 다음 물주기는 1월 15일 (금)로 같아요.")
+        compose.onNodeWithText("물주기 기록을 건너뛰기로 바꿀까요?").assertIsDisplayed()
         compose.tap("dismiss")
         compose.awaitGone("confirm-question")
         compose.tap("back")
@@ -401,7 +413,8 @@ class MainActivityTest {
         // Correct to snooze: action day 2027-01-12 + 1.
         compose.tap("edit-event")
         compose.tap("choose-snoozed")
-        compose.node("confirm-question").assertTextContains("다음 물주기 1월 15일 → 1월 13일", substring = true)
+        compose.tap("change-event")
+        compose.node("confirm-question").assertTextContains("다음 물주기가 1월 15일 (금)에서 1월 13일 (수)로 바뀌어요.", substring = true)
         compose.tap("confirm")
         compose.awaitText("history-0", "정정됨")
         compose.node("history-0").assertTextEquals("1월 12일 · 미루기 · 정정됨")
@@ -410,7 +423,7 @@ class MainActivityTest {
         // Cancel: the watering of the 12th opens again and is back in today's list.
         compose.tap("edit-event")
         compose.tap("choose-cancel")
-        compose.node("confirm-question").assertTextContains("1월 12일 회차가 다시 열려요.", substring = true)
+        compose.node("confirm-question").assertTextContains("다음 물주기가 1월 13일 (수)에서 1월 12일 (화)로 돌아가요.", substring = true)
         compose.tap("confirm")
         compose.awaitText("history-0", "취소됨")
         compose.node("history-0").assertTextEquals("1월 12일 · 미루기 · 정정됨 · 취소됨")
@@ -490,7 +503,7 @@ class MainActivityTest {
         picker.answer = Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
     }
 
-    /** Goes from the open growth form through its photo sheet to the system picker, which answers at once. */
+    /** Goes from the open growth form, or the photo step of a new plant, through the photo sheet to the system picker, which answers at once. */
     private fun pickPhoto() {
         compose.tap("pick-photo")
         compose.tap("photo-gallery")
@@ -522,13 +535,13 @@ class MainActivityTest {
         compose.waitUntil(5_000) { picker.launches.get() == 1 }
         compose.waitForIdle()
         compose.node("growth-no-photo").assertIsDisplayed()
-        compose.onNodeWithTag("growth-message").assertDoesNotExist()
+        compose.onNodeWithTag("photo-message").assertDoesNotExist()
         compose.node("growth-memo").assertTextEquals("새 잎 2장")
 
         // Access denied (READ_CONTACTS never granted): message, memo kept, no photo.
         answerPicked(Uri.parse("content://com.android.contacts/contacts/1/photo"))
         pickPhoto()
-        compose.awaitText("growth-message", MESSAGE_PHOTO_DENIED)
+        compose.awaitText("photo-message", MESSAGE_PHOTO_DENIED)
         compose.node("growth-no-photo").assertIsDisplayed()
         compose.node("growth-memo").assertTextEquals("새 잎 2장")
 
@@ -538,7 +551,7 @@ class MainActivityTest {
         insertedImages.remove(gone)
         answerPicked(gone)
         pickPhoto()
-        compose.awaitText("growth-message", MESSAGE_PHOTO_UNREADABLE)
+        compose.awaitText("photo-message", MESSAGE_PHOTO_UNREADABLE)
         compose.node("growth-no-photo").assertIsDisplayed()
         compose.node("growth-memo").assertTextEquals("새 잎 2장")
 
@@ -546,15 +559,15 @@ class MainActivityTest {
         val source = insertImage()
         answerPicked(source)
         pickPhoto()
-        compose.awaitTag("growth-form-photo")
-        compose.onNodeWithTag("growth-message").assertDoesNotExist()
+        compose.awaitTag("form-photo")
+        compose.onNodeWithTag("photo-message").assertDoesNotExist()
         assertEquals(4, picker.launches.get())
 
         // Recreating the activity (rotation, process restore) keeps memo, date and the picked photo.
         scenario!!.recreate()
         compose.node("growth-memo").assertTextEquals("새 잎 2장")
         compose.node("growth-date").assertTextEquals("1월 12일 (화)", "오늘")
-        compose.awaitTag("growth-form-photo")
+        compose.awaitTag("form-photo")
 
         compose.tap("save")
         compose.awaitText("growth-0", "새 잎 2장")
@@ -613,7 +626,7 @@ class MainActivityTest {
         compose.type("growth-memo", "물 300ml, 새 잎")
         answerPicked(insertImage())
         pickPhoto()
-        compose.awaitTag("growth-form-photo")
+        compose.awaitTag("form-photo")
         compose.tap("save")
         compose.awaitText("growth-0", "수정됨")
         compose.node("growth-0").assertTextContains("1월 10일 · 사진 1장 · 수정됨").assertTextContains("물 300ml, 새 잎")
@@ -625,7 +638,7 @@ class MainActivityTest {
         pickPhoto()
         compose.waitUntil(5_000) { picker.launches.get() == 2 && stagedPhotoFiles().isNotEmpty() }
         compose.awaitText("pick-photo", "사진 바꾸기") // back does nothing while the copy is being made
-        compose.awaitTag("growth-form-photo")
+        compose.awaitTag("form-photo")
         compose.tap("back")
         compose.tap("leave-discard")
         compose.awaitTag("growth-photo-0")
@@ -663,7 +676,7 @@ class MainActivityTest {
         compose.type("growth-memo", "새 잎")
         answerPicked(insertImage())
         pickPhoto()
-        compose.awaitTag("growth-form-photo")
+        compose.awaitTag("form-photo")
         compose.tap("save")
         compose.awaitTag("growth-photo-0")
         assertEquals(1, keptPhotoFiles().size)
@@ -689,6 +702,146 @@ class MainActivityTest {
         compose.openPlant(2)
         compose.node("history-empty").assertIsDisplayed()
         compose.node("growth-empty").assertIsDisplayed()
+    }
+
+    // --- Adding a plant in four steps, and the schedule sheet -----------------------------------
+
+    @Test
+    fun aPlantAddedWithAKnownPlaceAPhotoAndAScheduleOpensWithAllOfThem() {
+        launch()
+        compose.addPlant("스투키", "거실")
+        compose.startPlant("몬스테라")
+        compose.goToStep(2)
+        compose.node("place-0").assertTextEquals("거실")
+        compose.tap("place-0")
+        compose.goToStep(3)
+        answerPicked(insertImage())
+        pickPhoto()
+        compose.awaitTag("form-photo")
+        compose.goToStep(4)
+        compose.pickInterval(7)
+        compose.pickDay("schedule-next-day", day("2027-01-14"))
+        compose.tap("save")
+
+        fun assertAllOfIt() {
+            compose.node("detail-name").assertTextEquals("몬스테라")
+            compose.node("detail-location").assertTextEquals("거실")
+            assertWatering("7일마다", "다음 물주기 1월 14일 · 2일 뒤")
+            compose.awaitTag("growth-photo-0")
+            compose.node("growth-0").assertTextEquals("1월 12일 · 사진 1장")
+            compose.onNodeWithTag("growth-1").assertDoesNotExist()
+        }
+        compose.node("detail-name").assertTextEquals("몬스테라")
+        compose.node("snackbar").assertTextEquals(MESSAGE_PLANT_ADDED)
+        assertAllOfIt()
+        assertEquals(1, keptPhotoFiles().size)
+        scenario!!.recreate()
+        assertAllOfIt()
+
+        compose.tap("back")
+        compose.awaitTag("plant-item-2")
+    }
+
+    @Test
+    fun aPlantIsAddedEvenWhenItsPhotoCannotBeStored() {
+        launch()
+        compose.startPlant("몬스테라")
+        compose.goToStep(2)
+        compose.goToStep(3)
+        answerPicked(insertImage())
+        pickPhoto()
+        compose.awaitTag("form-photo")
+        compose.goToStep(4)
+        whileWritesFail("growth_records") {
+            compose.tap("save-without-schedule")
+            compose.awaitText("snackbar", MESSAGE_PLANT_ADDED_WITHOUT_PHOTO)
+        }
+        compose.node("detail-name").assertTextEquals("몬스테라")
+        compose.node("growth-empty").assertIsDisplayed()
+        assertEquals(listOf(1, 0), listOf(rowsIn("plants"), rowsIn("growth_records")))
+        assertEquals(emptyList<File>(), keptPhotoFiles() + stagedPhotoFiles())
+    }
+
+    @Test
+    fun aFailedSaveStoresNeitherThePlantNorItsScheduleAndTheNextOneStoresBothOnce() {
+        launch()
+        compose.startPlant("몬스테라")
+        for (step in 2..4) compose.goToStep(step)
+        compose.pickInterval(7)
+        compose.pickDay("schedule-next-day", day("2027-01-14"))
+        whileWritesFail("watering_schedules") {
+            compose.tap("save")
+            compose.node("save-error").assertTextEquals(MESSAGE_SAVE_FAILED)
+        }
+        assertEquals(listOf(0, 0), listOf(rowsIn("plants"), rowsIn("watering_schedules")))
+
+        compose.tap("save")
+        compose.node("detail-name").assertTextEquals("몬스테라")
+        assertWatering("7일마다", "다음 물주기 1월 14일 · 2일 뒤")
+        assertEquals(listOf(1, 1), listOf(rowsIn("plants"), rowsIn("watering_schedules")))
+    }
+
+    @Test
+    fun theStepsOfANewPlantKeepEveryInputOnTheWayBackAndAcrossARecreation() {
+        launch()
+        compose.startPlant("몬스테라")
+        compose.goToStep(2)
+        compose.type("plant-location", "베란다")
+        compose.goToStep(3)
+        answerPicked(insertImage())
+        pickPhoto()
+        compose.awaitTag("form-photo")
+        compose.goToStep(4)
+        compose.pickInterval(7)
+        compose.pickDay("schedule-next-day", day("2027-01-14"))
+
+        fun assertScheduleKept() {
+            compose.awaitTag("step-4")
+            compose.node("interval-7").assertIsSelected()
+            compose.node("schedule-next-day").assertTextEquals("1월 14일 (목)", "2일 뒤")
+        }
+        scenario!!.recreate()
+        assertScheduleKept()
+
+        compose.systemBack()
+        compose.awaitTag("step-3")
+        compose.awaitTag("form-photo")
+        compose.tap("back")
+        compose.awaitTag("step-2")
+        compose.node("plant-location").assertTextEquals("베란다")
+        compose.tap("back")
+        compose.awaitTag("step-1")
+        compose.node("plant-name").assertTextEquals("몬스테라")
+
+        // Only the way out of the form asks.
+        compose.tap("back")
+        compose.awaitTag("leave-question")
+        compose.tap("leave-stay")
+        compose.awaitGone("leave-question")
+        for (step in 2..4) compose.goToStep(step)
+        assertScheduleKept()
+    }
+
+    @Test
+    fun aChangedScheduleSheetAsksBeforeBackClosesIt() {
+        launch()
+        compose.addPlant("몬스테라")
+        compose.setWatering(1, 3, day("2027-01-12"))
+        compose.tap("edit-schedule")
+        compose.pickInterval(7)
+        compose.systemBack()
+        compose.awaitTag("leave-question")
+        compose.tap("leave-stay")
+        compose.awaitGone("leave-question")
+        compose.node("interval-7").assertIsSelected()
+
+        compose.systemBack()
+        compose.tap("leave-discard")
+        compose.awaitGone("schedule")
+        assertWatering("3일마다", "오늘 물주기")
+        compose.tap("edit-schedule") // reads the stored schedule again
+        compose.node("interval-3").assertIsSelected()
+        compose.node("schedule-next-day").assertTextEquals("1월 12일 (화)", "오늘")
     }
 
     /** ScreenScaffold in design/Layout.kt: one distance between the cards and sections of every screen. */
