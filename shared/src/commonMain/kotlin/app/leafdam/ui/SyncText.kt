@@ -49,6 +49,17 @@ fun conflictButtonLabel(count: Int): String = "동기화 충돌 해결 (${count}
 
 const val CONFLICT_SCREEN_TITLE = "동기화 충돌 해결"
 
+/** On 오늘, when [count] records wait for a pick. */
+fun conflictNoticeTitle(count: Int): String = "확인이 필요한 기록 ${count}건"
+
+/** [plantNames]: the plants those records belong to. */
+fun conflictNoticeText(plantNames: List<String>): String =
+    if (plantNames.size == 1) {
+        "${plantNames.single()}의 기록이 다른 기기에서도 바뀌었어요. 남길 내용을 골라 주세요."
+    } else {
+        "식물 ${plantNames.size}개의 기록이 다른 기기에서도 바뀌었어요. 남길 내용을 하나씩 골라 주세요."
+    }
+
 const val CONFLICT_SCREEN_INTRO =
     "다른 기기에서 먼저 바뀐 기록이에요. 고른 값은 모든 기기에 반영해요. " +
         "그전까지는 이 기기의 값과 충돌 표시가 보여요."

@@ -251,17 +251,17 @@ class AccountSwitchTest {
         compose.setWatering(2, 3, TODAY)
         compose.openTab(Tab.TODAY)
         compose.tap("done-2") // watering history for A's plant
-        compose.awaitText("snackbar", "몬스테라 물주기를 완료했어요. 다음 물주기는 1월 15일이에요.")
-        compose.awaitText("today-empty", "오늘 할 일이 없어요.")
+        compose.awaitText("snackbar", "몬스테라에 물을 줬어요. 다음 물주기는 1월 15일이에요.")
+        compose.awaitText("today-empty", "오늘 돌봄을 마쳤어요")
 
         signOut()
         compose.openTab(Tab.TODAY)
-        compose.awaitText("today-empty", "아직 식물이 없어요.")
+        compose.awaitText("today-empty", "첫 식물을 만나 볼까요?")
 
         signIn(EMAIL_B)
         assertPlantsShown()
         compose.openTab(Tab.TODAY)
-        compose.awaitText("today-empty", "아직 식물이 없어요.")
+        compose.awaitText("today-empty", "첫 식물을 만나 볼까요?")
         addPlant("스투키", 3)
         assertPlantsShown(3)
         signOut()

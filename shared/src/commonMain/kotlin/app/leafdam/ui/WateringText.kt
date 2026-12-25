@@ -7,13 +7,14 @@ import app.leafdam.data.WateringEvent
 import app.leafdam.data.WateringEventKind
 import app.leafdam.schedule.historyDay
 
-const val MESSAGE_ALREADY_CLOSED = "이미 기록된 회차예요. 목록을 새로 불러왔어요."
-const val MESSAGE_NOT_DUE_YET = "아직 물 줄 날이 아니에요. 목록을 새로 불러왔어요."
+const val MESSAGE_ALREADY_CLOSED = "이 일정은 이미 기록했어요. 목록을 다시 불러왔어요."
+const val MESSAGE_NOT_DUE_YET = "아직 물 줄 날이 아니에요. 목록을 다시 불러왔어요."
 const val MESSAGE_NO_SCHEDULE = "물주기 일정이 없어 기록하지 않았어요."
 const val MESSAGE_SAVE_FAILED = "저장하지 못했어요. 다시 시도해 주세요."
-const val MESSAGE_UNDONE = "되돌렸어요. 기록은 이력에 취소됨으로 남아요."
+const val MESSAGE_UNDONE = "되돌렸어요. 전체 기록에는 ‘취소됨’으로 남아요."
 const val MESSAGE_EDIT_REFUSED =
-    "이 기록은 바꿀 수 없어요. 최근 기록만 정정·취소할 수 있고, 기록 이후 일정을 바꿨다면 정정·취소할 수 없어요."
+    "이 기록은 바꾸거나 취소할 수 없어요. 아직 취소하지 않은 가장 최근 기록만 바꿀 수 있어요. " +
+        "그 뒤에 일정을 바꿨다면 이 기록을 바꾸거나 취소할 수 없어요."
 const val LEGACY_DATE_NOTE = "날짜 미확정(이전 버전 기록)"
 
 /** Button and history name of each kind. */
@@ -23,16 +24,17 @@ fun kindLabel(kind: WateringEventKind): String = when (kind) {
     WateringEventKind.SKIPPED -> "건너뛰기"
 }
 
-private fun closedVerb(kind: WateringEventKind): String = when (kind) {
-    WateringEventKind.COMPLETED -> "완료했어요"
-    WateringEventKind.SNOOZED -> "미뤘어요"
-    WateringEventKind.SKIPPED -> "건너뛰었어요"
+private fun closedText(plantName: String, kind: WateringEventKind): String = when (kind) {
+    WateringEventKind.COMPLETED -> "${plantName}에 물을 줬어요."
+    WateringEventKind.SNOOZED -> "${plantName}의 물주기를 미뤘어요."
+    WateringEventKind.SKIPPED -> "${plantName}의 물주기를 건너뛰었어요."
 }
 
-/** Shown after tapping 완료, 미루기 or 건너뛰기 for [plantName]. */
+fun nextWateringText(dueEpochDay: Long, today: Today): String = "다음 물주기는 ${dateText(dueEpochDay, today.epochDay)}이에요."
+
+/** Shown after watering, postponing or skipping [plantName] on 오늘. */
 fun closeMessage(plantName: String, result: CloseResult, today: Today): String = when (result) {
-    is CloseResult.Closed ->
-        "$plantName 물주기를 ${closedVerb(result.event.kind)}. 다음 물주기는 ${dateText(result.nextDueEpochDay, today.epochDay)}이에요."
+    is CloseResult.Closed -> "${closedText(plantName, result.event.kind)} ${nextWateringText(result.nextDueEpochDay, today)}"
     CloseResult.AlreadyClosed -> MESSAGE_ALREADY_CLOSED
     CloseResult.NotDueYet -> MESSAGE_NOT_DUE_YET
     CloseResult.NoSchedule -> MESSAGE_NO_SCHEDULE

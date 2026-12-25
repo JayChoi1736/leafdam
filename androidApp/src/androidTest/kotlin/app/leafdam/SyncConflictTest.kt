@@ -242,6 +242,25 @@ class SyncConflictTest {
     }
 
     @Test
+    fun todayLeadsToTheRecordsThatWaitAndBackOnceTheyArePicked() {
+        signInAndOpenThePlant()
+        compose.awaitText("growth-0", "흙 마름")
+        changeElsewhere("growth_records", NOTE, "memo", "물 500ml")
+        compose.tap("growth-0")
+        compose.type("growth-memo", "물 300ml")
+        compose.tap("save")
+        compose.awaitTag("open-conflicts")
+
+        compose.openTab(Tab.TODAY)
+        compose.awaitText("today-conflicts", "몬스테라의 기록이 다른 기기에서도 바뀌었어요.")
+        compose.tap("today-open-conflicts")
+        compose.awaitConflict(mine = "1월 10일 · 물 300ml", theirs = "1월 10일 · 물 500ml")
+        compose.tap("take-theirs-0")
+        compose.awaitTag("today-date")
+        compose.awaitGone("today-conflicts")
+    }
+
+    @Test
     fun aPickThatCannotBeSavedSaysSoInSightAndCanBeMadeAgain() = onSmallScreen {
         signInAndOpenThePlant()
         compose.awaitText("growth-0", "흙 마름")
