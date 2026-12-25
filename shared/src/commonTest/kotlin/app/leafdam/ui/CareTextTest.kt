@@ -31,12 +31,20 @@ class CareTextTest {
     @Test
     fun whatTheAppSaysAfterTappingDone() {
         assertEquals(
-            "몬스테라 비료를 완료했어요. 다음 비료는 2월 10일이에요.",
+            "산세베리아를 분갈이했어요. 다음 분갈이 예정일은 2월 10일이에요.",
+            careCloseMessage("산세베리아", CareType.REPOTTING, CareCloseResult.Closed(done, jan12 + 29), today),
+        )
+        assertEquals(
+            "아직 비료 줄 날이 아니에요. 목록을 다시 불러왔어요.",
+            careCloseMessage("몬스테라", CareType.FERTILIZING, CareCloseResult.NotDueYet, today),
+        )
+        assertEquals(
+            "몬스테라에 비료를 줬어요. 다음 비료 예정일은 2월 10일이에요.",
             careCloseMessage("몬스테라", CareType.FERTILIZING, CareCloseResult.Closed(done, jan12 + 29), today),
         )
         assertEquals(MESSAGE_ALREADY_CLOSED, careCloseMessage("몬스테라", CareType.REPOTTING, CareCloseResult.AlreadyClosed, today))
         assertEquals(
-            "아직 분갈이 일정이 오지 않았어요. 목록을 새로 불러왔어요.",
+            "아직 분갈이할 날이 아니에요. 목록을 다시 불러왔어요.",
             careCloseMessage("몬스테라", CareType.REPOTTING, CareCloseResult.NotDueYet, today),
         )
         assertEquals("비료 일정이 없어 기록하지 않았어요.", careCloseMessage("몬스테라", CareType.FERTILIZING, CareCloseResult.NoSchedule, today))

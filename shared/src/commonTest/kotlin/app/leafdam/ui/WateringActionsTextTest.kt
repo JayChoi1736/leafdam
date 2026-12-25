@@ -102,15 +102,15 @@ class WateringActionsTextTest {
     @Test
     fun resultMessages() {
         assertEquals(
-            "몬스테라 물주기를 완료했어요. 다음 물주기는 1월 20일이에요.",
+            "몬스테라에 물을 줬어요. 다음 물주기는 1월 20일이에요.",
             closeMessage("몬스테라", CloseResult.Closed(completed, day("2027-01-20")), today),
         )
         assertEquals(
-            "몬스테라 물주기를 미뤘어요. 다음 물주기는 1월 14일이에요.",
+            "몬스테라의 물주기를 미뤘어요. 다음 물주기는 1월 14일이에요.",
             closeMessage("몬스테라", CloseResult.Closed(completed.copy(kind = SNOOZED), day("2027-01-14")), today),
         )
         assertEquals(
-            "몬스테라 물주기를 건너뛰었어요. 다음 물주기는 1월 19일이에요.",
+            "몬스테라의 물주기를 건너뛰었어요. 다음 물주기는 1월 19일이에요.",
             closeMessage("몬스테라", CloseResult.Closed(completed.copy(kind = SKIPPED), day("2027-01-19")), today),
         )
         assertEquals(MESSAGE_ALREADY_CLOSED, closeMessage("몬스테라", CloseResult.AlreadyClosed, today))

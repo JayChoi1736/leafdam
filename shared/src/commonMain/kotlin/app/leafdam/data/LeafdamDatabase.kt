@@ -200,6 +200,12 @@ internal interface WateringEventDao {
     suspend fun latestActiveForPlant(plantId: Long): WateringEventEntity?
 
     @Query(
+        "SELECT EXISTS(SELECT 1 FROM watering_events WHERE recorded_epoch_day = :epochDay " +
+            "AND canceled_at_epoch_ms IS NULL AND plant_id IN ($VISIBLE_PLANT_IDS))",
+    )
+    suspend fun hasActiveOn(epochDay: Long): Boolean
+
+    @Query(
         "UPDATE watering_events SET canceled_at_epoch_ms = :at " +
             "WHERE id = :id AND canceled_at_epoch_ms IS NULL AND plant_id IN ($VISIBLE_PLANT_IDS)",
     )
@@ -353,6 +359,12 @@ internal interface CareDao {
             "AND canceled_at_epoch_ms IS NULL ORDER BY occurred_at_epoch_ms DESC, id DESC LIMIT 1",
     )
     suspend fun latestActive(plantId: Long, careType: String): CareCompletionEntity?
+
+    @Query(
+        "SELECT EXISTS(SELECT 1 FROM care_completions WHERE recorded_epoch_day = :epochDay " +
+            "AND canceled_at_epoch_ms IS NULL AND plant_id IN ($VISIBLE_PLANT_IDS))",
+    )
+    suspend fun hasActiveOn(epochDay: Long): Boolean
 
     @Query(
         "UPDATE care_completions SET canceled_at_epoch_ms = :at " +

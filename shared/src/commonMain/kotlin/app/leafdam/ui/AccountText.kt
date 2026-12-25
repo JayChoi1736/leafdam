@@ -51,12 +51,14 @@ fun parseCredentials(email: String, password: String): CredentialsInput {
 
 fun confirmationSentMessage(email: String) = "${email}으로 확인 메일을 보냈어요. 확인 링크를 누른 뒤 로그인해 주세요."
 
-fun reauthMessage(account: ReauthAccount) =
-    "로그인이 만료됐어요. ${account.email?.let { "${it}으로" } ?: "같은 계정으로"} 다시 로그인해 주세요. $KEPT_LOCAL"
+const val TITLE_REAUTH = "다시 로그인해 주세요"
+
+fun reauthMessage(account: ReauthAccount) = "기존에 쓰던 ${account.email ?: "계정"}으로 로그인하면 돼요. $KEPT_LOCAL"
+
+const val TITLE_DELETED = "계정을 삭제했어요"
 
 /** TW-2: the server deleted the account (here or on another device); its records are gone from this device too. */
-fun deletedMessage(account: ReauthAccount) =
-    "계정을 삭제했어요. ${account.email ?: "이 계정"}의 기록과 사진을 서버와 이 기기에서 지웠어요."
+fun deletedMessage(account: ReauthAccount) = "${account.email ?: "이 계정"}의 기록과 사진을 서버와 이 기기에서 지웠어요."
 
 /** Under the deletion notice while storage would not delete a photo file of the account (ACC-08). */
 const val MESSAGE_DELETED_FILES_LEFT =

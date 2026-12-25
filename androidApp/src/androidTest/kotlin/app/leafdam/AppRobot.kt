@@ -195,6 +195,13 @@ internal fun ComposeTestRule.setWatering(plantId: Long, intervalDays: Int, nextD
     saveSchedule(intervalDays, nextDueEpochDay)
 }
 
+/** Picks [choice] ("snooze" or "skip") for plant [plantId]'s due watering on 오늘. */
+internal fun ComposeTestRule.insteadOfWatering(plantId: Long, choice: String) {
+    tap("more-$plantId")
+    tap("$choice-$plantId")
+    awaitGone("watering-more")
+}
+
 /** How long the account row must stay before the switch to other records counts as over. */
 private const val SETTLED_MILLIS = 500L
 
