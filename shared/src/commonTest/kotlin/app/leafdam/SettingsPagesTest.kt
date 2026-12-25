@@ -14,9 +14,30 @@ class SettingsPagesTest {
     @Test
     fun theSyncRowSaysWhatNeedsTheUserBeforeWhatOnlyWaits() {
         assertEquals("보낼 기록이 없어요", syncLine(SyncOverview(unsent = 0, checks = emptyList())))
-        assertEquals("아직 보내지 않은 기록 3건", syncLine(SyncOverview(unsent = 3, checks = listOf(refused))))
+        assertEquals("아직 보내지 않은 기록 3건", syncLine(SyncOverview(unsent = 3, checks = emptyList())))
         assertEquals("보내지 못한 기록 1건", syncLine(SyncOverview(unsent = 1, checks = listOf(refused))))
+        assertEquals("보내지 못한 기록 1건 · 보낼 기록 2건", syncLine(SyncOverview(unsent = 3, checks = listOf(refused))))
         assertEquals("확인이 필요한 기록 2건", syncLine(SyncOverview(unsent = 3, checks = listOf(pick, refused))))
+    }
+
+    /** The server's refusals are sent again by nothing, so they are never among what goes out by itself. */
+    @Test
+    fun theSyncPageTellsWhatGoesOutByItselfFromWhatWasRefused() {
+        val waits = SyncOverview(unsent = 2, checks = emptyList())
+        assertEquals("아직 보내지 않은 기록이 2건 있어요" to "이 기기에 저장했어요. 인터넷에 연결되면 자동으로 보내요.", syncSummary(waits))
+
+        val refusedOnly = SyncOverview(unsent = 1, checks = listOf(refused))
+        assertEquals(
+            "보내지 못한 기록이 1건 있어요" to "자동으로 다시 보내지 않아요. 아래에서 식물을 눌러 이유를 확인해 주세요.",
+            syncSummary(refusedOnly),
+        )
+
+        val both = SyncOverview(unsent = 5, checks = listOf(refused, refused.copy(plantId = 3, stuck = 2)))
+        assertEquals(
+            "보내지 못한 기록이 3건 있어요" to "자동으로 다시 보내지 않아요. 아래에서 식물을 눌러 이유를 확인해 주세요. " +
+                "아직 보내지 않은 기록 2건은 인터넷에 연결되면 자동으로 보내요.",
+            syncSummary(both),
+        )
     }
 
     /** What nothing sends again by itself is the user's to look at: a conflict of a record is a pick instead, a waiting one goes out. */

@@ -65,8 +65,8 @@ internal data class SyncOverview(val unsent: Int?, val checks: List<PlantCheck>)
     val conflicts: Int get() = checks.sumOf { it.conflicts }
     val stuck: Int get() = checks.sumOf { it.stuck }
 
-    /** Everything left to send is [stuck]. */
-    val onlyStuck: Boolean get() = stuck > 0 && (unsent ?: 0) <= stuck
+    /** What goes out by itself when there is nothing to pick: [unsent] without [stuck], which nothing sends again. */
+    val waiting: Int get() = ((unsent ?: 0) - stuck).coerceAtLeast(0)
 }
 
 internal class SyncOverviews(
@@ -113,13 +113,28 @@ internal const val SYNC_PURPOSE = "다른 기기와 기록을 맞춰요"
 
 /** [overview] in the line of a menu row. */
 internal fun syncLine(overview: SyncOverview?): String {
-    val unsent = overview?.unsent ?: return SYNC_PURPOSE
+    if (overview?.unsent == null) return SYNC_PURPOSE
+    val refused = "보내지 못한 기록 ${overview.stuck}건"
     return when {
         overview.conflicts > 0 -> "확인이 필요한 기록 ${overview.conflicts}건"
-        overview.onlyStuck -> "보내지 못한 기록 ${overview.stuck}건"
-        unsent > 0 -> "아직 보내지 않은 기록 ${unsent}건"
+        overview.stuck > 0 && overview.waiting > 0 -> "$refused · 보낼 기록 ${overview.waiting}건"
+        overview.stuck > 0 -> refused
+        overview.waiting > 0 -> "아직 보내지 않은 기록 ${overview.waiting}건"
         else -> "보낼 기록이 없어요"
     }
+}
+
+/** The page's headline and the sentence under it. */
+internal fun syncSummary(overview: SyncOverview): Pair<String, String> = when {
+    overview.unsent == null -> "지금은 확인할 수 없어요" to "기록은 이 기기에 그대로 있어요."
+    overview.conflicts > 0 ->
+        "확인이 필요한 기록이 ${overview.conflicts}건 있어요" to "다른 기기에서도 바뀐 기록이에요. 남길 내용을 고르면 모든 기기에 반영해요."
+    overview.stuck > 0 -> {
+        val rest = if (overview.waiting > 0) " 아직 보내지 않은 기록 ${overview.waiting}건은 인터넷에 연결되면 자동으로 보내요." else ""
+        "보내지 못한 기록이 ${overview.stuck}건 있어요" to "자동으로 다시 보내지 않아요. 아래에서 식물을 눌러 이유를 확인해 주세요.$rest"
+    }
+    overview.waiting > 0 -> unsentNotice(overview.waiting) to "이 기기에 저장했어요. 인터넷에 연결되면 자동으로 보내요."
+    else -> "보낼 기록이 없어요" to "이 기기의 기록을 모두 보냈어요. 새 기록도 이 기기에 먼저 저장하고 자동으로 보내요."
 }
 
 /**
@@ -165,20 +180,12 @@ internal fun AccountNeeded(bar: String, title: String, text: String, action: Str
 private fun SyncPage(overview: SyncOverview?, offline: Boolean, navigator: ScreenNavigator, picture: @Composable (plantId: Long) -> Unit) =
     ScreenScaffold("동기화", navigator::back, loading = overview == null) {
         if (overview == null) return@ScreenScaffold
-        val unsent = overview.unsent
-        val (title, text) = when {
-            unsent == null -> "지금은 확인할 수 없어요" to "기록은 이 기기에 그대로 있어요."
-            overview.conflicts > 0 ->
-                "확인이 필요한 기록이 ${overview.conflicts}건 있어요" to "다른 기기에서도 바뀐 기록이에요. 남길 내용을 고르면 모든 기기에 반영해요."
-            overview.onlyStuck ->
-                "보내지 못한 기록이 ${overview.stuck}건 있어요" to "자동으로 다시 보내지 않아요. 아래에서 식물을 눌러 이유를 확인해 주세요."
-            unsent > 0 -> unsentNotice(unsent) to "이 기기에 저장했어요. 인터넷에 연결되면 자동으로 보내요."
-            else -> "보낼 기록이 없어요" to "이 기기의 기록을 모두 보냈어요. 새 기록도 이 기기에 먼저 저장하고 자동으로 보내요."
-        }
+        val (title, text) = syncSummary(overview)
         if (offline) Notice(MESSAGE_ACCOUNT_OFFLINE, Res.drawable.leafdam_ic_offline, textTag = "account-offline")
         HeroCard {
-            Artwork(if (unsent == 0) Res.drawable.leafdam_scene_all_done else Res.drawable.leafdam_scene_problem, Modifier.fillMaxWidth().height(140.dp))
-            Lead(title, text, titleTag = "sync-state")
+            val scene = if (overview.unsent == 0) Res.drawable.leafdam_scene_all_done else Res.drawable.leafdam_scene_problem
+            Artwork(scene, Modifier.fillMaxWidth().height(140.dp))
+            Lead(title, text, titleTag = "sync-state", supportingTag = "sync-state-text")
         }
         if (overview.checks.isEmpty()) return@ScreenScaffold
         SectionHead("확인할 식물")

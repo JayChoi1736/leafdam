@@ -130,6 +130,7 @@ class SettingsPagesScreenTest {
         compose.awaitText("sync-summary", "아직 보내지 않은 기록 1건")
         compose.tap("open-sync")
         compose.awaitText("sync-state", "아직 보내지 않은 기록이 1건 있어요")
+        compose.awaitText("sync-state-text", "이 기기에 저장했어요. 인터넷에 연결되면 자동으로 보내요.")
         compose.onNodeWithTag("sync-check-1").assertDoesNotExist()
 
         // Another device renamed the plant first: only the user can say which name stays.
@@ -181,9 +182,8 @@ class SettingsPagesScreenTest {
         assertFalse("plants 2 and 3 look the same", picture(2).sameAs(picture(3)))
     }
 
-    /** What was recorded about a plant stands in its history, and so does why the server refused it. */
-    @Test
-    fun aRefusedRecordLeadsToItsReasonInTheHistory() {
+    /** One watering the server refused, and its plant, which still goes out by itself. */
+    private fun aRefusedWateringOfAWaitingPlant() {
         compose.signInAs(EMAIL, PASSWORD, USER)
         runBlocking {
             val database = LeafdamEnvironment.database(context)
@@ -192,6 +192,30 @@ class SettingsPagesScreenTest {
             assertTrue(WateringRepository(database).record(watered))
         }
         sql("UPDATE sync_queue SET state = 'rejected' WHERE table_name = 'care_events'")
+    }
+
+    @Test
+    fun aRefusedRecordIsNotAmongThoseThatGoOutByThemselves() {
+        aRefusedWateringOfAWaitingPlant()
+        val refused = "자동으로 다시 보내지 않아요. 아래에서 식물을 눌러 이유를 확인해 주세요."
+        fun awaitPage(text: String) {
+            compose.waitUntil("the page says '$text'", 20_000) { compose.textsOf("sync-state-text") == listOf(text) }
+            assertEquals(listOf("보내지 못한 기록이 1건 있어요"), compose.textsOf("sync-state"))
+        }
+        compose.awaitText("sync-summary", "보내지 못한 기록 1건 · 보낼 기록 1건")
+        compose.tap("open-sync")
+        awaitPage("$refused 아직 보내지 않은 기록 1건은 인터넷에 연결되면 자동으로 보내요.")
+
+        sql("DELETE FROM sync_queue WHERE table_name = 'plants'") // the plant went out
+        awaitPage(refused)
+        compose.tap("back")
+        compose.waitUntil("only the refused record is left", 20_000) { compose.textsOf("sync-summary") == listOf("보내지 못한 기록 1건") }
+    }
+
+    /** What was recorded about a plant stands in its history, and so does why the server refused it. */
+    @Test
+    fun aRefusedRecordLeadsToItsReasonInTheHistory() {
+        aRefusedWateringOfAWaitingPlant()
         compose.tap("open-sync")
         compose.awaitText("sync-check-1", "보내지 못한 기록 1건")
         compose.tap("sync-check-1")
