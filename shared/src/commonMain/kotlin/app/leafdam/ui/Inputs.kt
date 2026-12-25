@@ -26,10 +26,16 @@ fun parsePlantInput(name: String, location: String): PlantInput {
     return PlantInput.Valid(trimmedName, location.trim().ifEmpty { null })
 }
 
-private const val OFFERED_PLACES = 6
+private const val OFFERED_PLACES = 3
 
-/** The places to offer for a plant: where the user's plants stand, the last one added first. */
-fun knownPlaces(plants: List<Plant>): List<String> = plants.asReversed().mapNotNull { it.location }.distinct().take(OFFERED_PLACES)
+/**
+ * The places to offer for a plant, each once: those of the plants in [recentPlantIds] first
+ * (app.leafdam.RecentPlaces), then the others', the last one added first.
+ */
+fun knownPlaces(plants: List<Plant>, recentPlantIds: List<Long>): List<String> {
+    val byId = plants.associateBy { it.id }
+    return (recentPlantIds.mapNotNull(byId::get) + plants.asReversed()).mapNotNull { it.location }.distinct().take(OFFERED_PLACES)
+}
 
 data class ScheduleInput(val intervalDays: Int, val nextDueEpochDay: Long)
 

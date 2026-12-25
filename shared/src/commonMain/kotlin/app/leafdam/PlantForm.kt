@@ -33,21 +33,28 @@ import kotlinx.coroutines.launch
 private class PlantFormData(val plant: Plant?, val places: List<String>)
 
 @Composable
-internal fun EditPlantForm(plantId: Long, plants: PlantRepository, navigator: ScreenNavigator) {
+internal fun EditPlantForm(plantId: Long, plants: PlantRepository, recentPlaces: RecentPlaces, navigator: ScreenNavigator) {
     val title = "식물 정보"
     val data = produceState<PlantFormData?>(null, plantId) {
-        value = PlantFormData(plants.get(plantId), knownPlaces(plants.getAll()))
+        value = PlantFormData(plants.get(plantId), knownPlaces(plants.getAll(), recentPlaces.plantIds))
     }.value
     val plant = data?.plant
     if (plant == null) {
         ScreenScaffold(title, onBack = navigator::back, loading = data == null) { Gone(PLANT_GONE, navigator) }
     } else {
-        LoadedPlantForm(title, plant, data.places, plants, navigator)
+        LoadedPlantForm(title, plant, data.places, plants, recentPlaces, navigator)
     }
 }
 
 @Composable
-private fun LoadedPlantForm(title: String, plant: Plant, places: List<String>, plants: PlantRepository, navigator: ScreenNavigator) {
+private fun LoadedPlantForm(
+    title: String,
+    plant: Plant,
+    places: List<String>,
+    plants: PlantRepository,
+    recentPlaces: RecentPlaces,
+    navigator: ScreenNavigator,
+) {
     var name by rememberSaveable { mutableStateOf(plant.name) }
     var location by rememberSaveable { mutableStateOf(plant.location ?: "") }
     var nameError by rememberSaveable { mutableStateOf<String?>(null) }
@@ -76,6 +83,7 @@ private fun LoadedPlantForm(title: String, plant: Plant, places: List<String>, p
                         null
                     }
                     if (saveError == null) {
+                        if (input.location != null && input.location != plant.location) recentPlaces.chosenFor(plant.id)
                         snackbars.show("이름과 장소를 저장했어요.")
                         navigator.back()
                     } else {
@@ -113,7 +121,7 @@ private fun LoadedPlantForm(title: String, plant: Plant, places: List<String>, p
     FocusOnOpen(nameFocus)
 }
 
-/** The places the user's plants already stand at, to pick instead of typing. */
+/** Places of the user's plants ([knownPlaces]), to pick instead of typing. */
 @Composable
 internal fun PlaceChips(places: List<String>, picked: String?, enabled: Boolean = true, onPick: (String) -> Unit) =
     ChoiceChips(places.mapIndexed { index, place -> Choice(place, place, "place-$index") }, picked, enabled, onPick)

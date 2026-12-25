@@ -141,6 +141,7 @@ fun App(
     refreshKey: Int,
     today: Today,
     theme: ThemeSetting,
+    recentPlaces: RecentPlaces,
     notifications: NotificationUi = NotificationUi.None,
     accounts: Accounts? = null,
     google: GoogleIdTokens? = null,
@@ -204,7 +205,7 @@ fun App(
             Screen.Plants -> PlantsScreen(plants, schedules, growth, deletes, photos, reloadKey, today, way, sync)
             Screen.Settings -> SettingsScreen(accounts, notifications, theme, way, forgetDeleted)
             Screen.AddPlant -> AddPlantForm(
-                plants, growth, photos,
+                plants, recentPlaces, growth, photos,
                 save = { plant, watering ->
                     // Both or neither: a retry must not leave a second plant behind.
                     database.write {
@@ -218,7 +219,7 @@ fun App(
             is Screen.PlantDetail -> PlantDetailScreen(
                 screen.plantId, plants, schedules, watering, care, growth, conflicts, deletes, photos, reloadKey, today, way, sync, unsent, clock,
             )
-            is Screen.EditPlant -> EditPlantForm(screen.plantId, plants, way)
+            is Screen.EditPlant -> EditPlantForm(screen.plantId, plants, recentPlaces, way)
             is Screen.EditSchedule -> ScheduleForm(
                 screen.plantId,
                 WATERING_INTERVALS,

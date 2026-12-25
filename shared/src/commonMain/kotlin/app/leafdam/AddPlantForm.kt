@@ -68,6 +68,7 @@ private enum class AddStep { NAME, PLACE, PHOTO, WATERING }
 @Composable
 internal fun AddPlantForm(
     plants: PlantRepository,
+    recentPlaces: RecentPlaces,
     growth: GrowthRepository,
     photos: GrowthPhotos,
     save: suspend (PlantInput.Valid, ScheduleInput?) -> Plant,
@@ -86,7 +87,7 @@ internal fun AddPlantForm(
     var saveError by remember { mutableStateOf<Answer?>(null) }
     var saving by remember { mutableStateOf(false) }
     var withSchedule by remember { mutableStateOf(false) }
-    val places = produceState<List<String>?>(null) { value = knownPlaces(plants.getAll()) }.value
+    val places = produceState<List<String>?>(null) { value = knownPlaces(plants.getAll(), recentPlaces.plantIds) }.value
     val nameFocus = remember { FocusRequester() }
     val placeFocus = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
@@ -142,6 +143,7 @@ internal fun AddPlantForm(
                         saving = false
                         return@launch
                     }
+                    if (input.location != null) recentPlaces.chosenFor(plant.id)
                     val photo = photoDraft.photo
                     val complete = photo == null || addFirstPhoto(photo, plant.id, growth, photos, clock)
                     snackbars.show(if (complete) MESSAGE_PLANT_ADDED else MESSAGE_PLANT_ADDED_WITHOUT_PHOTO)

@@ -93,6 +93,7 @@ class MainActivityTest {
             .grantRuntimePermission(context.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
         LeafdamEnvironment.closeDatabase()
         context.deleteDatabase(LEAFDAM_DATABASE_FILE)
+        context.deleteSharedPreferences(PlacePreferences.PREFS_NAME)
         LeafdamEnvironment.clock = AppClock({ now.get() }, { zone.get() })
     }
 
@@ -766,6 +767,39 @@ class MainActivityTest {
 
         compose.tap("back")
         compose.awaitTag("plant-item-2")
+    }
+
+    @Test
+    fun theThreePlacesChosenLastAreOfferedAndAChangedPlaceComesFirst() {
+        launch()
+        for ((name, place) in listOf("몬스테라" to "거실", "스투키" to "침실", "고무나무" to "베란다", "칼라데아" to "서재")) compose.addPlant(name, place)
+
+        fun assertOffered(vararg places: String) {
+            compose.awaitTag("place-0")
+            assertEquals(places.toList(), (0..3).flatMap { compose.textsOf("place-$it") })
+        }
+        fun assertOfferedToANewPlant(vararg places: String) {
+            compose.startPlant("필로덴드론")
+            compose.goToStep(2)
+            assertOffered(*places)
+        }
+        assertOfferedToANewPlant("서재", "베란다", "침실")
+        compose.tap("back")
+        compose.awaitTag("step-1")
+        compose.tap("back")
+        compose.tap("leave-discard")
+
+        // The first plant moves: its new place is the latest, its old one is gone.
+        compose.openPlant(1)
+        compose.tap("edit-plant")
+        assertOffered("서재", "베란다", "침실")
+        compose.type("plant-location", "욕실")
+        compose.tap("save")
+        compose.awaitText("detail-location", "욕실")
+        assertOfferedToANewPlant("욕실", "서재", "베란다")
+
+        restart()
+        assertOfferedToANewPlant("욕실", "서재", "베란다")
     }
 
     @Test
