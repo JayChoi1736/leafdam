@@ -24,9 +24,12 @@ import app.leafdam.data.GrowthRepository
 import app.leafdam.data.LEAFDAM_DATABASE_FILE
 import app.leafdam.data.LeafdamDatabase
 import app.leafdam.data.Partition
+import app.leafdam.data.PhotoSyncStatus
 import app.leafdam.data.PlantRepository
 import app.leafdam.data.SupabaseSyncServer
+import app.leafdam.data.SyncState
 import app.leafdam.data.buildLeafdamDatabase
+import app.leafdam.ui.photoSyncLabel
 import io.ktor.client.engine.okhttp.OkHttp
 import java.io.File
 import java.io.IOException
@@ -56,7 +59,7 @@ private const val WAIT = 20_000L
  * Growth photos end to end on the local Supabase (docs/photo-storage.md). Device X is the app on
  * the emulator: a note with a photo is saved while every photo upload drops on the way (the
  * request never reaches Storage), so the note's text reaches the server and the photo says
- * "업로드 실패" and is retried by itself; once uploads go through, "사진 다시 올리기" puts it up as
+ * "사진을 보내지 못했어요" and is retried by itself; once uploads go through, "사진 다시 올리기" puts it up as
  * one object with its metadata. Device Y, a second client inside the test with an empty Room file
  * and empty photo files, signs in and gets the note and the same photo bytes back through a
  * 5-minute signed URL. Account B gets neither a link to nor the bytes of A's photo. Needs server
@@ -250,7 +253,7 @@ class PhotoLocalSupabaseTest {
         compose.awaitTag("growth-photo-0", WAIT)
 
         // P-1: the text reached the server; the photo did not, and says so, with a way to try again.
-        compose.awaitText("photo-sync-0", "업로드 실패 · 연결되면 자동으로 다시 올려요", 60_000)
+        compose.awaitText("photo-sync-0", photoSyncLabel(PhotoSyncStatus(SyncState.FAILED)), 60_000)
         compose.awaitGone("sync-growth-0", 60_000)
         val beforeRetry = LocalSupabase.ownRows(token)
         assertEquals("새 잎", beforeRetry.getJSONArray("growth_records").getJSONObject(0).getString("memo"))

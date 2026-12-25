@@ -1,5 +1,6 @@
 package app.leafdam
 
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -8,6 +9,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import app.leafdam.auth.SECRET_STORE_DIR
 import app.leafdam.auth.ServerConfig
 import app.leafdam.data.LEAFDAM_DATABASE_FILE
+import app.leafdam.data.SyncState
+import app.leafdam.ui.syncLabel
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
@@ -41,10 +44,11 @@ private const val WATERED_B = "bbbbbbbb-0000-4000-8000-00000000000b"
 /**
  * The real activity, Room file and change queue against a fake server with sync_write's version
  * rules (docs/sync-conflicts.md). CF-1: a change that meets another device's newer one shows the
- * device's own value marked 충돌 and a way to the conflict screen, which compares both values; the
+ * device's own value, says that it was not sent and leads to the comparison of both values; the
  * other value replaces this one with nothing sent, this device's value goes out on the server's
- * version. CF-4: two completions of one day show "같은 날 두 번 기록됨", and "하나 지우기" deletes the
- * later one here and on the server after a question.
+ * version. CF-2 and CF-3: a deletion that met a change waits the same way, and deletes only after a
+ * second question. CF-4: two completions of one day say so, and "하나 지우기" deletes the later one
+ * here and on the server after a question.
  */
 class SyncConflictTest {
     @get:Rule
@@ -103,6 +107,7 @@ class SyncConflictTest {
         val answer = if ((base == null && current != null) || (base != null && current?.getLong("server_version") != base)) {
             JSONObject().put("status", "conflict").put("server_version", current?.get("server_version") ?: JSONObject.NULL)
                 .put("row", current?.let { JSONObject(it.toString()) } ?: JSONObject.NULL)
+                .apply { if (table == "plants" && call.getString("op") == "delete") put("children", childrenOf(rowData.getString("id"))) }
         } else {
             val written = JSONObject((current ?: JSONObject().put("created_at", "2027-01-12T00:00:00+00:00")).toString())
             if (call.getString("op") == "delete") {
@@ -116,6 +121,13 @@ class SyncConflictTest {
             JSONObject().put("status", "applied").put("server_version", written.getLong("server_version")).put("row", JSONObject(written.toString()))
         }
         return answer.toString().also { answers[requestId] = it }
+    }
+
+    /** What the server still has under a plant, sent with a refused deletion of it. */
+    private fun childrenOf(plant: String) = JSONObject().apply {
+        for (table in listOf("watering_schedules", "care_events", "growth_records", "growth_photos")) {
+            put(table, JSONArray(rows.filter { (key, row) -> key.first == table && row.optString("plant_id") == plant && row.isNull("deleted_at") }.values.map { JSONObject(it.toString()) }))
+        }
     }
 
     private val fakeServer = MockEngine { request ->
@@ -177,6 +189,8 @@ class SyncConflictTest {
 
     private fun assertNoTag(tag: String) = assertFalse(tag, compose.isShown(tag))
 
+    private fun note(memo: String) = listOf("날짜", "1월 10일 (일)", "메모", memo)
+
     private fun signInAndOpenThePlant() {
         scenario = ActivityScenario.launch(MainActivity::class.java)
         compose.openTab(Tab.PLANTS)
@@ -203,17 +217,26 @@ class SyncConflictTest {
         compose.type("growth-memo", "물 300ml")
         compose.tap("save")
 
-        // The later device keeps its value, marked 충돌, with the way to pick.
-        compose.awaitText("sync-growth-0", "다른 기기에서 바뀐 기록은 보내지 않았어요.")
+        // The later device keeps its value, says it was not sent, and shows the way to pick.
+        compose.awaitText("sync-growth-0", syncLabel(SyncState.CONFLICT))
         compose.awaitText("growth-0", "물 300ml")
-        compose.awaitText("open-conflicts", "동기화 충돌 해결 (1건)")
+        compose.awaitText("open-conflicts", "기록 1건 비교하기")
         assertEquals("물 500ml", serverRow("growth_records", NOTE).getString("memo"))
         val sent = writes.size
 
-        // The conflict screen shows both whole values; the user takes the other device's.
+        // The comparison shows both whole values, and leaving it picks nothing.
         compose.tap("open-conflicts")
-        compose.awaitConflict(mine = "1월 10일 · 물 300ml", theirs = "1월 10일 · 물 500ml")
-        compose.tap("take-theirs-0")
+        compose.awaitText("conflict-text", "메모가 두 기기에서 다르게 바뀌었어요.")
+        compose.tap("take-theirs")
+        compose.tap("back")
+        compose.awaitText("growth-0", "물 300ml")
+        assertEquals("물 500ml", serverRow("growth_records", NOTE).getString("memo"))
+        assertEquals("nothing is sent before the pick", sent, writes.size)
+
+        // The user takes the other device's.
+        compose.tap("open-conflicts")
+        compose.awaitConflict(mine = note("물 300ml"), theirs = note("물 500ml"))
+        compose.settleConflict("take-theirs")
         compose.awaitText("detail-name", "몬스테라")
         compose.awaitText("growth-0", "물 500ml")
         compose.awaitGone("sync-growth-0")
@@ -226,13 +249,13 @@ class SyncConflictTest {
         compose.tapInPlantMenu("edit-plant")
         compose.type("plant-location", "베란다")
         compose.tap("save")
-        compose.awaitText("sync-detail-plant", "다른 기기에서 바뀐 기록은 보내지 않았어요.")
+        compose.awaitText("sync-detail-plant", syncLabel(SyncState.CONFLICT))
         compose.awaitText("detail-location", "베란다")
         compose.awaitText("detail-name", "몬스테라")
         compose.tap("open-conflicts")
-        compose.awaitConflict(mine = "몬스테라, 베란다", theirs = "몬스테라 큰 화분, 거실")
+        compose.awaitConflict(mine = listOf("이름", "몬스테라", "장소", "베란다"), theirs = listOf("이름", "몬스테라 큰 화분", "장소", "거실"))
         val firstTry = writes.last().first
-        compose.tap("keep-mine-0")
+        compose.settleConflict("keep-mine")
         compose.awaitText("detail-location", "베란다")
         compose.awaitGone("sync-detail-plant")
         assertNoTag("open-conflicts")
@@ -241,6 +264,97 @@ class SyncConflictTest {
         assertEquals(2L, request.getLong("base_version"))
         val plant = serverRow("plants", PLANT)
         assertEquals(listOf("몬스테라", "베란다", "3"), listOf(plant.getString("name"), plant.getString("location"), plant.get("server_version").toString()))
+    }
+
+    @Test
+    fun aRecordDeletedElsewhereIsDeletedHereOnlyAfterASecondQuestion() {
+        signInAndOpenThePlant()
+        compose.awaitText("growth-0", "흙 마름")
+        changeElsewhere("growth_records", NOTE, "deleted_at", "2027-01-12T00:10:00+00:00")
+        compose.tap("growth-0")
+        compose.type("growth-memo", "물 300ml")
+        compose.tap("save")
+        compose.awaitTag("open-conflicts")
+        compose.awaitText("growth-0", "물 300ml")
+        val sent = writes.size
+
+        // The question says what is lost; 다시 비교하기 and the system's back leave both sides as they are.
+        compose.tap("open-conflicts")
+        compose.awaitText("conflict-title", "다른 기기에서 기록을 지웠어요")
+        compose.awaitConflict(mine = note("물 300ml"), theirs = listOf("성장 기록", "삭제됨"))
+        compose.settleConflict("deletion-delete")
+        compose.awaitText("deletion-question", "이 기록과 연결된 사진이 모든 기기에서 지워져요.")
+        compose.tap("dismiss-deletion")
+        compose.awaitGone("deletion-question")
+        compose.tap("conflict-apply")
+        compose.awaitTag("deletion-question")
+        compose.systemBack()
+        compose.awaitGone("deletion-question")
+
+        // The pick is kept when the screen turns, and still nothing is deleted or sent.
+        scenario!!.recreate()
+        compose.awaitTag("deletion-delete")
+        compose.node("deletion-delete").assertIsSelected()
+        compose.tap("back")
+        compose.awaitText("growth-0", "물 300ml")
+        assertEquals("nothing is sent before the pick", sent, writes.size)
+
+        // Bringing it back sends the text of this device with the same id.
+        compose.tap("open-conflicts")
+        compose.settleConflict("deletion-keep")
+        compose.awaitText("detail-name", "몬스테라")
+        compose.awaitGone("open-conflicts")
+        compose.awaitText("growth-0", "물 300ml")
+        compose.waitUntil(10_000) { serverRow("growth_records", NOTE).let { it.isNull("deleted_at") && it.getString("memo") == "물 300ml" } }
+
+        // Deleted elsewhere once more: this time the user keeps it deleted, and only the note goes.
+        changeElsewhere("growth_records", NOTE, "deleted_at", "2027-01-12T00:20:00+00:00")
+        compose.awaitGone("sync-growth-0")
+        compose.tap("growth-0")
+        compose.type("growth-memo", "물 400ml")
+        compose.tap("save")
+        compose.tap("open-conflicts")
+        compose.settleByDeleting()
+        compose.awaitText("detail-name", "몬스테라")
+        compose.awaitGone("growth-0")
+        compose.awaitText("detail-interval", "7일마다")
+    }
+
+    @Test
+    fun aPlantDeletedHereAndChangedElsewhereWaitsForThePickOnBothSides() {
+        signInAndOpenThePlant()
+        compose.awaitText("growth-0", "흙 마름")
+        changeElsewhere("plants", PLANT, "name", "몬스테라 큰 화분")
+        fun deleteThePlant(id: Int) {
+            compose.tapInPlantMenu("delete-plant")
+            compose.tap("confirm-delete-plant")
+            compose.awaitTag("held-delete-$id")
+        }
+        deleteThePlant(1)
+        assertTrue("the server keeps it", serverRow("plants", PLANT).isNull("deleted_at"))
+
+        // 삭제 취소 brings back the plant as the other device has it, with its records. It is stored anew, as plant 2.
+        compose.tap("held-delete-1")
+        compose.awaitText("conflict-title", "다른 기기에서 식물을 바꿨어요")
+        compose.awaitConflict(mine = listOf("식물", "삭제 대기"), theirs = listOf("식물", "몬스테라 큰 화분", "기록", "2건"))
+        compose.settleConflict("deletion-keep")
+        compose.awaitGone("held-delete-1")
+        compose.openPlant(2)
+        compose.awaitText("detail-name", "몬스테라 큰 화분")
+        compose.awaitText("growth-0", "흙 마름")
+        compose.awaitText("detail-interval", "7일마다")
+
+        // Deleted again after another change there: 그래도 삭제 asks with the plant's name, then deletes it everywhere.
+        changeElsewhere("plants", PLANT, "name", "몬스테라 왕")
+        deleteThePlant(2)
+        compose.tap("held-delete-2")
+        compose.settleConflict("deletion-delete")
+        compose.awaitText("deletion-question", "모든 기기에서 지워져요.")
+        assertTrue("the server keeps it until the user says yes", serverRow("plants", PLANT).isNull("deleted_at"))
+        compose.tap("confirm-deletion")
+        compose.awaitTag("plants-empty")
+        compose.awaitGone("held-delete-2")
+        compose.waitUntil(10_000) { !serverRow("plants", PLANT).isNull("deleted_at") }
     }
 
     @Test
@@ -256,8 +370,8 @@ class SyncConflictTest {
         compose.openTab(Tab.TODAY)
         compose.awaitText("today-conflicts", "몬스테라의 기록이 다른 기기에서도 바뀌었어요.")
         compose.tap("today-open-conflicts")
-        compose.awaitConflict(mine = "1월 10일 · 물 300ml", theirs = "1월 10일 · 물 500ml")
-        compose.tap("take-theirs-0")
+        compose.awaitConflict(mine = note("물 300ml"), theirs = note("물 500ml"))
+        compose.settleConflict("take-theirs")
         compose.awaitTag("today-date")
         compose.awaitGone("today-conflicts")
     }
@@ -274,18 +388,21 @@ class SyncConflictTest {
         compose.tapInPlantMenu("edit-plant")
         compose.type("plant-location", "베란다")
         compose.tap("save")
-        compose.awaitText("open-conflicts", "동기화 충돌 해결 (2건)")
+        compose.awaitText("open-conflicts", "기록 2건 비교하기")
 
-        // The second of two conflicts, its buttons far below what the page says.
+        // The second of two conflicts, its choices far below what the page says.
         compose.tap("open-conflicts")
-        compose.awaitTag("take-theirs-1")
+        compose.awaitText("conflict-count", "확인할 기록 2건")
+        compose.tap("conflict-1")
+        compose.awaitText("conflict-text", "이름, 장소가 두 기기에서 다르게 바뀌었어요.")
         whileWritesFail("plants", "growth_records") {
-            compose.tap("take-theirs-1")
+            compose.settleConflict("take-theirs")
             compose.awaitWhole("conflict-message")
         }
-        compose.tap("take-theirs-1")
-        compose.awaitGone("take-theirs-1")
-        compose.tap("take-theirs-0")
+        compose.tap("conflict-apply") // the pick is still there
+        compose.awaitText("conflict-text", "메모가 두 기기에서 다르게 바뀌었어요.")
+        compose.awaitGone("conflict-count")
+        compose.settleConflict("take-theirs")
         compose.awaitText("detail-name", "몬스테라 큰 화분")
         compose.awaitText("growth-0", "물 500ml")
     }
@@ -303,11 +420,11 @@ class SyncConflictTest {
         assertNoTag("open-conflicts")
         compose.openHistory()
         compose.awaitTag("history-1")
-        compose.awaitText("same-day-0", "같은 날 두 번 기록됨 · 1월 12일 완료 2건")
+        compose.awaitText("same-day-0", "1월 12일에 물주기 완료가 2건 기록됐어요.")
 
-        // The question names the later one; 그만두기 changes nothing.
+        // The question names the later one; 기록 남기기 changes nothing.
         compose.tap("delete-repeat-0")
-        compose.awaitText("delete-repeat-question", "1월 12일 08:05에 기록한 완료 1건을 지울까요?")
+        compose.awaitText("delete-repeat-question", "1월 12일 오전 8시 5분에 남긴 물주기 완료 1건을 지워요.")
         compose.tap("dismiss-delete-repeat")
         compose.awaitGone("delete-repeat-question")
         compose.awaitTag("same-day-0")

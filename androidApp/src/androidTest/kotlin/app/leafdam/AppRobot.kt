@@ -6,6 +6,7 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -22,6 +23,7 @@ import app.leafdam.data.Partition
 import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.number
+import org.junit.Assert.assertEquals
 
 // How a person uses the app, for every test class that drives the real activity.
 
@@ -226,6 +228,41 @@ internal fun ComposeTestRule.insteadOfWatering(plantId: Long, choice: String) {
     tap("more-$plantId")
     tap("$choice-$plantId")
     awaitGone("watering-more")
+}
+
+/** From the open plant's detail: opens its cycle suggestions, says the soil is [soil] and asks for them. */
+internal fun ComposeTestRule.askSuggestions(soil: String) {
+    tap("open-suggestions")
+    answerSoil(soil)
+}
+
+internal fun ComposeTestRule.answerSoil(soil: String) {
+    tap("soil-$soil")
+    tap("suggestion-show")
+}
+
+/** The open comparison shows exactly [mine] under 이 기기 and [theirs] under 다른 기기, label and value in turn. */
+internal fun ComposeTestRule.awaitConflict(mine: List<String>, theirs: List<String>) {
+    awaitText("conflict-mine", mine.last())
+    awaitText("conflict-theirs", theirs.last())
+    waitForIdle()
+    assertEquals(listOf("이 기기") + mine, textsOf("conflict-mine"))
+    assertEquals(listOf("다른 기기") + theirs, textsOf("conflict-theirs"))
+}
+
+/** Settles the open comparison with [way]: `keep-mine`, `take-theirs` or `deletion-keep`. Nothing is picked before that. */
+internal fun ComposeTestRule.settleConflict(way: String) {
+    awaitTag(way)
+    onNodeWithTag("conflict-apply").assertIsNotEnabled()
+    tap(way)
+    tap("conflict-apply")
+}
+
+/** Settles the open comparison by deleting, which asks once more. */
+internal fun ComposeTestRule.settleByDeleting() {
+    settleConflict("deletion-delete")
+    awaitTag("deletion-question")
+    tap("confirm-deletion")
 }
 
 /** How long the account row must stay before the switch to other records counts as over. */

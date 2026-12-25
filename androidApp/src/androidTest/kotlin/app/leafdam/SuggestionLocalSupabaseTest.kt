@@ -264,11 +264,11 @@ class SuggestionLocalSupabaseTest {
         val rowsBefore = serverScheduleRows(token)
 
         // X rejects the watering suggestion.
-        compose.tap("open-suggestions")
-        compose.tap("soil-wet")
-        compose.awaitText("suggestion-change-watering", "물주기 주기 7일 → 10일 · 다음 물주기 1월 12일 → 1월 15일", 20_000)
+        compose.askSuggestions("wet")
+        compose.awaitText("suggestion-change-watering", "이전 7일마다, 변경 후 10일마다", 20_000)
+        compose.awaitText("suggestion-next-watering", "이전 1월 12일 (화), 변경 후 1월 15일 (금)", 20_000)
         compose.tap("suggestion-reject-watering")
-        compose.awaitText("suggestion-message", "제안을 거절했어요. 물주기 일정은 그대로예요.", 20_000)
+        compose.awaitText("snackbar", "물주기 일정은 그대로 뒀어요.", 20_000)
         compose.awaitGone("suggestion-change-watering", 20_000)
         assertEquals("a rejection queues nothing", 0, runBlocking { LeafdamEnvironment.changeQueue(context)!!.count(userA) })
 
@@ -300,28 +300,28 @@ class SuggestionLocalSupabaseTest {
         }
 
         // X approves the fertilizing suggestion: winter, 30 -> 60 days.
-        compose.tap("open-suggestions")
-        compose.tap("soil-wet")
-        compose.awaitText("suggestion-change-fertilizing", "비료 주기 30일 → 60일 · 다음 비료 1월 17일 → 2월 16일", 20_000)
+        compose.askSuggestions("wet")
+        compose.awaitText("suggestion-change-fertilizing", "이전 30일마다, 변경 후 60일마다", 20_000)
+        compose.awaitText("suggestion-next-fertilizing", "이전 1월 17일 (일), 변경 후 2월 16일 (화)", 20_000)
         compose.tap("suggestion-approve-fertilizing")
-        compose.awaitText("suggestion-message", "비료 주기를 60일로 바꿨어요. 다음 비료 2월 16일.", 20_000)
+        compose.awaitText("snackbar", "비료 간격을 60일로 바꿨어요. 다음 예정일은 2월 16일이에요.", 20_000)
 
         // Then the watering suggestion on the reopened screen: wet soil on the due day, 7 -> 10 days.
         compose.tap("back")
-        compose.tap("open-suggestions")
-        compose.tap("soil-wet")
-        compose.awaitText("suggestion-change-watering", "물주기 주기 7일 → 10일 · 다음 물주기 1월 12일 → 1월 15일", 20_000)
+        compose.askSuggestions("wet")
+        compose.awaitText("suggestion-change-watering", "이전 7일마다, 변경 후 10일마다", 20_000)
+        compose.awaitText("suggestion-next-watering", "이전 1월 12일 (화), 변경 후 1월 15일 (금)", 20_000)
         compose.awaitGone("suggestion-change-fertilizing", 20_000)
         compose.tap("suggestion-approve-watering")
-        compose.awaitText("suggestion-message", "물주기 주기를 10일로 바꿨어요. 다음 물주기 1월 15일.", 20_000)
+        compose.awaitText("snackbar", "물주기 간격을 10일로 바꿨어요. 다음 예정일은 1월 15일이에요.", 20_000)
 
         // And the repotting suggestion: compacted soil, 12 -> 9 days, due today.
         compose.tap("back")
-        compose.tap("open-suggestions")
-        compose.tap("soil-compacted")
-        compose.awaitText("suggestion-change-repotting", "분갈이 주기 12일 → 9일 · 다음 분갈이 1월 13일 → 1월 12일", 20_000)
+        compose.askSuggestions("compacted")
+        compose.awaitText("suggestion-change-repotting", "이전 12일마다, 변경 후 9일마다", 20_000)
+        compose.awaitText("suggestion-next-repotting", "이전 1월 13일 (수), 변경 후 1월 12일 (화)", 20_000)
         compose.tap("suggestion-approve-repotting")
-        compose.awaitText("suggestion-message", "분갈이 주기를 9일로 바꿨어요. 다음 분갈이 1월 12일.", 20_000)
+        compose.awaitText("snackbar", "분갈이 간격을 9일로 바꿨어요. 다음 예정일은 1월 12일이에요.", 20_000)
 
         // Each schedule was written once: version 2 with the approved values.
         awaitServer(

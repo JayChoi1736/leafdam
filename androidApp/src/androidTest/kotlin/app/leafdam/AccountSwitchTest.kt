@@ -257,12 +257,12 @@ class AccountSwitchTest {
 
         signOut()
         compose.openTab(Tab.TODAY)
-        compose.awaitText("today-empty", "첫 식물을 만나 볼까요?")
+        compose.awaitText("today-empty", "식물과 함께\n하루를 시작해요")
 
         signIn(EMAIL_B)
         assertPlantsShown()
         compose.openTab(Tab.TODAY)
-        compose.awaitText("today-empty", "첫 식물을 만나 볼까요?")
+        compose.awaitText("today-empty", "식물과 함께\n하루를 시작해요")
         addPlant("스투키", 3)
         assertPlantsShown(3)
         signOut()

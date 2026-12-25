@@ -141,7 +141,7 @@ class SettingsPagesScreenTest {
         compose.awaitText("sync-state", "확인이 필요한 기록이 1건 있어요")
         compose.awaitText("sync-check-1", "몬스테라")
         compose.tap("sync-check-1")
-        compose.tap("take-theirs-0")
+        compose.settleConflict("take-theirs")
 
         // The pick leads back to the page, which has nothing left to say.
         compose.awaitText("sync-state", "보낼 기록이 없어요")

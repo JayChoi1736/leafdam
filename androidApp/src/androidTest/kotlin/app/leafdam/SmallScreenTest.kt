@@ -300,15 +300,13 @@ class SmallScreenTest {
             }
 
             // The second of two suggestions, its button far below what the page says.
-            compose.tap("open-suggestions")
-            compose.tap("soil-compacted")
+            compose.askSuggestions("compacted")
             whileWritesFail("care_schedules") {
                 compose.tap("suggestion-approve-repotting")
                 compose.awaitWhole("suggestion-message")
             }
             compose.tap("suggestion-approve-repotting")
-            compose.awaitText("suggestion-message", "분갈이 주기를 9일로")
-            compose.awaitWhole("suggestion-message")
+            compose.awaitText("snackbar", "분갈이 간격을 9일로 바꿨어요.")
             compose.tap("back")
 
             whileWritesFail("plants") {

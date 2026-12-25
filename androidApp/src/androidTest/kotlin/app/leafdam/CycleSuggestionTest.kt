@@ -1,6 +1,8 @@
 package app.leafdam
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
@@ -18,13 +20,14 @@ import kotlinx.datetime.TimeZone
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 
 /**
  * Cycle suggestions through the real activity and Room file (docs/care-suggestions.md): the soil pick,
- * each suggestion with its reason, 거절 saving nothing, 승인 saving at once and surviving a restart,
+ * each suggestion with its reason, 현재 일정 유지 saving nothing, 이 제안 적용 saving at once and surviving a restart,
  * an activity recreation, a schedule changed underneath, and the watering reminder following an
  * approved watering suggestion. Dates as in [CareScheduleTest]: 2027-01-12 08:00 in Seoul, winter.
  * The plant has watering every 7 days due today, fertilizing every 30 days due in 5, repotting every
@@ -75,6 +78,12 @@ class CycleSuggestionTest {
         launch()
     }
 
+    /** What the card of [key] says to a screen reader: the interval and the next day, each before and after. */
+    private fun assertChange(key: String, interval: Pair<String, String>, next: Pair<String, String>) {
+        compose.node("suggestion-change-$key").assertTextEquals("이전 ${interval.first}, 변경 후 ${interval.second}")
+        compose.node("suggestion-next-$key").assertTextEquals("이전 ${next.first}, 변경 후 ${next.second}")
+    }
+
     private fun assertNoTag(tag: String) = assertFalse("no node tagged '$tag'", compose.isShown(tag))
 
     private fun setCare(type: String, intervalDays: Int, nextDue: String) {
@@ -110,11 +119,20 @@ class CycleSuggestionTest {
         compose.addPlant("몬스테라")
         compose.openPlant(1)
         compose.tap("open-suggestions")
-        compose.node("suggestion-plant").assertTextEquals("몬스테라")
-        compose.node("suggestions-no-schedule").assertTextEquals("식물 상세에서 물주기·비료·분갈이 일정을 먼저 설정해 주세요.")
+        compose.node("suggestions-no-schedule").assertTextEquals("먼저 관리 일정을 정해 주세요")
         for (soil in listOf("dry", "moist", "wet", "compacted")) assertNoTag("soil-$soil")
         compose.tap("back")
         compose.node("detail-no-schedule").assertIsDisplayed()
+
+        // The button leads to the first schedule, and once it is there the page goes on with the soil.
+        compose.tap("open-suggestions")
+        compose.tap("suggestion-add-schedule")
+        compose.pickInterval(7)
+        compose.pickDay("schedule-next-day", day("2027-01-12"))
+        compose.tap("save")
+        compose.awaitGone("schedule")
+        compose.node("suggestion-plant").assertTextEquals("몬스테라")
+        compose.node("soil-dry").assertIsDisplayed()
     }
 
     @Test
@@ -123,34 +141,34 @@ class CycleSuggestionTest {
         compose.tap("open-suggestions")
         compose.node("suggestion-plant").assertTextEquals("몬스테라")
         compose.node("suggestion-intro")
-            .assertTextEquals("흙 상태를 골라 주세요. 계절과 최근 관리 간격을 함께 살펴 주기를 제안해요. 승인하기 전에는 일정이 바뀌지 않아요.")
-        compose.node("soil-dry").assertTextEquals("말라 있음")
-        compose.node("soil-moist").assertTextEquals("촉촉함")
-        compose.node("soil-wet").assertTextEquals("축축함")
-        compose.node("soil-compacted").assertTextEquals("굳어서 물이 잘 안 빠짐")
+            .assertTextEquals("계절과 최근에 돌본 날짜도 함께 살펴요. 제안을 적용하기 전에는 일정이 바뀌지 않아요.")
+        compose.node("soil-dry").assertTextEquals("말라 있어요")
+        compose.node("soil-moist").assertTextEquals("촉촉해요")
+        compose.node("soil-wet").assertTextEquals("축축해요")
+        compose.node("soil-compacted").assertTextEquals("굳어서 물이 잘 안 빠져요")
         assertNoTag("suggestion-condition")
-        compose.tap("soil-wet")
+        compose.node("suggestion-show").assertIsNotEnabled()
+        compose.answerSoil("wet")
 
         // Winter, wet soil on the due day: watering +1/3; winter fertilizing to 60 days; nothing for repotting.
-        compose.node("suggestion-condition").assertTextEquals("흙 상태: 축축함 · 계절: 겨울")
-        compose.node("suggestion-change-watering").assertTextEquals("물주기 주기 7일 → 10일 · 다음 물주기 1월 12일 → 1월 15일")
+        compose.node("suggestion-condition").assertTextEquals("흙이 축축해요 · 겨울")
+        assertChange("watering", "7일마다" to "10일마다", "1월 12일 (화)" to "1월 15일 (금)")
         compose.node("suggestion-reason-watering")
-            .assertTextEquals("물 줄 날이 됐는데 흙이 아직 축축해요. 겨울(12~2월)에는 흙이 더디게 말라 주기를 1/3만큼 늘려요.")
-        compose.node("suggestion-change-fertilizing").assertTextEquals("비료 주기 30일 → 60일 · 다음 비료 1월 17일 → 2월 16일")
+            .assertTextEquals("물 줄 날인데 흙이 아직 축축해요. 겨울(12~2월)에는 흙이 천천히 말라 물 주는 간격을 3분의 1 늘려 보세요.")
+        assertChange("fertilizing", "30일마다" to "60일마다", "1월 17일 (일)" to "2월 16일 (화)")
         compose.node("suggestion-reason-fertilizing").assertTextEquals(
-            "겨울(12~2월)에는 식물이 거의 자라지 않아 비료를 덜 줘요. 주기가 60일보다 짧아 60일로 늘려요. 봄이 되면 비료 일정 수정에서 다시 줄일 수 있어요.",
+            "겨울(12~2월)에는 식물이 천천히 자라요. 지금보다 비료를 덜 주도록 간격을 60일로 늘려 보세요. 봄이 되면 비료 일정에서 다시 줄일 수 있어요.",
         )
-        compose.node("suggestion-approve-watering").assertTextEquals("승인")
-        compose.node("suggestion-reject-watering").assertTextEquals("거절")
-        compose.node("suggestion-approve-fertilizing").assertTextEquals("승인")
-        compose.node("suggestion-reject-fertilizing").assertTextEquals("거절")
+        compose.node("suggestion-approve-watering").assertTextEquals("이 제안 적용")
+        compose.node("suggestion-reject-watering").assertTextEquals("현재 일정 유지")
+        compose.node("suggestion-approve-fertilizing").assertTextEquals("이 제안 적용")
+        compose.node("suggestion-reject-fertilizing").assertTextEquals("현재 일정 유지")
         assertNoTag("suggestion-change-repotting")
         assertNoTag("suggestions-none")
 
-        // 거절: only that card goes, the schedule stays as it was, also after a restart.
+        // 현재 일정 유지: only that card goes, the schedule stays as it was, also after a restart.
         compose.tap("suggestion-reject-watering")
-        compose.awaitText("suggestion-message", "제안을 거절했어요.")
-        compose.node("suggestion-message").assertTextEquals("제안을 거절했어요. 물주기 일정은 그대로예요.")
+        compose.awaitText("snackbar", "물주기 일정은 그대로 뒀어요.")
         compose.awaitGone("suggestion-change-watering")
         assertNoTag("suggestion-approve-watering")
         compose.node("suggestion-change-fertilizing").assertIsDisplayed()
@@ -160,13 +178,11 @@ class CycleSuggestionTest {
         compose.openPlant(1)
         assertWateringUnchanged()
 
-        // Leaving the screen forgot the answer: the same suggestion comes again. 승인 of the fertilizing saves it.
-        compose.tap("open-suggestions")
-        compose.tap("soil-wet")
-        compose.node("suggestion-change-watering").assertTextEquals("물주기 주기 7일 → 10일 · 다음 물주기 1월 12일 → 1월 15일")
+        // Leaving the screen forgot the answer: the same suggestion comes again. Applying the fertilizing saves it.
+        compose.askSuggestions("wet")
+        assertChange("watering", "7일마다" to "10일마다", "1월 12일 (화)" to "1월 15일 (금)")
         compose.tap("suggestion-approve-fertilizing")
-        compose.awaitText("suggestion-message", "비료 주기를 60일로")
-        compose.node("suggestion-message").assertTextEquals("비료 주기를 60일로 바꿨어요. 다음 비료 2월 16일.")
+        compose.awaitText("snackbar", "비료 간격을 60일로 바꿨어요. 다음 예정일은 2월 16일이에요.")
         compose.awaitGone("suggestion-change-fertilizing")
         compose.node("suggestion-change-watering").assertIsDisplayed()
         compose.tap("back")
@@ -178,50 +194,53 @@ class CycleSuggestionTest {
         assertCare("detail-care-interval-repotting", "12일마다", "detail-care-repotting", "다음 분갈이 1월 13일 · 내일")
 
         // Compacted soil: only the repotting, which moves to today and is due in today's list.
-        compose.tap("open-suggestions")
-        compose.tap("soil-compacted")
-        compose.node("suggestion-condition").assertTextEquals("흙 상태: 굳어서 물이 잘 안 빠짐 · 계절: 겨울")
-        compose.node("suggestion-change-repotting").assertTextEquals("분갈이 주기 12일 → 9일 · 다음 분갈이 1월 13일 → 1월 12일")
+        compose.askSuggestions("compacted")
+        compose.node("suggestion-condition").assertTextEquals("흙이 굳어서 물이 잘 안 빠져요 · 겨울")
+        assertChange("repotting", "12일마다" to "9일마다", "1월 13일 (수)" to "1월 12일 (화)")
         compose.node("suggestion-reason-repotting")
-            .assertTextEquals("흙이 굳어 물이 잘 빠지지 않으면 분갈이할 때가 가까워졌다는 신호예요. 주기를 1/4만큼 줄여 다음 분갈이를 앞당겨요.")
+            .assertTextEquals("흙이 굳고 물이 잘 안 빠지면 분갈이할 때가 가까워졌다는 뜻이에요. 간격을 4분의 1 줄여 다음 분갈이를 앞당겨 보세요.")
         assertNoTag("suggestion-change-watering")
         assertNoTag("suggestion-change-fertilizing")
         compose.tap("suggestion-approve-repotting")
-        compose.awaitText("suggestion-message", "분갈이 주기를 9일로")
-        compose.node("suggestion-message").assertTextEquals("분갈이 주기를 9일로 바꿨어요. 다음 분갈이 1월 12일.")
+        compose.awaitText("snackbar", "분갈이 간격을 9일로 바꿨어요. 다음 예정일은 1월 12일이에요.")
         compose.awaitGone("suggestion-change-repotting")
-        assertNoTag("suggestions-none") // the message says what happened
 
-        // Nothing is left to change for moist soil: the answered kind stays hidden and the others have no rule.
-        compose.tap("soil-moist")
-        compose.node("suggestions-none").assertTextEquals("바꿀 주기가 없어요.")
-        compose.tap("back")
+        // Every suggestion is answered: the page shows the schedules as they are now.
+        compose.node("suggestions-answered").assertIsDisplayed()
+        compose.node("suggestions-schedules")
+            .assertTextEquals("물주기는 7일마다 · 다음은 1월 12일 (화)\n비료는 60일마다 · 다음은 2월 16일 (화)\n분갈이는 9일마다 · 다음은 1월 12일 (화)")
+        assertNoTag("suggestions-none")
+        compose.tap("dismiss")
         assertCare("detail-care-interval-repotting", "9일마다", "detail-care-repotting", "오늘 분갈이")
         compose.openTab(Tab.TODAY)
         compose.node("today-care-repotting-1").assertTextContains("오늘 분갈이")
 
         // Reopened with nothing answered, moist soil has no suggestion either.
         compose.openPlant(1)
-        compose.tap("open-suggestions")
-        compose.tap("soil-moist")
-        compose.node("suggestions-none").assertIsDisplayed()
+        compose.askSuggestions("moist")
+        compose.node("suggestions-none").assertTextEquals("지금 주기로 돌봐도 좋아요")
         assertNoTag("suggestion-change-watering")
         assertNoTag("suggestion-change-fertilizing")
         assertNoTag("suggestion-change-repotting")
+
+        // Another answer about the soil asks the rules again.
+        compose.tap("change-soil")
+        compose.node("soil-moist").assertIsSelected()
+        compose.answerSoil("wet")
+        compose.node("suggestion-change-watering").assertIsDisplayed()
     }
 
     @Test
     fun anActivityRecreationKeepsTheSoilAndTheAnsweredKinds() {
         plantWithThreeSchedules()
-        compose.tap("open-suggestions")
-        compose.tap("soil-wet")
+        compose.askSuggestions("wet")
         compose.tap("suggestion-reject-watering")
         compose.awaitGone("suggestion-change-watering")
 
         scenario!!.recreate()
 
-        compose.node("suggestion-condition").assertTextEquals("흙 상태: 축축함 · 계절: 겨울")
-        compose.node("suggestion-change-fertilizing").assertTextEquals("비료 주기 30일 → 60일 · 다음 비료 1월 17일 → 2월 16일")
+        compose.node("suggestion-condition").assertTextEquals("흙이 축축해요 · 겨울")
+        assertChange("fertilizing", "30일마다" to "60일마다", "1월 17일 (일)" to "2월 16일 (화)")
         assertNoTag("suggestion-change-watering")
         assertNoTag("suggestion-approve-watering")
         assertNoTag("suggestions-none")
@@ -231,26 +250,32 @@ class CycleSuggestionTest {
         compose.tap("open-suggestions")
         compose.awaitTag("suggestion-intro")
         assertNoTag("suggestion-condition")
-        compose.tap("soil-wet")
+        compose.node("suggestion-show").assertIsNotEnabled()
+        compose.answerSoil("wet")
         compose.node("suggestion-change-watering").assertIsDisplayed()
     }
 
     @Test
     fun aScheduleChangedUnderneathIsNotOverwrittenByTheSuggestion() {
         plantWithThreeSchedules()
-        compose.tap("open-suggestions")
-        compose.tap("soil-wet")
-        compose.node("suggestion-change-watering").assertTextEquals("물주기 주기 7일 → 10일 · 다음 물주기 1월 12일 → 1월 15일")
+        compose.askSuggestions("wet")
+        assertChange("watering", "7일마다" to "10일마다", "1월 12일 (화)" to "1월 15일 (금)")
 
         // Another screen or device changes the watering schedule while the suggestion is on screen.
         runBlocking {
             WateringScheduleRepository(LeafdamEnvironment.database(context)).save(WateringSchedule(1, 5, day("2027-01-20")))
         }
         compose.tap("suggestion-approve-watering")
-        compose.awaitText("suggestion-message", "그 사이 물주기 일정이 바뀌어")
-        compose.node("suggestion-message").assertTextEquals("그 사이 물주기 일정이 바뀌어 적용하지 않았어요. 다시 확인해 주세요.")
+        compose.node("suggestion-stale").assertTextEquals("제안은 적용하지 않았어요. 지금 일정을 확인해 주세요.")
+        assertTrue("물주기 일정이 먼저 바뀌었어요" in compose.textsOf(APP_ROOT_TAG))
         compose.awaitGone("suggestion-change-watering")
         compose.node("suggestion-change-fertilizing").assertIsDisplayed()
+
+        // The notice leads to the schedule as it is now.
+        compose.tap("suggestion-open-schedule")
+        compose.awaitText("schedule-next-day", "1월 20일 (수)")
+        compose.closeSheet()
+        compose.awaitGone("suggestion-stale")
         compose.tap("back")
         assertCare("detail-interval", "5일마다", "detail-next-due", "다음 물주기 1월 20일 · 8일 뒤")
     }
@@ -264,16 +289,14 @@ class CycleSuggestionTest {
         }
         // Due today at 08:00: the reminder is at 09:00 Seoul time.
         awaitAlarm(day("2027-01-12") to ms("2027-01-12T00:00:00Z"))
-        compose.tap("open-suggestions")
-        compose.tap("soil-wet")
+        compose.askSuggestions("wet")
         compose.tap("suggestion-reject-watering")
         compose.awaitGone("suggestion-change-watering")
         assertEquals(day("2027-01-12") to ms("2027-01-12T00:00:00Z"), alarm())
         compose.tap("back")
-        compose.tap("open-suggestions")
-        compose.tap("soil-wet")
+        compose.askSuggestions("wet")
         compose.tap("suggestion-approve-watering")
-        compose.awaitText("suggestion-message", "물주기 주기를 10일로")
+        compose.awaitText("snackbar", "물주기 간격을 10일로")
         awaitAlarm(day("2027-01-15") to ms("2027-01-15T00:00:00Z"))
     }
 }

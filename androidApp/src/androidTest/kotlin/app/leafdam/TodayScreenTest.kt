@@ -168,7 +168,7 @@ class TodayScreenTest {
     @Test
     fun withoutPlantsOrSchedulesItSaysWhatToDoNext() {
         launch()
-        compose.node("today-empty").assertTextEquals("첫 식물을 만나 볼까요?")
+        compose.node("today-empty").assertTextEquals("식물과 함께\n하루를 시작해요")
         compose.tap("add-first-plant")
         compose.type("plant-name", "몬스테라")
         for (step in 2..4) compose.goToStep(step)
