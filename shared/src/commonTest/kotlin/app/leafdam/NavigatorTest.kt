@@ -93,6 +93,47 @@ class NavigatorTest {
     }
 
     @Test
+    fun aSheetLeavesThePageItWasOpenedFromInSight() {
+        val navigator = Navigator()
+        assertEquals(navigator.rootOf(Tab.TODAY), navigator.page)
+        navigator.select(Tab.PLANTS)
+        navigator.open(Screen.PlantDetail(1))
+        val detail = navigator.current
+        assertEquals(detail, navigator.page)
+
+        listOf(Screen.EditSchedule(1), Screen.EditCareSchedule(1, CareType.REPOTTING)).forEach { sheet ->
+            navigator.open(sheet)
+            assertEquals(sheet, navigator.current.screen)
+            assertEquals(detail, navigator.page)
+            assertTrue(navigator.back())
+            assertEquals(detail, navigator.current)
+            assertEquals(detail, navigator.page)
+        }
+
+        navigator.open(Screen.EditPlant(1))
+        assertEquals(Screen.EditPlant(1), navigator.page.screen)
+    }
+
+    @Test
+    fun aReplacedScreenIsOffTheWayBack() {
+        val navigator = Navigator()
+        navigator.select(Tab.PLANTS)
+        navigator.open(Screen.PlantDetail(1))
+        val below = navigator.current
+        navigator.open(Screen.AddPlant)
+        val form = navigator.current
+
+        navigator.replace(Screen.PlantDetail(2))
+        assertEquals(Screen.PlantDetail(2), navigator.current.screen)
+        assertEquals(2, navigator.current.depth)
+        assertTrue(navigator.current.id > form.id)
+        assertFalse(form.id in navigator.visitIds)
+
+        assertTrue(navigator.back())
+        assertEquals(below, navigator.current)
+    }
+
+    @Test
     fun showPlantsEmptiesEveryWay() {
         val navigator = Navigator()
         val roots = Tab.entries.map(navigator::rootOf)
@@ -197,6 +238,22 @@ class NavigatorTest {
     }
 
     @Test
+    fun aSheetComesBackOverItsPageFromSavedState() {
+        val navigator = Navigator()
+        navigator.open(Screen.PlantDetail(1))
+        val detail = navigator.current
+        navigator.open(Screen.EditSchedule(1))
+        val sheet = navigator.current
+
+        val restored = restore(save(navigator))
+        assertEquals(sheet, restored.current)
+        assertEquals(detail, restored.page)
+        assertTrue(restored.back())
+        assertEquals(detail, restored.current)
+        assertEquals(detail, restored.page)
+    }
+
+    @Test
     fun aRestoredNavigatorUsesNoIdAgain() {
         val navigator = Navigator()
         navigator.open(Screen.PlantDetail(1))
@@ -252,5 +309,21 @@ class NavigatorTest {
 
         plants.open(Screen.PlantDetail(2))
         assertEquals(Screen.PlantDetail(2), navigator.current.screen)
+    }
+
+    @Test
+    fun aScreenThatIsNotOnTopReplacesNothing() {
+        val navigator = Navigator()
+        navigator.open(Screen.AddPlant)
+        val form = ScreenNavigator(navigator, navigator.current)
+        form.replace(Screen.PlantDetail(1))
+        val detail = navigator.current
+        assertEquals(Screen.PlantDetail(1), detail.screen)
+
+        form.replace(Screen.PlantDetail(2))
+        assertEquals(detail, navigator.current)
+        navigator.back()
+        form.replace(Screen.PlantDetail(2))
+        assertEquals(navigator.rootOf(Tab.TODAY), navigator.current)
     }
 }

@@ -218,7 +218,10 @@ fun App(
                     val saved = schedules.scheduleFor(screen.plantId)
                     ScheduleFormData(plants.get(screen.plantId), saved?.intervalDays, saved?.nextDueEpochDay)
                 },
-                save = { interval, nextDue -> schedules.save(WateringSchedule(screen.plantId, interval, nextDue)) },
+                save = { interval, nextDue ->
+                    schedules.save(WateringSchedule(screen.plantId, interval, nextDue))
+                    changes++ // the plant is still on screen behind the sheet
+                },
                 clock, today, way, notifications.onScheduleSaved,
             )
             // No reminders for these yet: today's list shows them (docs/care-schedules.md).
@@ -229,7 +232,10 @@ fun App(
                     val saved = care.scheduleFor(screen.plantId, screen.type)
                     ScheduleFormData(plants.get(screen.plantId), saved?.intervalDays, saved?.nextDueEpochDay)
                 },
-                save = { interval, nextDue -> care.saveSchedule(CareSchedule(screen.plantId, screen.type, interval, nextDue)) },
+                save = { interval, nextDue ->
+                    care.saveSchedule(CareSchedule(screen.plantId, screen.type, interval, nextDue))
+                    changes++
+                },
                 clock, today, way, onSaved = {},
             )
             is Screen.EditEvent -> EditEventScreen(screen.plantId, plants, schedules, watering, clock, today, way)
@@ -275,8 +281,8 @@ private fun tabIcon(tab: Tab): DrawableResource = when (tab) {
 }
 
 /**
- * Draws where [navigator] is: a tab's root over the tab bar, or a screen above it without one. What
- * a screen keeps stays with its visit until that is off every way back.
+ * Draws where [navigator] is: a tab's root over the tab bar, or a screen above it without one, and a
+ * sheet over either. What a screen keeps stays with its visit until that is off every way back.
  */
 @Composable
 private fun NavigationHost(navigator: Navigator, screen: @Composable (Visit) -> Unit) {
@@ -289,14 +295,16 @@ private fun NavigationHost(navigator: Navigator, screen: @Composable (Visit) -> 
     }
     BackHandler(enabled = navigator.canGoBack) { navigator.back() }
     val distance = with(LocalDensity.current) { Motion.slide.roundToPx() }
+    val page = navigator.page
     AnimatedContent(
-        navigator.current,
+        page,
         Modifier.fillMaxSize(),
         transitionSpec = {
             val anotherPartitionsRoot = targetState.depth == 0 && targetState.id > initialState.id
+            val replaced = targetState.depth == initialState.depth && targetState.id > initialState.id
             when {
                 anotherPartitionsRoot -> EnterTransition.None togetherWith ExitTransition.None
-                targetState.depth > initialState.depth -> slide(distance)
+                targetState.depth > initialState.depth || replaced -> slide(distance)
                 else -> slide(-distance)
             }
         },
@@ -323,11 +331,13 @@ private fun NavigationHost(navigator: Navigator, screen: @Composable (Visit) -> 
             }
         }
     }
+    val sheet = navigator.current.takeIf { it != page } ?: return
+    kept.SaveableStateProvider(sheet.id) { screen(sheet) }
 }
 
 private const val ROOTS = "roots"
 
-private fun slide(offset: Int): ContentTransform =
+internal fun slide(offset: Int): ContentTransform =
     fadeIn(tween(Motion.CONTENT)) + slideInHorizontally(tween(Motion.CONTENT)) { offset } togetherWith fadeOut(tween(Motion.CONTENT))
 
 /**
@@ -335,7 +345,7 @@ private fun slide(offset: Int): ContentTransform =
  * the next one. On its way out it is only a picture and says nothing to a screen reader.
  */
 @Composable
-private fun AnimatedVisibilityScope.WhileOnTop(content: @Composable () -> Unit) {
+internal fun AnimatedVisibilityScope.WhileOnTop(content: @Composable () -> Unit) {
     val leaving = transition.targetState == EnterExitState.PostExit
     val moving = leaving || transition.currentState != EnterExitState.Visible
     Box(
