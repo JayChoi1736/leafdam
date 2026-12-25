@@ -68,19 +68,24 @@ sealed interface EventEdit {
     data object Cancel : EventEdit
 }
 
+/** Asked before [edit] is applied to a record of [kind]. */
+fun editQuestion(kind: WateringEventKind, edit: EventEdit): String = when (edit) {
+    is EventEdit.ChangeKind -> "물주기 기록을 ${kindLabel(edit.kind)}로 바꿀까요?"
+    EventEdit.Cancel -> "물주기 ${kindLabel(kind)}${objectParticle(kindLabel(kind))} 취소할까요?"
+}
+
 /**
- * The question asked before applying [edit] to [event]. [currentDue] is the schedule's due date
- * now and [newDue] the one it will get.
+ * What stays and what moves when [edit] is applied. [currentDue] is the schedule's due date now and
+ * [newDue] the one it will get.
  */
-fun editConfirmation(event: WateringEvent, edit: EventEdit, currentDue: Long, newDue: Long, today: Today): String {
-    val change = "다음 물주기 ${dateText(currentDue, today.epochDay)} → ${dateText(newDue, today.epochDay)}"
-    return when (edit) {
-        is EventEdit.ChangeKind ->
-            "'${kindLabel(event.kind)}' 기록을 '${kindLabel(edit.kind)}'로 정정할까요? 기록 날짜는 그대로예요. $change"
-        EventEdit.Cancel ->
-            "'${kindLabel(event.kind)}' 기록을 취소할까요? 기록은 이력에 '취소됨'으로 남고 " +
-                "${dateText(newDue, today.epochDay)} 회차가 다시 열려요. $change"
+fun editEffect(edit: EventEdit, currentDue: Long, newDue: Long, today: Today): String {
+    val (kept, moves) = when (edit) {
+        is EventEdit.ChangeKind -> "기록 날짜는 그대로예요." to "바뀌어요."
+        EventEdit.Cancel -> "기록은 취소됨으로 남아요." to "돌아가요."
     }
+    val newDay = dayLabel(newDue, today.epochDay)
+    if (currentDue == newDue) return "$kept 다음 물주기는 ${newDay}로 같아요."
+    return "$kept 다음 물주기가 ${dayLabel(currentDue, today.epochDay)}에서 ${newDay}로 $moves"
 }
 
 /** Shown after confirming an edit that did not apply. */

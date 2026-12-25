@@ -1,6 +1,7 @@
 package app.leafdam
 
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -23,37 +24,35 @@ import app.leafdam.data.dueAfterIfKind
 import app.leafdam.design.ActionButton
 import app.leafdam.design.AppCard
 import app.leafdam.design.AppText
+import app.leafdam.design.Badge
 import app.leafdam.design.ButtonStyle
+import app.leafdam.design.Choice
+import app.leafdam.design.ChoiceChips
 import app.leafdam.design.ConfirmDialog
 import app.leafdam.design.DialogAction
-import app.leafdam.design.Hairline
+import app.leafdam.design.EmptyState
 import app.leafdam.design.Lead
 import app.leafdam.design.LocalSnackbars
-import app.leafdam.design.MenuRow
 import app.leafdam.design.ScreenScaffold
-import app.leafdam.design.SectionHead
 import app.leafdam.design.Spacing
 import app.leafdam.design.TextRole
 import app.leafdam.design.tagged
 import app.leafdam.resources.Res
-import app.leafdam.resources.leafdam_ic_calendar
-import app.leafdam.resources.leafdam_ic_check
-import app.leafdam.resources.leafdam_ic_close
-import app.leafdam.resources.leafdam_ic_next
+import app.leafdam.resources.leafdam_scene_problem
+import app.leafdam.schedule.historyDay
 import app.leafdam.ui.EventEdit
-import app.leafdam.ui.MESSAGE_EDIT_REFUSED
-import app.leafdam.ui.editConfirmation
+import app.leafdam.ui.dayLabel
+import app.leafdam.ui.editEffect
 import app.leafdam.ui.editMessage
-import app.leafdam.ui.historyLine
+import app.leafdam.ui.editQuestion
 import app.leafdam.ui.kindLabel
-import app.leafdam.ui.nextDueText
 import kotlinx.coroutines.launch
 
 private data class EditEventData(val plant: Plant?, val schedule: WateringSchedule?, val event: WateringEvent?)
 
 /**
- * Correct or cancel the plant's latest editable event. Nothing is written until the user picks
- * a change and then confirms the question that names the new due date.
+ * Correct or cancel the plant's latest editable event. Nothing is written until the user confirms
+ * the question that names the new due date.
  */
 @Composable
 internal fun EditEventScreen(
@@ -68,54 +67,70 @@ internal fun EditEventScreen(
     val data = produceState<EditEventData?>(null, plantId) {
         value = EditEventData(plants.get(plantId), schedules.scheduleFor(plantId), watering.editableEvent(plantId))
     }.value
+    var pickedKey by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingKey by rememberSaveable { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val snackbars = LocalSnackbars.current
     LaunchedEffect(Unit) { snackbars.dropUndo() }
-    ScreenScaffold("기록 정정·취소", onBack = navigator::back, loading = data == null) {
+
+    fun ask(edit: EventEdit) {
+        error = null
+        pendingKey = edit.key()
+    }
+
+    ScreenScaffold("물주기 기록", onBack = navigator::back, loading = data == null) {
         if (data == null) return@ScreenScaffold
         val event = data.event
         val schedule = data.schedule
         if (event == null || schedule == null) {
-            StatusLine(MESSAGE_EDIT_REFUSED, "edit-unavailable", failed = true)
-            ActionButton("돌아가기", "dismiss", Modifier.fillMaxWidth(), ButtonStyle.Filled, onClick = navigator::back)
+            EmptyState(
+                "이 기록은 바꿀 수 없어요",
+                "최근 기록만 바꿀 수 있어요. 기록한 뒤에 일정을 바꿨다면 정정하거나 취소할 수 없어요.",
+                "edit-unavailable",
+                Res.drawable.leafdam_scene_problem,
+            ) { ActionButton("돌아가기", "dismiss", it, ButtonStyle.Filled, onClick = navigator::back) }
             return@ScreenScaffold
         }
-        data.plant?.let { Lead(it.name) }
+        val recordedOn = dayLabel(event.historyDay(today.zone).epochDay, today.epochDay)
+        Lead("물주기 기록 변경", listOfNotNull(data.plant?.name, recordedOn).joinToString(" · "))
         AppCard {
-            AppText("고칠 기록", role = TextRole.Supporting)
-            AppText(historyLine(event, today), Modifier.tagged("edit-target"), TextRole.Title)
-            AppText(nextDueText("물주기", schedule.nextDueEpochDay, today.epochDay), Modifier.tagged("edit-current-due"), TextRole.Supporting)
-        }
-        SectionHead("어떻게 고칠까요?")
-        val choices = WateringEventKind.entries.filter { it != event.kind }.map { EventEdit.ChangeKind(it) } + EventEdit.Cancel
-        AppCard(padding = PaddingValues(horizontal = Spacing.lg, vertical = Spacing.xs)) {
-            choices.forEachIndexed { index, choice ->
-                if (index > 0) Hairline()
-                val (icon, label) = when (choice) {
-                    is EventEdit.ChangeKind -> kindIcon(choice.kind) to "${kindLabel(choice.kind)}로 정정"
-                    EventEdit.Cancel -> Res.drawable.leafdam_ic_close to "이 기록 취소"
-                }
-                MenuRow(icon, label, "choose-${choice.key()}") {
-                    error = null
-                    pendingKey = choice.key()
-                }
+            AppText("현재 기록", role = TextRole.Title)
+            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                Badge(kindLabel(event.kind), tag = "edit-target")
+                if (event.correctedAtEpochMillis != null) Badge("정정됨")
             }
+            AppText(
+                "다음 물주기는 ${dayLabel(schedule.nextDueEpochDay, today.epochDay)}",
+                Modifier.tagged("edit-current-due"),
+                TextRole.Supporting,
+            )
         }
-        val pending = choices.firstOrNull { it.key() == pendingKey } ?: return@ScreenScaffold
+        val changes = WateringEventKind.entries.filter { it != event.kind }.map { EventEdit.ChangeKind(it) }
+        val picked = changes.firstOrNull { it.key() == pickedKey } ?: changes.first()
+        AppCard {
+            AppText("어떻게 바꿀까요?", role = TextRole.Title)
+            ChoiceChips(changes.map { Choice(it, kindLabel(it.kind), "choose-${it.key()}") }, picked) { pickedKey = it.key() }
+            ActionButton("기록 변경", "change-event", Modifier.fillMaxWidth(), ButtonStyle.Filled) { ask(picked) }
+            ActionButton("이 기록 취소", "choose-cancel", Modifier.fillMaxWidth()) { ask(EventEdit.Cancel) }
+        }
+        val pending = (changes + EventEdit.Cancel).firstOrNull { it.key() == pendingKey } ?: return@ScreenScaffold
         val newDue = when (pending) {
             is EventEdit.ChangeKind -> event.dueAfterIfKind(pending.kind, schedule.intervalDays)
             EventEdit.Cancel -> event.closedDueEpochDay
         } ?: return@ScreenScaffold
-        val cancels = pending == EventEdit.Cancel
+        val confirmText = when (pending) {
+            is EventEdit.ChangeKind -> "${kindLabel(pending.kind)}로 변경"
+            EventEdit.Cancel -> "${kindLabel(event.kind)} 취소"
+        }
         ConfirmDialog(
-            if (cancels) "물주기 기록 취소" else "물주기 기록 정정",
-            editConfirmation(event, pending, schedule.nextDueEpochDay, newDue, today),
-            DialogAction(if (cancels) "기록 취소하기" else "정정하기", "confirm") {
+            editQuestion(event.kind, pending),
+            editEffect(pending, schedule.nextDueEpochDay, newDue, today),
+            DialogAction(confirmText, "confirm") {
                 if (saving) return@DialogAction
                 saving = true
+                error = null
                 scope.launch {
                     val problem = messageOf {
                         val now = clock.nowMillis()
@@ -128,7 +143,7 @@ internal fun EditEventScreen(
                     }
                     if (problem == null) {
                         pendingKey = null
-                        snackbars.show(if (cancels) "물주기 기록을 취소했어요." else "물주기 기록을 정정했어요.")
+                        snackbars.show(if (pending == EventEdit.Cancel) "물주기 기록을 취소했어요." else "물주기 기록을 변경했어요.")
                         navigator.back()
                     } else {
                         error = problem.text
@@ -136,20 +151,13 @@ internal fun EditEventScreen(
                     saving = false
                 }
             },
-            DialogAction("그만두기", "dismiss") { pendingKey = null },
+            DialogAction("기록 유지", "dismiss") { pendingKey = null },
             textTag = "confirm-question",
-            destructive = false,
             busy = saving,
             problem = error,
             problemTag = "edit-error",
         )
     }
-}
-
-private fun kindIcon(kind: WateringEventKind) = when (kind) {
-    WateringEventKind.COMPLETED -> Res.drawable.leafdam_ic_check
-    WateringEventKind.SNOOZED -> Res.drawable.leafdam_ic_calendar
-    WateringEventKind.SKIPPED -> Res.drawable.leafdam_ic_next
 }
 
 private fun EventEdit.key(): String = when (this) {

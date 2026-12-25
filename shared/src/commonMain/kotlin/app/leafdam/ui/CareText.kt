@@ -31,9 +31,8 @@ fun careCloseMessage(plantName: String, type: CareType, result: CareCloseResult,
 /** Asked before the latest completion is taken back; [currentDue] is the schedule's due date now. */
 fun careCancelQuestion(completion: CareCompletion, currentDue: Long, today: Today): String {
     val label = careLabel(completion.type)
-    return "${dateText(completion.recordedDate.epochDay, today.epochDay)} $label 완료 기록을 취소할까요? 기록은 이력에 '취소됨'으로 남고 " +
-        "${dateText(completion.closedDueEpochDay, today.epochDay)} 회차가 다시 열려요. " +
-        "다음 $label ${dateText(currentDue, today.epochDay)} → ${dateText(completion.closedDueEpochDay, today.epochDay)}"
+    return "${dateText(completion.recordedDate.epochDay, today.epochDay)}에 남긴 $label 완료 기록은 취소됨으로 남아요. " +
+        "다음 ${label}가 ${dayLabel(currentDue, today.epochDay)}에서 ${dayLabel(completion.closedDueEpochDay, today.epochDay)}로 돌아가요."
 }
 
 /** CF-4 for fertilizing and repotting: the notice for a day with more than one completion of one type. */
