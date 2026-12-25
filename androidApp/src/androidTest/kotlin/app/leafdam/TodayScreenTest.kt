@@ -181,6 +181,28 @@ class TodayScreenTest {
     }
 
     @Test
+    fun aScheduleMoreThanAWeekAwayIsNeitherListedNorTakenForNone() {
+        store("몬스테라", TODAY + 8)
+        launch()
+        compose.awaitText("today-empty", "오늘 할 일이 없어요")
+        compose.awaitText("today-empty-text", "앞으로 일주일은 돌볼 일이 없어요.")
+        assertFalse(compose.isShown("upcoming-watering-1"))
+
+        storeCare(1, CareType.FERTILIZING, TODAY) // every 30 days
+        scenario!!.recreate()
+        compose.tap("care-done-fertilizing-1")
+        compose.awaitText("today-empty", "오늘 돌봄을 마쳤어요")
+        compose.awaitText("today-empty-text", "앞으로 일주일은 돌볼 일이 없어요.")
+        assertFalse(compose.isShown("upcoming-fertilizing-1"))
+
+        store("스투키", TODAY + 7)
+        scenario!!.recreate()
+        compose.node("upcoming-watering-2").assertTextEquals("스투키 물주기", "1월 19일 (화) · 7일 뒤")
+        compose.awaitText("today-empty-text", "다음 일정은 아래에서 확인해요.")
+        assertFalse(compose.isShown("upcoming-watering-1"))
+    }
+
+    @Test
     fun largeTextOnANarrowPhoneTakesNoButtonAway() = onSmallScreen {
         store("아침 햇살이 드는 큰 창가의 몬스테라 델리시오사", TODAY)
         ActivityScenario.launch(MainActivity::class.java).use {

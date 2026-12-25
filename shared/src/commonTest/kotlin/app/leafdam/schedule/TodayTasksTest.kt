@@ -104,10 +104,12 @@ class TodayTasksTest {
     }
 
     @Test
-    fun aFreeWeekShowsTheFirstDayAfterIt() {
-        val waterings = listOf(WateringSchedule(monstera.id, 30, jan12 + 20), WateringSchedule(stucky.id, 30, jan12 + 21), WateringSchedule(rubber.id, 30, jan12 + 20))
-        assertEquals(listOf(monstera, rubber), upcomingCare(listOf(monstera, stucky, rubber), waterings, emptyList(), jan12).map { it.plant })
-        assertEquals(emptyList(), upcomingCare(listOf(monstera), listOf(WateringSchedule(monstera.id, 3, jan12)), emptyList(), jan12))
+    fun aFreeWeekStaysEmptyHoweverCloseTheDayAfterItIs() {
+        val waterings = listOf(WateringSchedule(monstera.id, 30, jan12 + 8))
+        val care = listOf(CareSchedule(monstera.id, CareType.REPOTTING, 365, jan12 + 200))
+        assertEquals(emptyList(), upcomingCare(listOf(monstera), waterings, care, jan12))
+        // A day later the same watering is seven days away.
+        assertEquals(listOf(UpcomingCare(monstera, ScheduleKind.WATERING, jan12 + 8)), upcomingCare(listOf(monstera), waterings, care, jan12 + 1))
     }
 
     @Test
