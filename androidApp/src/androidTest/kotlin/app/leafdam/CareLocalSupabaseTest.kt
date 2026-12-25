@@ -229,10 +229,10 @@ class CareLocalSupabaseTest {
         return Triple(email, token, userIdOf(token))
     }
 
-    private fun setCare(type: String, interval: Int, nextIn: Int) {
+    private fun setCare(type: String, interval: Int, shown: String, nextIn: Int) {
         compose.tap("edit-care-$type")
         compose.saveSchedule(interval, java.time.LocalDate.now().toEpochDay() + nextIn)
-        compose.awaitText("detail-care-interval-$type", "${interval}일마다", 20_000)
+        compose.awaitText("detail-care-interval-$type", shown, 20_000)
     }
 
     @Test
@@ -244,8 +244,8 @@ class CareLocalSupabaseTest {
         compose.signInAs(email, password, userA)
         compose.addPlant("몬스테라")
         compose.openPlant(1)
-        setCare("fertilizing", 30, nextIn = 0)
-        setCare("repotting", 365, nextIn = 5)
+        setCare("fertilizing", 30, "30일마다", nextIn = 0)
+        setCare("repotting", 365, "1년마다", nextIn = 5)
         compose.openTab(Tab.TODAY)
         compose.tap("care-done-fertilizing-1")
         compose.awaitText("snackbar", "비료 완료", 20_000)
