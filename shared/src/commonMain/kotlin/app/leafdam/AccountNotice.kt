@@ -9,12 +9,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import app.leafdam.auth.AccountState
 import app.leafdam.auth.Accounts
-import app.leafdam.design.ActionButton
-import app.leafdam.design.ButtonStyle
 import app.leafdam.design.Notice
+import app.leafdam.design.NoticeAction
 import app.leafdam.resources.Res
 import app.leafdam.resources.leafdam_ic_info
 import app.leafdam.ui.MESSAGE_DELETED_FILES_LEFT
+import app.leafdam.ui.TITLE_DELETED
+import app.leafdam.ui.TITLE_REAUTH
 import app.leafdam.ui.deletedMessage
 import app.leafdam.ui.reauthMessage
 import kotlinx.coroutines.launch
@@ -31,16 +32,16 @@ internal fun AccountNotice(accounts: Accounts, navigator: ScreenNavigator, forge
     when (val current = state) {
         AccountState.Loading, AccountState.SignedOut, is AccountState.SignedIn -> Unit
         is AccountState.ReauthRequired ->
-            Notice(reauthMessage(current.account), Res.drawable.leafdam_ic_info, textTag = "reauth-notice", problem = true) {
-                ActionButton("다시 로그인", "open-account", style = ButtonStyle.Filled) { navigator.open(Screen.Account) }
+            Notice(reauthMessage(current.account), Res.drawable.leafdam_ic_info, textTag = "reauth-notice", title = TITLE_REAUTH) {
+                NoticeAction("다시 로그인", "open-account") { navigator.open(Screen.Account) }
             }
         is AccountState.Deleted -> {
             var filesLeft by remember(current.account.userId) { mutableStateOf(false) }
             var busy by remember(current.account.userId) { mutableStateOf(false) }
-            Notice(deletedMessage(current.account), Res.drawable.leafdam_ic_info, textTag = "account-deleted-notice") {
+            Notice(deletedMessage(current.account), Res.drawable.leafdam_ic_info, textTag = "account-deleted-notice", title = TITLE_DELETED) {
                 if (filesLeft) StatusLine(MESSAGE_DELETED_FILES_LEFT, "deleted-files-left", failed = true)
-                ActionButton("확인", "deleted-ack", style = ButtonStyle.Outlined, busy = busy) {
-                    if (busy) return@ActionButton
+                NoticeAction("확인", "deleted-ack", busy) {
+                    if (busy) return@NoticeAction
                     busy = true
                     scope.launch {
                         filesLeft = !forgetDeleted(current.account.userId)

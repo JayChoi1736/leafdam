@@ -1,5 +1,7 @@
 package app.leafdam.schedule
 
+import app.leafdam.data.CareSchedule
+import app.leafdam.data.CareType
 import app.leafdam.data.Plant
 import app.leafdam.data.WateringSchedule
 import kotlin.test.Test
@@ -76,6 +78,38 @@ class TodayTasksTest {
     fun sameDueDateIsOrderedByPlantAndAScheduleWithoutAPlantIsIgnored() {
         val schedules = listOf(WateringSchedule(stucky.id, 1, jan11), WateringSchedule(monstera.id, 1, jan11), WateringSchedule(99, 1, jan11))
         assertEquals(listOf(monstera, stucky), todayTasks(listOf(monstera, stucky), schedules, jan11).map { it.plant })
+    }
+
+    @Test
+    fun upcomingCareIsTheNextSevenDaysAcrossKindsSoonestFirst() {
+        val waterings = listOf(
+            WateringSchedule(monstera.id, 3, jan12), // due today
+            WateringSchedule(stucky.id, 7, jan12 + 7),
+            WateringSchedule(rubber.id, 9, jan12 + 8),
+            WateringSchedule(99, 1, jan12 + 1), // no such plant here
+        )
+        val care = listOf(
+            CareSchedule(monstera.id, CareType.REPOTTING, 365, jan12 + 7),
+            CareSchedule(monstera.id, CareType.FERTILIZING, 30, jan12 + 1),
+            CareSchedule(stucky.id, CareType.FERTILIZING, 30, jan12 - 1), // overdue
+        )
+        assertEquals(
+            listOf(
+                UpcomingCare(monstera, ScheduleKind.FERTILIZING, jan12 + 1),
+                UpcomingCare(monstera, ScheduleKind.REPOTTING, jan12 + 7),
+                UpcomingCare(stucky, ScheduleKind.WATERING, jan12 + 7),
+            ),
+            upcomingCare(listOf(monstera, stucky, rubber), waterings, care, jan12),
+        )
+    }
+
+    @Test
+    fun aFreeWeekStaysEmptyHoweverCloseTheDayAfterItIs() {
+        val waterings = listOf(WateringSchedule(monstera.id, 30, jan12 + 8))
+        val care = listOf(CareSchedule(monstera.id, CareType.REPOTTING, 365, jan12 + 200))
+        assertEquals(emptyList(), upcomingCare(listOf(monstera), waterings, care, jan12))
+        // A day later the same watering is seven days away.
+        assertEquals(listOf(UpcomingCare(monstera, ScheduleKind.WATERING, jan12 + 8)), upcomingCare(listOf(monstera), waterings, care, jan12 + 1))
     }
 
     @Test

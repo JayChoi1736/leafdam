@@ -19,13 +19,19 @@ fun careHistoryLine(completion: CareCompletion, today: Today): String = buildStr
     if (completion.isCanceled) append(" · 취소됨")
 }
 
-/** Shown after tapping 완료 on [plantName]'s [type]. */
+/** Shown after the user marked [plantName]'s [type] done on 오늘. */
 fun careCloseMessage(plantName: String, type: CareType, result: CareCloseResult, today: Today): String = when (result) {
     is CareCloseResult.Closed ->
-        "$plantName ${careLabel(type)}를 완료했어요. 다음 ${careLabel(type)}는 ${dateText(result.nextDueEpochDay, today.epochDay)}이에요."
+        "${careDoneText(plantName, type)} 다음 ${careLabel(type)} 예정일은 ${dateText(result.nextDueEpochDay, today.epochDay)}이에요."
     CareCloseResult.AlreadyClosed -> MESSAGE_ALREADY_CLOSED
-    CareCloseResult.NotDueYet -> "아직 ${careLabel(type)} 일정이 오지 않았어요. 목록을 새로 불러왔어요."
+    CareCloseResult.NotDueYet ->
+        "아직 ${if (type == CareType.FERTILIZING) "비료 줄" else "분갈이할"} 날이 아니에요. 목록을 다시 불러왔어요."
     CareCloseResult.NoSchedule -> "${careLabel(type)} 일정이 없어 기록하지 않았어요."
+}
+
+private fun careDoneText(plantName: String, type: CareType): String = when (type) {
+    CareType.FERTILIZING -> "${plantName}에 비료를 줬어요."
+    CareType.REPOTTING -> "$plantName${objectParticle(plantName)} 분갈이했어요."
 }
 
 /** Asked before the latest completion is taken back; [currentDue] is the schedule's due date now. */

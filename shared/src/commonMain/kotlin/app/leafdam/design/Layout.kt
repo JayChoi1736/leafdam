@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -236,8 +237,9 @@ private fun Modifier.block(
 }
 
 /**
- * Something the user should know, with at most one way to act on it. [problem] is for what went
- * wrong; [news] came while the page was open, so a screen reader reads it out.
+ * Something the user should know, with at most one way to act on it. [title] says it in a few words
+ * when [text] goes on. [problem] is for what went wrong; [news] came while the page was open, so a
+ * screen reader reads it out.
  */
 @Composable
 internal fun Notice(
@@ -245,6 +247,7 @@ internal fun Notice(
     icon: DrawableResource,
     modifier: Modifier = Modifier,
     textTag: String = "",
+    title: String? = null,
     problem: Boolean = false,
     news: Boolean = false,
     action: (@Composable () -> Unit)? = null,
@@ -259,12 +262,20 @@ internal fun Notice(
         ) {
             AppIcon(icon, tint = content)
             Column(Modifier.weight(1f), Arrangement.spacedBy(Spacing.sm)) {
-                AppText(text, (if (news) Modifier.announced() else Modifier).tagged(textTag))
+                Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+                    if (title != null) AppText(title, role = TextRole.Strong)
+                    AppText(text, (if (news) Modifier.announced() else Modifier).tagged(textTag))
+                }
                 action?.invoke()
             }
         }
     }
 }
+
+/** What the user can do about a [Notice], as words in line with its text; the filled button stays the page's own. */
+@Composable
+internal fun NoticeAction(text: String, tag: String, busy: Boolean = false, onClick: () -> Unit) =
+    ActionButton(text, tag, Modifier.offset(x = -ButtonInset), busy = busy, onClick = onClick)
 
 /** A short state in a pill. [problem] is for what is late or failed; the words say so as well. */
 @Composable

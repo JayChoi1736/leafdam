@@ -48,6 +48,8 @@ import app.leafdam.ui.NOTE_CONTINUE_SIGNED_OUT
 import app.leafdam.ui.NOTE_EXPORT
 import app.leafdam.ui.NOTE_RESTORE
 import app.leafdam.ui.NOTE_SIGN_OUT_ANYWAY
+import app.leafdam.ui.TITLE_DELETED
+import app.leafdam.ui.TITLE_REAUTH
 import app.leafdam.ui.WITHDRAW_REAUTH
 import app.leafdam.ui.WITHDRAW_REAUTH_GOOGLE
 import app.leafdam.ui.WITHDRAW_WARNING
@@ -355,6 +357,7 @@ internal fun AccountScreen(
             is AccountState.Deleted -> {
                 var filesLeft by remember(current.account.userId) { mutableStateOf(false) }
                 AppCard {
+                    AppText(TITLE_DELETED, role = TextRole.Title)
                     AppText(deletedMessage(current.account), Modifier.tagged("account-deleted"))
                     if (filesLeft) StatusLine(MESSAGE_DELETED_FILES_LEFT, "deleted-files-left", failed = true)
                 }
@@ -371,7 +374,7 @@ internal fun AccountScreen(
                 if (reauth == null) {
                     Lead("어디서나 이어지는 기록", "로그인하면 다른 기기에서도 식물 기록을 볼 수 있어요.")
                 } else {
-                    Notice(reauthMessage(reauth), Res.drawable.leafdam_ic_info, textTag = "reauth-message", problem = true)
+                    Notice(reauthMessage(reauth), Res.drawable.leafdam_ic_info, textTag = "reauth-message", title = TITLE_REAUTH, problem = true)
                 }
                 message?.let { AppCard(Modifier.showing(it)) { AppText(it.text, Modifier.announced().tagged("account-message")) } }
                 AppCard {

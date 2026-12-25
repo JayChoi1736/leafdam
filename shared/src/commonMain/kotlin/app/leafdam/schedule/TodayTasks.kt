@@ -41,3 +41,28 @@ fun todayCareTasks(plants: List<Plant>, schedules: List<CareSchedule>, todayEpoc
         }
         .sortedWith(compareBy({ it.schedule.nextDueEpochDay }, { it.plant.id }, { it.schedule.type.ordinal }))
 }
+
+/** The next open care of [plant] of one [kind], due on [dueEpochDay], a day after today. */
+data class UpcomingCare(val plant: Plant, val kind: ScheduleKind, val dueEpochDay: Long)
+
+const val UPCOMING_DAYS = 7
+
+/**
+ * What comes after [todayTasks] and [todayCareTasks]: the care due in the next [UPCOMING_DAYS] days,
+ * soonest first, then by plant and kind. An empty list means a free week, not that no plant has a
+ * schedule. Pure.
+ */
+fun upcomingCare(
+    plants: List<Plant>,
+    schedules: List<WateringSchedule>,
+    careSchedules: List<CareSchedule>,
+    todayEpochDay: Long,
+): List<UpcomingCare> {
+    val byId = plants.associateBy { it.id }
+    val days = todayEpochDay + 1..todayEpochDay + UPCOMING_DAYS
+    fun coming(plantId: Long, kind: ScheduleKind, due: Long): UpcomingCare? =
+        byId[plantId]?.takeIf { due in days }?.let { UpcomingCare(it, kind, due) }
+    val all = schedules.mapNotNull { coming(it.plantId, ScheduleKind.WATERING, it.nextDueEpochDay) } +
+        careSchedules.mapNotNull { care -> coming(care.plantId, ScheduleKind.entries.first { it.careType == care.type }, care.nextDueEpochDay) }
+    return all.sortedWith(compareBy({ it.dueEpochDay }, { it.plant.id }, { it.kind.ordinal }))
+}
