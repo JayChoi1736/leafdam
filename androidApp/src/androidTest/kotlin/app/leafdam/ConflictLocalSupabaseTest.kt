@@ -1,15 +1,8 @@
 package app.leafdam
 
 import android.net.ConnectivityManager
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
-import androidx.compose.ui.test.onAllNodesWithTag
-import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextClearance
-import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.Lifecycle
 import androidx.room.Room
 import androidx.test.core.app.ActivityScenario
@@ -28,7 +21,6 @@ import app.leafdam.data.GrowthRepository
 import app.leafdam.data.GrowthSaveResult
 import app.leafdam.data.LEAFDAM_DATABASE_FILE
 import app.leafdam.data.LeafdamDatabase
-import app.leafdam.data.Partition
 import app.leafdam.data.PlantRepository
 import app.leafdam.data.PullResult
 import app.leafdam.data.SupabaseSyncServer
@@ -46,6 +38,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
@@ -155,73 +148,32 @@ class ConflictLocalSupabaseTest {
         assertEquals("airplane mode ${if (on) "on" else "off"}", !on, connectivity.activeNetwork != null)
     }
 
-    private fun tap(tag: String) {
-        awaitTag(tag)
-        compose.onNodeWithTag(tag).performScrollTo().performClick()
-    }
-
-    private fun type(tag: String, text: String) {
-        awaitTag(tag)
-        compose.onNodeWithTag(tag).performScrollTo().performTextClearance()
-        compose.onNodeWithTag(tag).performTextInput(text)
-    }
-
-    private fun awaitTag(tag: String, timeout: Long = 20_000) {
-        compose.waitUntil(timeout) { compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
-    }
-
-    private fun awaitNoTag(tag: String, timeout: Long = 20_000) {
-        compose.waitUntil(timeout) { compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isEmpty() }
-    }
-
-    private fun texts(tag: String, merged: Boolean): List<String> =
-        compose.onAllNodesWithTag(tag, useUnmergedTree = !merged).fetchSemanticsNodes().map { node ->
-            node.config.getOrNull(SemanticsProperties.Text)?.joinToString(" | ").orEmpty()
-        }
-
-    /** Waits for [tag] to read [expected] (a card's texts merged); on timeout says what it read. */
-    private fun awaitText(tag: String, expected: String, merged: Boolean = false, timeout: Long = 20_000) {
-        try {
-            compose.waitUntil(timeout) { texts(tag, merged).any { expected in it } }
-        } catch (e: androidx.compose.ui.test.ComposeTimeoutException) {
-            throw AssertionError("$tag: expected '$expected', found ${texts(tag, merged)}", e)
-        }
-    }
-
     private fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
 
     private fun userIdOf(token: String): String =
         JSONObject(LocalSupabase.http("GET", "${LocalSupabase.api}/auth/v1/user", bearer = token).second).getString("id")
 
-    /** X signs a new account in and adds 몬스테라 in 거실; returns (email, token, user id). */
+    /** X signs a new account in, adds 몬스테라 in 거실 and opens it; returns (email, token, user id). */
     private fun signInOnTheAppWithAPlant(prefix: String): Triple<String, String, String> {
         val email = "$prefix-${UUID.randomUUID().toString().take(8)}@leafdam.test"
         LocalSupabase.signUpConfirmed(email, password)
         val token = LocalSupabase.accessToken(email, password)
         val userId = userIdOf(token)
         scenario = ActivityScenario.launch(MainActivity::class.java)
-        tap("open-account")
-        type("account-email-input", email)
-        type("account-password", password)
-        tap("sign-in")
-        awaitText("account-summary", "로그인: $email")
-        compose.waitUntil(20_000) { runBlocking { AccountPartitions(LeafdamEnvironment.database(context)).active() } == Partition.Account(userId) }
-        tap("add-plant")
-        type("plant-name", "몬스테라")
-        type("plant-location", "거실")
-        tap("save")
-        tap("plant-item-1")
+        compose.signInAs(email, password, userId)
+        compose.addPlant("몬스테라", "거실")
+        compose.openPlant(1)
         return Triple(email, token, userId)
     }
 
     @Test
     fun onlyTheLaterDeviceShowsTheConflictAndThePickedValueIsTheSameOnBothDevicesAndTheServer() {
         val (email, token, userA) = signInOnTheAppWithAPlant("conflict-edit")
-        tap("add-growth")
-        type("growth-memo", "흙 마름")
-        tap("save")
-        awaitText("growth-0", "흙 마름", merged = true)
-        listOf("sync-detail-plant", "sync-growth-0").forEach { awaitNoTag(it, 60_000) }
+        compose.tap("add-growth")
+        compose.type("growth-memo", "흙 마름")
+        compose.tap("save")
+        compose.awaitText("growth-0", "흙 마름", 20_000)
+        listOf("sync-detail-plant", "sync-growth-0").forEach { compose.awaitGone(it, 60_000) }
 
         // Device Y restores the account, changes the note and sends it: the server has version 2.
         val y = Device().also { device = it }
@@ -236,14 +188,14 @@ class ConflictLocalSupabaseTest {
 
         // X, which has not read it, changes the same note in airplane mode and comes back later (SYNC-06).
         airplaneMode(true)
-        tap("growth-0")
-        type("growth-memo", "물 300ml")
-        tap("save")
-        awaitText("sync-growth-0", "동기화 대기")
+        compose.tap("growth-0")
+        compose.type("growth-memo", "물 300ml")
+        compose.tap("save")
+        compose.awaitText("sync-growth-0", "동기화 대기", 20_000)
         airplaneMode(false)
-        awaitText("sync-growth-0", "다른 기기에서 바뀐 기록은 보내지 않았어요.", timeout = 60_000)
-        awaitText("growth-0", "물 300ml", merged = true)
-        awaitText("open-conflicts", "동기화 충돌 해결 (1건)", merged = true)
+        compose.awaitText("sync-growth-0", "다른 기기에서 바뀐 기록은 보내지 않았어요.", 60_000)
+        compose.awaitText("growth-0", "물 300ml", 20_000)
+        compose.awaitText("open-conflicts", "동기화 충돌 해결 (1건)", 20_000)
         val serverNote = { LocalSupabase.ownRows(token).getJSONArray("growth_records").getJSONObject(0) }
         assertEquals(listOf("물 500ml", "2"), serverNote().let { listOf(it.getString("memo"), it.get("server_version").toString()) })
         runBlocking {
@@ -252,12 +204,12 @@ class ConflictLocalSupabaseTest {
         }
 
         // 5a: X takes the other device's value. Nothing is written; X, Y and the server all say 물 500ml.
-        tap("open-conflicts")
-        awaitText("conflict-mine-0", "물 300ml")
-        awaitText("conflict-theirs-0", "물 500ml")
-        tap("take-theirs-0")
-        awaitText("growth-0", "물 500ml", merged = true)
-        awaitNoTag("sync-growth-0")
+        compose.tap("open-conflicts")
+        compose.awaitText("conflict-mine-0", "물 300ml", 20_000)
+        compose.awaitText("conflict-theirs-0", "물 500ml", 20_000)
+        compose.tap("take-theirs-0")
+        compose.awaitText("growth-0", "물 500ml", 20_000)
+        compose.awaitGone("sync-growth-0", 20_000)
         assertEquals(listOf("물 500ml", "2"), serverNote().let { listOf(it.getString("memo"), it.get("server_version").toString()) })
         runBlocking {
             assertEquals(NOTHING, y.queue.pull(userA))
@@ -271,19 +223,18 @@ class ConflictLocalSupabaseTest {
             assertEquals(0, y.queue.send(userA))
         }
         airplaneMode(true)
-        tap("edit-plant")
-        type("plant-name", "몬스테라 작은 화분")
-        tap("save")
-        awaitText("sync-detail-plant", "동기화 대기")
+        compose.tap("edit-plant")
+        compose.type("plant-name", "몬스테라 작은 화분")
+        compose.tap("save")
+        compose.awaitText("sync-detail-plant", "동기화 대기", 20_000)
         airplaneMode(false)
-        awaitText("sync-detail-plant", "다른 기기에서 바뀐 기록은 보내지 않았어요.", timeout = 60_000)
-        awaitText("detail-name", "몬스테라 작은 화분")
-        tap("open-conflicts")
-        awaitText("conflict-mine-0", "이 기기: 몬스테라 작은 화분, 거실")
-        awaitText("conflict-theirs-0", "다른 기기: 몬스테라 큰 화분, 거실")
-        tap("keep-mine-0")
-        awaitText("detail-name", "몬스테라 작은 화분")
-        awaitNoTag("sync-detail-plant", 60_000)
+        compose.awaitText("sync-detail-plant", "다른 기기에서 바뀐 기록은 보내지 않았어요.", 60_000)
+        compose.awaitText("detail-name", "몬스테라 작은 화분", 20_000)
+        compose.tap("open-conflicts")
+        compose.awaitConflict(mine = "몬스테라 작은 화분, 거실", theirs = "몬스테라 큰 화분, 거실")
+        compose.tap("keep-mine-0")
+        compose.awaitText("detail-name", "몬스테라 작은 화분", 20_000)
+        compose.awaitGone("sync-detail-plant", 60_000)
         val serverPlant = LocalSupabase.ownRows(token).getJSONArray("plants").getJSONObject(0)
         assertEquals(listOf("몬스테라 작은 화분", "3"), listOf(serverPlant.getString("name"), serverPlant.get("server_version").toString()))
         runBlocking {
@@ -298,13 +249,10 @@ class ConflictLocalSupabaseTest {
     @Test
     fun twoCompletionsOfOneDayStayUntilOneIsDeletedAndThenOneIsLeftEverywhere() {
         val (email, token, userA) = signInOnTheAppWithAPlant("same-day")
-        tap("edit-schedule")
-        type("schedule-interval", "7")
-        type("schedule-next-in", "0")
-        tap("save")
-        awaitTag("detail-next-due")
-        listOf("sync-detail-plant", "sync-schedule").forEach { awaitNoTag(it, 60_000) }
-        tap("back")
+        compose.tap("edit-schedule")
+        compose.saveSchedule(7, java.time.LocalDate.now().toEpochDay())
+        compose.awaitTag("detail-next-due", 20_000)
+        listOf("sync-detail-plant", "sync-schedule").forEach { compose.awaitGone(it, 60_000) }
 
         val y = Device().also { device = it }
         runBlocking {
@@ -314,8 +262,11 @@ class ConflictLocalSupabaseTest {
 
         // SYNC-05: X and Y both complete today's watering offline; X comes back first, then Y.
         airplaneMode(true)
-        tap("done-1")
-        awaitTag("today-empty")
+        compose.openTab(Tab.TODAY)
+        compose.tap("done-1")
+        compose.awaitTag("today-empty", 20_000)
+        compose.openTab(Tab.PLANTS)
+        compose.awaitTag("plant-item-1", 20_000)
         runBlocking {
             val plant = PlantRepository(y.db).getAll().single()
             val due = WateringScheduleRepository(y.db).scheduleFor(plant.id)!!.nextDueEpochDay
@@ -325,7 +276,7 @@ class ConflictLocalSupabaseTest {
             assertTrue(closed is CloseResult.Closed)
         }
         airplaneMode(false)
-        awaitNoTag("sync-plant-1", 60_000)
+        compose.awaitGone("sync-plant-1", 60_000)
         runBlocking {
             assertEquals("the same schedule date on both is nothing to pick", 0, y.queue.send(userA))
             assertEquals(emptyList<Any>(), SyncConflicts(y.db).forPlant(PlantRepository(y.db).getAll().single().id))
@@ -336,16 +287,16 @@ class ConflictLocalSupabaseTest {
         // X comes back to the screen, reads Y's record and shows both with the notice; no conflict screen.
         scenario!!.moveToState(Lifecycle.State.CREATED)
         scenario!!.moveToState(Lifecycle.State.RESUMED)
-        tap("plant-item-1")
-        awaitText("same-day-0", "같은 날 두 번 기록됨", timeout = 60_000)
-        awaitTag("history-1")
-        assertEquals(0, compose.onAllNodesWithTag("open-conflicts", useUnmergedTree = true).fetchSemanticsNodes().size)
+        compose.tap("plant-item-1")
+        compose.awaitText("same-day-0", "같은 날 두 번 기록됨", 60_000)
+        compose.awaitTag("history-1", 20_000)
+        assertFalse(compose.isShown("open-conflicts"))
 
         // 하나 지우기 on X: one is left on X, on the server, and on Y after its next pull.
-        tap("delete-repeat-0")
-        tap("confirm-delete-repeat")
-        awaitNoTag("same-day-0")
-        awaitNoTag("history-1")
+        compose.tap("delete-repeat-0")
+        compose.tap("confirm-delete-repeat")
+        compose.awaitGone("same-day-0", 20_000)
+        compose.awaitGone("history-1", 20_000)
         compose.waitUntil(60_000) {
             LocalSupabase.ownRows(token).getJSONArray("care_events").objects().count { it.isNull("deleted_at") } == 1
         }
@@ -364,13 +315,10 @@ class ConflictLocalSupabaseTest {
     @Test
     fun bothDevicesDeletingOneOfTwoCompletionsOfTheSameMillisecondLeaveTheSameOneEverywhere() {
         val (email, token, userA) = signInOnTheAppWithAPlant("same-ms")
-        tap("edit-schedule")
-        type("schedule-interval", "7")
-        type("schedule-next-in", "0")
-        tap("save")
-        awaitTag("detail-next-due")
-        listOf("sync-detail-plant", "sync-schedule").forEach { awaitNoTag(it, 60_000) }
-        tap("back")
+        compose.tap("edit-schedule")
+        compose.saveSchedule(7, java.time.LocalDate.now().toEpochDay())
+        compose.awaitTag("detail-next-due", 20_000)
+        listOf("sync-detail-plant", "sync-schedule").forEach { compose.awaitGone(it, 60_000) }
 
         val y = Device().also { device = it }
         val yWatering = WateringRepository(y.db)
@@ -383,9 +331,12 @@ class ConflictLocalSupabaseTest {
         // SYNC-05 at the very same millisecond: X completes and sends; Y, which has not read it,
         // completes the same watering at X's instant and sends too. Each device keys its own record
         // "w-…" and the other's by its server id, so local ids order the two differently on each.
-        tap("done-1")
-        awaitTag("today-empty")
-        awaitNoTag("sync-plant-1", 60_000)
+        compose.openTab(Tab.TODAY)
+        compose.tap("done-1")
+        compose.awaitTag("today-empty", 20_000)
+        compose.openTab(Tab.PLANTS)
+        compose.awaitTag("plant-item-1", 20_000)
+        compose.awaitGone("sync-plant-1", 60_000)
         val appWatering = WateringRepository(LeafdamEnvironment.database(context))
         val instant = runBlocking { appWatering.historyFor(1).single().occurredAtEpochMillis }
         runBlocking {
@@ -402,16 +353,16 @@ class ConflictLocalSupabaseTest {
         // X reads Y's record on its next connection and shows the two with the notice.
         airplaneMode(true)
         airplaneMode(false)
-        tap("plant-item-1")
-        awaitText("same-day-0", "같은 날 두 번 기록됨", timeout = 60_000)
-        awaitTag("history-1")
+        compose.tap("plant-item-1")
+        compose.awaitText("same-day-0", "같은 날 두 번 기록됨", 60_000)
+        compose.awaitTag("history-1", 20_000)
 
         // Both delete one while neither knows of the other's deletion: X in airplane mode, Y not sending yet.
         airplaneMode(true)
-        tap("delete-repeat-0")
-        tap("confirm-delete-repeat")
-        awaitNoTag("same-day-0")
-        awaitNoTag("history-1")
+        compose.tap("delete-repeat-0")
+        compose.tap("confirm-delete-repeat")
+        compose.awaitGone("same-day-0", 20_000)
+        compose.awaitGone("history-1", 20_000)
         runBlocking {
             val repeat = yWatering.sameDayCompletionsFor(yPlant).single().repeat
             assertEquals(DeleteRepeatResult.DELETED, yWatering.deleteRepeat(repeat.id))
@@ -434,7 +385,15 @@ class ConflictLocalSupabaseTest {
             val kept = listOf(appWatering.historyFor(1).single().id, yWatering.historyFor(yPlant).single().id)
             assertTrue("X and Y keep the server's row: $kept, ${live.single()}", live.single() in kept)
         }
-        awaitTag("history-0")
-        assertEquals(0, compose.onAllNodesWithTag("same-day-0", useUnmergedTree = true).fetchSemanticsNodes().size)
+        compose.awaitTag("history-0", 20_000)
+        assertFalse(compose.isShown("same-day-0"))
     }
+}
+
+/** The first conflict on the conflict screen: [mine] stands under 이 기기 and [theirs] under 다른 기기. */
+internal fun ComposeTestRule.awaitConflict(mine: String, theirs: String) {
+    awaitText("conflict-mine-0", mine, 20_000)
+    awaitText("conflict-theirs-0", theirs, 20_000)
+    val texts = textsOf(APP_ROOT_TAG)
+    assertEquals(listOf("이 기기", "다른 기기"), listOf(mine, theirs).map { texts[texts.indexOf(it) - 1] })
 }

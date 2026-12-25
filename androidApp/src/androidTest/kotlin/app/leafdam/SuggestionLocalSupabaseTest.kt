@@ -1,15 +1,7 @@
 package app.leafdam
 
 import android.net.ConnectivityManager
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
-import androidx.compose.ui.test.onAllNodesWithTag
-import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextClearance
-import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.Lifecycle
 import androidx.room.Room
 import androidx.test.core.app.ActivityScenario
@@ -27,7 +19,6 @@ import app.leafdam.data.CareType
 import app.leafdam.data.ChangeQueue
 import app.leafdam.data.LEAFDAM_DATABASE_FILE
 import app.leafdam.data.LeafdamDatabase
-import app.leafdam.data.Partition
 import app.leafdam.data.PlantRepository
 import app.leafdam.data.PullResult
 import app.leafdam.data.SupabaseSyncServer
@@ -168,38 +159,6 @@ class SuggestionLocalSupabaseTest {
         assertEquals("airplane mode ${if (on) "on" else "off"}", !on, connectivity.activeNetwork != null)
     }
 
-    private fun tap(tag: String) {
-        awaitTag(tag)
-        compose.onNodeWithTag(tag).performScrollTo().performClick()
-    }
-
-    private fun type(tag: String, text: String) {
-        awaitTag(tag)
-        compose.onNodeWithTag(tag).performScrollTo().performTextClearance()
-        compose.onNodeWithTag(tag).performTextInput(text)
-    }
-
-    private fun awaitTag(tag: String, timeout: Long = 20_000) {
-        compose.waitUntil(timeout) { compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
-    }
-
-    private fun awaitNoTag(tag: String, timeout: Long = 20_000) {
-        compose.waitUntil(timeout) { compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isEmpty() }
-    }
-
-    private fun texts(tag: String): List<String> =
-        compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().map { node ->
-            node.config.getOrNull(SemanticsProperties.Text)?.joinToString(" | ").orEmpty()
-        }
-
-    private fun awaitText(tag: String, expected: String, timeout: Long = 20_000) {
-        try {
-            compose.waitUntil(timeout) { texts(tag).any { expected in it } }
-        } catch (e: androidx.compose.ui.test.ComposeTimeoutException) {
-            throw AssertionError("$tag: expected '$expected', found ${texts(tag)}", e)
-        }
-    }
-
     private fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
 
     private fun JSONObject.live(table: String): List<JSONObject> = getJSONArray(table).objects().filter { it.isNull("deleted_at") }
@@ -214,12 +173,10 @@ class SuggestionLocalSupabaseTest {
         return Triple(email, token, userIdOf(token))
     }
 
-    private fun setCare(type: String, interval: String, nextIn: String) {
-        tap("edit-care-$type")
-        type("schedule-interval", interval)
-        type("schedule-next-in", nextIn)
-        tap("save")
-        awaitText("detail-care-$type", "${interval}일마다")
+    private fun setCare(type: String, interval: Int, nextDue: String) {
+        compose.tap("edit-care-$type")
+        compose.saveSchedule(interval, day(nextDue))
+        compose.awaitText("detail-care-interval-$type", "${interval}일마다", 20_000)
     }
 
     /** What the server holds for one schedule row. */
@@ -262,26 +219,15 @@ class SuggestionLocalSupabaseTest {
         val account = newAccount("suggest")
         val (email, token, userId) = account
         scenario = ActivityScenario.launch(MainActivity::class.java)
-        tap("open-account")
-        type("account-email-input", email)
-        type("account-password", password)
-        tap("sign-in")
-        awaitText("account-summary", "로그인: $email")
-        compose.waitUntil(20_000) { runBlocking { AccountPartitions(LeafdamEnvironment.database(context)).active() } == Partition.Account(userId) }
-        tap("add-plant")
-        type("plant-name", "몬스테라")
-        tap("save")
-        tap("plant-item-1")
-        tap("edit-schedule")
-        type("schedule-interval", "7")
-        type("schedule-next-in", "0")
-        tap("save")
-        awaitText("detail-interval", "7일마다")
-        setCare("fertilizing", "30", "5")
-        setCare("repotting", "12", "1")
+        compose.signInAs(email, password, userId)
+        compose.addPlant("몬스테라")
+        compose.setWatering(1, 7, day("2027-01-12"))
+        compose.awaitText("detail-interval", "7일마다", 20_000)
+        setCare("fertilizing", 30, "2027-01-17")
+        setCare("repotting", 12, "2027-01-13")
         awaitServer(token, start)
         listOf("sync-detail-plant", "sync-schedule", "sync-care-schedule-fertilizing", "sync-care-schedule-repotting")
-            .forEach { awaitNoTag(it, 60_000) }
+            .forEach { compose.awaitGone(it, 60_000) }
         assertEquals("nothing waits on X", 0, runBlocking { LeafdamEnvironment.changeQueue(context)!!.count(userId) })
         return account
     }
@@ -318,20 +264,20 @@ class SuggestionLocalSupabaseTest {
         val rowsBefore = serverScheduleRows(token)
 
         // X rejects the watering suggestion.
-        tap("open-suggestions")
-        tap("soil-wet")
-        awaitText("suggestion-change-watering", "물주기 주기 7일 → 10일 · 다음 물주기 2027-01-12 → 2027-01-15")
-        tap("suggestion-reject-watering")
-        awaitText("suggestion-message", "제안을 거절했어요. 물주기 일정은 그대로예요.")
-        awaitNoTag("suggestion-change-watering")
+        compose.tap("open-suggestions")
+        compose.tap("soil-wet")
+        compose.awaitText("suggestion-change-watering", "물주기 주기 7일 → 10일 · 다음 물주기 1월 12일 → 1월 15일", 20_000)
+        compose.tap("suggestion-reject-watering")
+        compose.awaitText("suggestion-message", "제안을 거절했어요. 물주기 일정은 그대로예요.", 20_000)
+        compose.awaitGone("suggestion-change-watering", 20_000)
         assertEquals("a rejection queues nothing", 0, runBlocking { LeafdamEnvironment.changeQueue(context)!!.count(userA) })
 
         // X syncs (leaves and returns, which sends what waits and then reads the server), and keeps all three schedules.
-        tap("back")
+        compose.tap("back")
         scenario!!.moveToState(Lifecycle.State.CREATED)
         scenario!!.moveToState(Lifecycle.State.RESUMED)
-        awaitText("detail-interval", "7일마다")
-        awaitText("detail-next-due", "2027-01-12 (오늘)")
+        compose.awaitText("detail-interval", "7일마다", 20_000)
+        compose.awaitText("detail-next-due", "오늘 물주기", 20_000)
         Thread.sleep(3_000) // a round that would send something has gone by
         assertEquals(0, runBlocking { LeafdamEnvironment.changeQueue(context)!!.count(userA) })
         assertXHas(WateringSchedule(plant, 7, day("2027-01-12")), yStart)
@@ -354,28 +300,28 @@ class SuggestionLocalSupabaseTest {
         }
 
         // X approves the fertilizing suggestion: winter, 30 -> 60 days.
-        tap("open-suggestions")
-        tap("soil-wet")
-        awaitText("suggestion-change-fertilizing", "비료 주기 30일 → 60일 · 다음 비료 2027-01-17 → 2027-02-16")
-        tap("suggestion-approve-fertilizing")
-        awaitText("suggestion-message", "비료 주기를 60일로 바꿨어요. 다음 비료 2027-02-16.")
+        compose.tap("open-suggestions")
+        compose.tap("soil-wet")
+        compose.awaitText("suggestion-change-fertilizing", "비료 주기 30일 → 60일 · 다음 비료 1월 17일 → 2월 16일", 20_000)
+        compose.tap("suggestion-approve-fertilizing")
+        compose.awaitText("suggestion-message", "비료 주기를 60일로 바꿨어요. 다음 비료 2월 16일.", 20_000)
 
         // Then the watering suggestion on the reopened screen: wet soil on the due day, 7 -> 10 days.
-        tap("back")
-        tap("open-suggestions")
-        tap("soil-wet")
-        awaitText("suggestion-change-watering", "물주기 주기 7일 → 10일 · 다음 물주기 2027-01-12 → 2027-01-15")
-        awaitNoTag("suggestion-change-fertilizing")
-        tap("suggestion-approve-watering")
-        awaitText("suggestion-message", "물주기 주기를 10일로 바꿨어요. 다음 물주기 2027-01-15.")
+        compose.tap("back")
+        compose.tap("open-suggestions")
+        compose.tap("soil-wet")
+        compose.awaitText("suggestion-change-watering", "물주기 주기 7일 → 10일 · 다음 물주기 1월 12일 → 1월 15일", 20_000)
+        compose.awaitGone("suggestion-change-fertilizing", 20_000)
+        compose.tap("suggestion-approve-watering")
+        compose.awaitText("suggestion-message", "물주기 주기를 10일로 바꿨어요. 다음 물주기 1월 15일.", 20_000)
 
         // And the repotting suggestion: compacted soil, 12 -> 9 days, due today.
-        tap("back")
-        tap("open-suggestions")
-        tap("soil-compacted")
-        awaitText("suggestion-change-repotting", "분갈이 주기 12일 → 9일 · 다음 분갈이 2027-01-13 → 2027-01-12")
-        tap("suggestion-approve-repotting")
-        awaitText("suggestion-message", "분갈이 주기를 9일로 바꿨어요. 다음 분갈이 2027-01-12.")
+        compose.tap("back")
+        compose.tap("open-suggestions")
+        compose.tap("soil-compacted")
+        compose.awaitText("suggestion-change-repotting", "분갈이 주기 12일 → 9일 · 다음 분갈이 1월 13일 → 1월 12일", 20_000)
+        compose.tap("suggestion-approve-repotting")
+        compose.awaitText("suggestion-message", "분갈이 주기를 9일로 바꿨어요. 다음 분갈이 1월 12일.", 20_000)
 
         // Each schedule was written once: version 2 with the approved values.
         awaitServer(
@@ -386,8 +332,8 @@ class SuggestionLocalSupabaseTest {
                 "repotting_schedules" to ServerSchedule(9, "2027-01-12", 2),
             ),
         )
-        tap("back")
-        listOf("sync-schedule", "sync-care-schedule-fertilizing", "sync-care-schedule-repotting").forEach { awaitNoTag(it, 60_000) }
+        compose.tap("back")
+        listOf("sync-schedule", "sync-care-schedule-fertilizing", "sync-care-schedule-repotting").forEach { compose.awaitGone(it, 60_000) }
         assertEquals("nothing waits on X", 0, runBlocking { LeafdamEnvironment.changeQueue(context)!!.count(userA) })
 
         // Y pulls the three schedules and nothing else, and holds what X holds; the rules suggest nothing more for moist soil there.

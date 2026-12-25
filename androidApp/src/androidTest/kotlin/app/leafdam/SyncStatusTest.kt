@@ -1,14 +1,7 @@
 package app.leafdam
 
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
-import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextClearance
-import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import app.leafdam.auth.SECRET_STORE_DIR
@@ -27,6 +20,7 @@ import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.time.Instant
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
 import org.json.JSONObject
 import org.junit.After
@@ -109,7 +103,7 @@ class SyncStatusTest {
         LeafdamEnvironment.serverConfig = ServerConfig("http://127.0.0.1:54321", "test-anon-key")
         LeafdamEnvironment.httpEngine = fakeServer
         LeafdamEnvironment.online = { online }
-        // 2027-01-12 08:00 in Seoul: a schedule set to "0 days" is due today.
+        // 2027-01-12 08:00 in Seoul.
         LeafdamEnvironment.clock = AppClock({ Instant.parse("2027-01-11T23:00:00Z").toEpochMilliseconds() }, { TimeZone.of("Asia/Seoul") })
     }
 
@@ -135,83 +129,45 @@ class SyncStatusTest {
         File(context.filesDir, SECRET_STORE_DIR).deleteRecursively()
     }
 
-    private fun tap(tag: String) {
-        awaitTag(tag)
-        compose.onNodeWithTag(tag).performScrollTo().performClick()
-    }
-
-    private fun type(tag: String, text: String) {
-        awaitTag(tag)
-        compose.onNodeWithTag(tag).performScrollTo().performTextClearance()
-        compose.onNodeWithTag(tag).performTextInput(text)
-    }
-
-    // Labels inside a card are merged into the card's node, so they are looked up in the unmerged tree.
-    private fun awaitTag(tag: String) {
-        compose.waitUntil(10_000) { compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
-    }
-
-    private fun awaitNoTag(tag: String) {
-        compose.waitUntil(10_000) { compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isEmpty() }
-    }
-
-    private fun awaitText(tag: String, expected: String) {
-        compose.waitUntil(10_000) {
-            compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().any { node ->
-                node.config.getOrNull(SemanticsProperties.Text)?.joinToString("") == expected
-            }
-        }
-    }
-
     private fun tables() = writes.map { it.second }
 
     @Test
     fun offlineRecordsSayWaitingAFailedSendSaysFailedAndANewConnectionSendsThemOnce() {
         scenario = ActivityScenario.launch(MainActivity::class.java)
-        tap("open-account")
-        type("account-email-input", EMAIL_A)
-        type("account-password", "local-only-pw")
-        tap("sign-in")
-        awaitText("account-summary", "로그인: $EMAIL_A")
+        compose.signInAs(EMAIL_A, "local-only-pw", USER_A)
 
         // Airplane mode: add a plant, give it a schedule due today, water it and correct that to skipped.
-        tap("add-plant")
-        type("plant-name", "몬스테라")
-        tap("save")
-        awaitText("sync-plant-1", syncLabel(SyncState.WAITING))
-        tap("plant-item-1")
-        tap("edit-schedule")
-        type("schedule-interval", "7")
-        type("schedule-next-in", "0")
-        tap("save")
-        awaitText("sync-schedule", syncLabel(SyncState.WAITING))
+        compose.addPlant("몬스테라")
+        compose.awaitText("sync-plant-1", syncLabel(SyncState.WAITING))
+        compose.setWatering(1, 7, LocalDate.parse("2027-01-12").toEpochDays())
+        compose.awaitText("sync-schedule", syncLabel(SyncState.WAITING))
         compose.onNodeWithTag("sync-detail-plant").assertExists()
-        tap("back")
-        tap("done-1")
-        awaitTag("today-empty")
-        tap("plant-item-1")
-        awaitText("sync-history-0", syncLabel(SyncState.WAITING))
-        tap("edit-event")
-        tap("choose-skipped")
-        tap("confirm")
-        awaitText("sync-history-0", syncLabel(SyncState.WAITING))
+        compose.openTab(Tab.TODAY)
+        compose.tap("done-1")
+        compose.awaitTag("today-empty")
+        compose.openPlant(1)
+        compose.awaitText("sync-history-0", syncLabel(SyncState.WAITING))
+        compose.tap("edit-event")
+        compose.tap("choose-skipped")
+        compose.tap("confirm")
+        compose.awaitText("sync-history-0", syncLabel(SyncState.WAITING))
         assertEquals("nothing goes out without a connection", emptyList<String>(), tables())
 
         // The connection is back: everything goes out once and the lines go away.
         online.value = true
-        awaitNoTag("sync-history-0")
-        awaitNoTag("sync-schedule")
-        awaitNoTag("sync-detail-plant")
+        compose.awaitGone("sync-history-0")
+        compose.awaitGone("sync-schedule")
+        compose.awaitGone("sync-detail-plant")
         assertEquals(listOf("plants", "watering_schedules", "care_events"), tables())
         assertEquals("skipped", writes.single { it.second == "care_events" }.third.getString("kind"))
 
         // The server fails: the change stays on the device and says so.
         serverDown = true
-        tap("edit-plant")
-        type("plant-name", "몬스테라 큰 화분")
-        tap("save")
-        awaitText("detail-name", "몬스테라 큰 화분")
-        awaitText("sync-detail-plant", syncLabel(SyncState.FAILED))
+        compose.tap("edit-plant")
+        compose.type("plant-name", "몬스테라 큰 화분")
+        compose.tap("save")
+        compose.awaitText("detail-name", "몬스테라 큰 화분")
+        compose.awaitText("sync-detail-plant", syncLabel(SyncState.FAILED))
 
         // Airplane mode on and off again: the new connection sends it at once, without waiting for the retry time.
         serverDown = false
@@ -219,11 +175,12 @@ class SyncStatusTest {
         compose.waitForIdle()
         Thread.sleep(1_000) // the app sees the drop before the connection comes back
         online.value = true
-        awaitNoTag("sync-detail-plant")
+        compose.awaitGone("sync-detail-plant")
         assertEquals(listOf("plants", "watering_schedules", "care_events", "plants"), tables())
         assertEquals("몬스테라 큰 화분", writes.last().third.getString("name"))
         assertEquals("the same plant", writes.first().third.getString("id"), writes.last().third.getString("id"))
-        tap("back")
-        awaitNoTag("sync-plant-1")
+        compose.tap("back")
+        compose.awaitTag("plant-item-1")
+        compose.awaitGone("sync-plant-1")
     }
 }

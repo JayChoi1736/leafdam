@@ -1,5 +1,6 @@
 package app.leafdam.ui
 
+import app.leafdam.Today
 import app.leafdam.schedule.CycleSuggestion
 import app.leafdam.schedule.ScheduleKind
 import app.leafdam.schedule.Season
@@ -8,9 +9,11 @@ import app.leafdam.schedule.SuggestionBasis
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlinx.datetime.LocalDate
+import kotlinx.datetime.TimeZone
 
 class SuggestionTextTest {
     private val jan12 = LocalDate(2027, 1, 12).toEpochDays()
+    private val today = Today(jan12, TimeZone.of("Asia/Seoul"))
 
     private fun suggestion(kind: ScheduleKind, basis: SuggestionBasis, from: Int, to: Int) =
         CycleSuggestion(kind, basis, from, jan12, to, jan12 + 2)
@@ -37,16 +40,16 @@ class SuggestionTextTest {
     @Test
     fun changeNamesIntervalAndNextDueBeforeAndAfter() {
         assertEquals(
-            "물주기 주기 7일 → 9일 · 다음 물주기 2027-01-12 → 2027-01-14",
-            suggestionChange(suggestion(ScheduleKind.WATERING, SuggestionBasis.SoilStillWet(Season.SPRING), 7, 9)),
+            "물주기 주기 7일 → 9일 · 다음 물주기 1월 12일 → 1월 14일",
+            suggestionChange(suggestion(ScheduleKind.WATERING, SuggestionBasis.SoilStillWet(Season.SPRING), 7, 9), today),
         )
         assertEquals(
-            "비료 주기 30일 → 60일 · 다음 비료 2027-01-12 → 2027-01-14",
-            suggestionChange(suggestion(ScheduleKind.FERTILIZING, SuggestionBasis.WinterFertilizing, 30, 60)),
+            "비료 주기 30일 → 60일 · 다음 비료 1월 12일 → 1월 14일",
+            suggestionChange(suggestion(ScheduleKind.FERTILIZING, SuggestionBasis.WinterFertilizing, 30, 60), today),
         )
         assertEquals(
-            "분갈이 주기 365일 → 274일 · 다음 분갈이 2027-01-12 → 2027-01-14",
-            suggestionChange(suggestion(ScheduleKind.REPOTTING, SuggestionBasis.CompactedSoil, 365, 274)),
+            "분갈이 주기 365일 → 274일 · 다음 분갈이 1월 12일 → 1월 14일",
+            suggestionChange(suggestion(ScheduleKind.REPOTTING, SuggestionBasis.CompactedSoil, 365, 274), today),
         )
     }
 
@@ -113,10 +116,10 @@ class SuggestionTextTest {
     @Test
     fun resultMessagesNameTheKind() {
         val watering = suggestion(ScheduleKind.WATERING, SuggestionBasis.SoilStillWet(Season.SPRING), 7, 9)
-        assertEquals("물주기 주기를 9일로 바꿨어요. 다음 물주기 2027-01-14.", suggestionApprovedMessage(watering))
+        assertEquals("물주기 주기를 9일로 바꿨어요. 다음 물주기 1월 14일.", suggestionApprovedMessage(watering, today))
         assertEquals(
-            "분갈이 주기를 9일로 바꿨어요. 다음 분갈이 2027-01-14.",
-            suggestionApprovedMessage(suggestion(ScheduleKind.REPOTTING, SuggestionBasis.CompactedSoil, 12, 9)),
+            "분갈이 주기를 9일로 바꿨어요. 다음 분갈이 1월 14일.",
+            suggestionApprovedMessage(suggestion(ScheduleKind.REPOTTING, SuggestionBasis.CompactedSoil, 12, 9), today),
         )
         assertEquals(
             listOf("제안을 거절했어요. 물주기 일정은 그대로예요.", "제안을 거절했어요. 비료 일정은 그대로예요.", "제안을 거절했어요. 분갈이 일정은 그대로예요."),

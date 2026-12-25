@@ -10,15 +10,8 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
-import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextClearance
-import androidx.compose.ui.test.performTextInput
 import androidx.room.Room
 import androidx.room.useReaderConnection
 import androidx.test.core.app.ActivityScenario
@@ -41,7 +34,6 @@ import app.leafdam.data.GrowthPhoto
 import app.leafdam.data.GrowthRepository
 import app.leafdam.data.GrowthSaveResult
 import app.leafdam.data.LeafdamDatabase
-import app.leafdam.data.Partition
 import app.leafdam.data.PhotoFiles
 import app.leafdam.data.PlantRepository
 import app.leafdam.data.PullResult
@@ -276,40 +268,6 @@ class ReinstallLocalSupabaseTest {
         scenario = ActivityScenario.launch(MainActivity::class.java)
     }
 
-    private fun tap(tag: String) {
-        awaitTag(tag)
-        compose.onNodeWithTag(tag).performScrollTo().performClick()
-    }
-
-    private fun type(tag: String, text: String) {
-        awaitTag(tag)
-        compose.onNodeWithTag(tag).performScrollTo().performTextClearance()
-        compose.onNodeWithTag(tag).performTextInput(text)
-    }
-
-    private fun awaitTag(tag: String, timeout: Long = 20_000) {
-        compose.waitUntil("a node tagged '$tag'", timeout) {
-            compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
-        }
-    }
-
-    /** Texts under [tag]; a card's or button's texts are merged into its node. */
-    private fun texts(tag: String): List<String> =
-        listOf(false, true).flatMap { unmerged ->
-            compose.onAllNodesWithTag(tag, useUnmergedTree = unmerged).fetchSemanticsNodes().map { node ->
-                node.config.getOrNull(SemanticsProperties.Text)?.joinToString(" | ").orEmpty()
-            }
-        }
-
-    /** Waits for [tag] to read [expected]; on timeout says what it read. */
-    private fun awaitText(tag: String, expected: String, timeout: Long = 20_000) {
-        try {
-            compose.waitUntil(timeout) { texts(tag).any { expected in it } }
-        } catch (e: androidx.compose.ui.test.ComposeTimeoutException) {
-            throw AssertionError("$tag: expected '$expected', found ${texts(tag)}", e)
-        }
-    }
-
     /** Polls [actual] until it is [expected]; on timeout fails with what it was last. */
     private fun <T> awaitValue(expected: T, timeout: Long = SYNCED, actual: () -> T) {
         val deadline = System.currentTimeMillis() + timeout
@@ -329,28 +287,20 @@ class ReinstallLocalSupabaseTest {
         return Triple(email, token, id)
     }
 
-    /** From home: signs in through the screen (which goes back home) and waits until the device shows that account's partition. */
-    private fun signIn(email: String, userId: String) {
-        tap("open-account")
-        type("account-email-input", email)
-        type("account-password", password)
-        tap("sign-in")
-        awaitText("account-summary", "로그인: $email")
-        compose.waitUntil(20_000) { runBlocking { AccountPartitions(LeafdamEnvironment.database(context)).active() } == Partition.Account(userId) }
-    }
-
-    /** From home: signs out (nothing waits to be sent) and goes back. */
+    /** Signs out (nothing waits to be sent) and goes back to 설정. */
     private fun signOut() {
-        tap("open-account")
-        tap("sign-out")
-        awaitTag("sign-in")
-        tap("back")
+        compose.openTab(Tab.SETTINGS)
+        compose.tap("open-account")
+        compose.tap("sign-out")
+        compose.awaitTag("sign-in", 20_000)
+        compose.tap("back")
     }
 
-    /** Waits until home has loaded and shows exactly these plants (by local id). */
-    private fun assertHomeShows(vararg plantIds: Long, timeout: Long = 20_000) {
-        fun shown() = (1L..3L).filter { compose.onAllNodesWithTag("plant-item-$it").fetchSemanticsNodes().isNotEmpty() }.toSet()
-        compose.waitUntil(timeout) { compose.onAllNodesWithTag("add-plant").fetchSemanticsNodes().isNotEmpty() && shown() == plantIds.toSet() }
+    /** Waits until 내 식물 has loaded and shows exactly these plants (by local id). */
+    private fun assertPlantsShown(vararg plantIds: Long, timeout: Long = 20_000) {
+        compose.openTab(Tab.PLANTS)
+        fun shown() = (1L..3L).filter { compose.isShown("plant-item-$it") }.toSet()
+        compose.waitUntil(timeout) { compose.isShown("add-plant") && shown() == plantIds.toSet() }
         compose.waitForIdle()
         assertEquals(plantIds.toSet(), shown())
     }
@@ -532,28 +482,30 @@ class ReinstallLocalSupabaseTest {
 
     private fun ok(uri: Uri) = Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().setData(uri))
 
-    /** From home: exports the signed-in account's records through the account screen and goes back; returns the download. */
+    /** Exports the signed-in account's records through the account screen and goes back to 설정; returns the download. */
     private fun export(): Uri {
         val target = newDownload()
         saver.answer = ok(target)
-        tap("open-account")
-        tap("export")
-        awaitText("account-message", EXPORTED)
-        tap("back")
+        compose.openTab(Tab.SETTINGS)
+        compose.tap("open-account")
+        compose.tap("export")
+        compose.awaitText("account-message", EXPORTED, 20_000)
+        compose.tap("back")
         return target
     }
 
-    /** From home: picks [source] in the stubbed "open" picker on the account screen, waits for [message] and goes back. */
+    /** Picks [source] in the stubbed "open" picker on the account screen, waits for [message] and goes back to 설정. */
     private fun restore(source: Uri, message: String) {
         opener.answer = ok(source)
         val launches = opener.launches.size
-        tap("open-account")
-        awaitTag("restore")
+        compose.openTab(Tab.SETTINGS)
+        compose.tap("open-account")
+        compose.awaitTag("restore", 20_000)
         compose.onNodeWithTag("account-message").assertDoesNotExist()
-        tap("restore")
-        awaitText("account-message", message)
+        compose.tap("restore")
+        compose.awaitText("account-message", message, 20_000)
         assertEquals(launches + 1, opener.launches.size)
-        tap("back")
+        compose.tap("back")
     }
 
     /** Every entry of the ZIP at [uri] by name. */
@@ -569,7 +521,7 @@ class ReinstallLocalSupabaseTest {
         launch()
 
         // B's records reach the server and stay on X, hidden, after B signs out.
-        signIn(emailB, userB)
+        compose.signInAs(emailB, password, userB)
         makeRecordsOfB()
         awaitValue(0) { queued() }
         awaitValue(2) { serverRows(tokenB).size }
@@ -578,8 +530,8 @@ class ReinstallLocalSupabaseTest {
         signOut()
 
         // A's records reach the server; Y signs in as A and gets the same rows, the photo byte for byte.
-        signIn(emailA, userA)
-        assertHomeShows()
+        compose.signInAs(emailA, password, userA)
+        assertPlantsShown()
         makeRecordsOfA()
         awaitValue(0) { queued() }
         awaitValue(recordsOfA.size) { serverRows(tokenA).size }
@@ -614,10 +566,10 @@ class ReinstallLocalSupabaseTest {
         clearAppData()
         failReads = true
         launch()
-        assertHomeShows()
-        signIn(emailA, userA)
+        assertPlantsShown()
+        compose.signInAs(emailA, password, userA)
         compose.waitUntil("a failed pull", SYNCED) { failedReads.get() >= 1 }
-        assertHomeShows()
+        assertPlantsShown()
         assertEquals(emptyList<String>(), appRows(userA))
 
         // The file brings back every record, date and the photo as they were, before the queue sent anything.
@@ -625,14 +577,14 @@ class ReinstallLocalSupabaseTest {
         restore(export, RESTORED)
         assertEquals(rowsOfA, appRows(userA))
         assertEquals(emptyList<String>(), appRows(userB))
-        assertHomeShows(1)
-        tap("plant-item-1")
-        awaitText("detail-name", "몬스테라")
-        awaitText("detail-next-due", "2027-01-19")
-        awaitText("detail-care-fertilizing", "2027-02-11")
-        awaitText("detail-care-repotting", "2027-01-12")
-        awaitTag("growth-photo-0")
-        tap("back")
+        assertPlantsShown(1)
+        compose.tap("plant-item-1")
+        compose.awaitText("detail-name", "몬스테라", 20_000)
+        compose.awaitText("detail-next-due", "다음 물주기 1월 19일 · 7일 뒤", 20_000)
+        compose.awaitText("detail-care-fertilizing", "다음 비료 2월 11일 · 30일 뒤", 20_000)
+        compose.awaitText("detail-care-repotting", "오늘 분갈이", 20_000)
+        compose.awaitTag("growth-photo-0", 20_000)
+        compose.tap("back")
 
         // Each row goes once with no base version; the server answers with its own row of the same values and writes nothing.
         awaitValue(0) { queued() }
@@ -661,11 +613,11 @@ class ReinstallLocalSupabaseTest {
 
         // B signs in again: its own records come from the server, A's file is refused, and nothing crosses either way.
         signOut()
-        signIn(emailB, userB)
-        assertHomeShows(2, timeout = SYNCED)
+        compose.signInAs(emailB, password, userB)
+        assertPlantsShown(2, timeout = SYNCED)
         awaitValue(rowsOfB) { appRows(userB) }
         restore(export, OTHER_ACCOUNT)
-        assertHomeShows(2)
+        assertPlantsShown(2)
         assertEquals(0, queued())
         assertEquals(rowsOfB, appRows(userB))
         assertEquals(rowsOfB, serverRows(tokenB))

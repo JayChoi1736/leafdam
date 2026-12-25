@@ -1,38 +1,57 @@
 package app.leafdam
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputScope
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import app.leafdam.auth.Accounts
 import app.leafdam.auth.GoogleIdTokens
 import app.leafdam.data.AccountExports
 import app.leafdam.data.AccountPartitions
 import app.leafdam.data.CareRepository
 import app.leafdam.data.CareSchedule
-import app.leafdam.data.CareType
 import app.leafdam.data.DeleteConflicts
 import app.leafdam.data.GrowthPhotos
 import app.leafdam.data.GrowthRepository
 import app.leafdam.data.LeafdamDatabase
 import app.leafdam.data.Partition
-import app.leafdam.data.Plant
 import app.leafdam.data.PlantRepository
 import app.leafdam.data.SyncConflicts
 import app.leafdam.data.SyncStatuses
@@ -42,12 +61,28 @@ import app.leafdam.data.WateringSchedule
 import app.leafdam.data.WateringScheduleRepository
 import app.leafdam.data.exportFileName
 import app.leafdam.data.syncStatuses
+import app.leafdam.design.BackHandler
+import app.leafdam.design.LeafdamTheme
+import app.leafdam.design.LocalSnackbars
+import app.leafdam.design.Motion
+import app.leafdam.design.TabBar
+import app.leafdam.design.TabItem
+import app.leafdam.design.ThemeSetting
+import app.leafdam.design.Undo
+import app.leafdam.design.rememberSnackbars
+import app.leafdam.resources.Res
+import app.leafdam.resources.leafdam_ic_plants
+import app.leafdam.resources.leafdam_ic_settings
+import app.leafdam.resources.leafdam_ic_today
 import app.leafdam.schedule.epochDayAt
-import app.leafdam.ui.MAX_SCHEDULE_DAYS
-import app.leafdam.ui.careLabel
+import app.leafdam.ui.MESSAGE_UNDONE
+import app.leafdam.ui.WATERING_INTERVALS
+import app.leafdam.ui.careIntervals
+import app.leafdam.ui.editMessage
 import kotlin.time.Clock
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
+import org.jetbrains.compose.resources.DrawableResource
 
 const val APP_NAME = "잎담"
 const val APP_ROOT_TAG = "app-root"
@@ -66,7 +101,7 @@ class AppClock(val nowMillis: () -> Long, val zone: () -> TimeZone) {
     }
 }
 
-const val MESSAGE_NOTIFICATIONS_BLOCKED = "물주기 알림이 꺼져 있어요. 오늘 할 일은 앱에서 확인할 수 있어요."
+const val MESSAGE_NOTIFICATIONS_BLOCKED = "물주기 알림이 꺼져 있어요. 오늘 할 일은 앱에서 계속 확인할 수 있어요."
 
 /**
  * Watering reminders as the screens see them (NP-1); the activity owns the Android side.
@@ -80,120 +115,19 @@ class NotificationUi(val blocked: Boolean, val onOpenSettings: () -> Unit, val o
     }
 }
 
-sealed interface Screen {
-    data object Home : Screen
-    data object AddPlant : Screen
-    data class PlantDetail(val plantId: Long) : Screen
-    data class EditPlant(val plantId: Long) : Screen
-    data class EditSchedule(val plantId: Long) : Screen
-
-    /** Set or change the plant's fertilizing or repotting schedule. */
-    data class EditCareSchedule(val plantId: Long, val type: CareType) : Screen
-
-    /** Correct or cancel the plant's latest editable watering event. */
-    data class EditEvent(val plantId: Long) : Screen
-
-    /** Write a growth record of the plant, or edit its record [recordId]. */
-    data class EditGrowth(val plantId: Long, val recordId: String?) : Screen
-
-    /** Pick one of the two values of each record of the plant that conflicts with another device's change (CF-1). */
-    data class Conflicts(val plantId: Long) : Screen
-
-    /** Rule-based cycle suggestions for the plant's watering, fertilizing and repotting schedules. */
-    data class Suggestions(val plantId: Long) : Screen
-
-    /** Sign in, sign up, sign out or sign in again after the session ended. */
-    data object Account : Screen
-}
-
-/** Back stack of screens. Survives configuration changes (font scale, rotation) through [Saver]. */
-class Navigator(initial: List<Screen> = listOf(Screen.Home)) {
-    var stack by mutableStateOf(initial)
-        private set
-    val current: Screen get() = stack.last()
-    val canGoBack: Boolean get() = stack.size > 1
-
-    fun open(screen: Screen) {
-        stack = stack + screen
-    }
-
-    fun back(): Boolean {
-        if (!canGoBack) return false
-        stack = stack.dropLast(1)
-        return true
-    }
-
-    /**
-     * Drops every screen but home, keeping the account screen on top when it is open, so the
-     * next partition never lands on the last one's screens (ACC-03, ACC-05).
-     */
-    fun showHome() {
-        stack = if (current == Screen.Account) listOf(Screen.Home, Screen.Account) else listOf(Screen.Home)
-    }
-
-    companion object {
-        val Saver = listSaver<Navigator, String>(
-            save = { navigator -> navigator.stack.map(::encode) },
-            restore = { saved -> Navigator(saved.map(::decode)) },
-        )
-
-        private fun encode(screen: Screen): String = when (screen) {
-            Screen.Home -> "home"
-            Screen.AddPlant -> "add"
-            is Screen.PlantDetail -> "detail:${screen.plantId}"
-            is Screen.EditPlant -> "edit:${screen.plantId}"
-            is Screen.EditSchedule -> "schedule:${screen.plantId}"
-            is Screen.EditCareSchedule -> "care-schedule:${screen.type.name}:${screen.plantId}"
-            is Screen.EditEvent -> "event:${screen.plantId}"
-            is Screen.EditGrowth -> "growth:${screen.plantId}" + (screen.recordId?.let { ":$it" } ?: "")
-            is Screen.Conflicts -> "conflicts:${screen.plantId}"
-            is Screen.Suggestions -> "suggest:${screen.plantId}"
-            Screen.Account -> "account"
-        }
-
-        private fun decode(value: String): Screen {
-            if (value.startsWith("growth:")) {
-                val parts = value.split(':', limit = 3)
-                val plantId = parts[1].toLongOrNull() ?: return Screen.Home
-                return Screen.EditGrowth(plantId, parts.getOrNull(2)?.takeIf { it.isNotBlank() })
-            }
-            if (value.startsWith("care-schedule:")) {
-                val parts = value.split(':')
-                val type = CareType.entries.firstOrNull { it.name == parts.getOrNull(1) } ?: return Screen.Home
-                val plantId = parts.getOrNull(2)?.toLongOrNull() ?: return Screen.Home
-                return Screen.EditCareSchedule(plantId, type)
-            }
-            val id = value.substringAfter(':', "").toLongOrNull()
-            return when {
-                value == "add" -> Screen.AddPlant
-                value == "account" -> Screen.Account
-                value.startsWith("detail:") && id != null -> Screen.PlantDetail(id)
-                value.startsWith("edit:") && id != null -> Screen.EditPlant(id)
-                value.startsWith("schedule:") && id != null -> Screen.EditSchedule(id)
-                value.startsWith("event:") && id != null -> Screen.EditEvent(id)
-                value.startsWith("conflicts:") && id != null -> Screen.Conflicts(id)
-                value.startsWith("suggest:") && id != null -> Screen.Suggestions(id)
-                else -> Screen.Home
-            }
-        }
-    }
-}
-
 /**
- * The local plant screens: today's list with complete/snooze/skip, plants, plant add/edit, plant
- * detail with watering history and growth records, schedule edit, correcting or canceling the
- * latest record, and the growth record form with a photo from the system picker ([photos]).
- * Every screen reloads from [database] when it opens and whenever [refreshKey] changes (the
- * activity bumps it on each resume). Today's list, overdue marks and relative due dates follow
- * [today], which the activity keeps current from [todayUpdates], so they change at once when
- * midnight passes or the zone changes while a screen stays open (WD-7).
+ * The app: 오늘, 내 식물 and 설정 at the bottom, each with its own way back, and the screens they
+ * lead to (docs/design.md). Every screen reloads from [database] when it opens and whenever
+ * [refreshKey] changes (the activity bumps it on each resume). Today's list, overdue marks and
+ * relative due dates follow [today], which the activity keeps current from [todayUpdates], so they
+ * change at once when midnight passes or the zone changes while a screen stays open (WD-7).
  *
  * [accounts] is null when no server is configured; the account entry is then hidden and the app
  * works with local records only. [google] is null when no Google web client ID is configured, which
  * hides the Google button (docs/auth-client.md).
  *
  * Every screen but the account screen shows only the active partition (docs/account-partition.md).
- * When it switches, those screens start over from home with nothing kept from the last partition.
+ * When it switches, those screens start over from 오늘 with nothing kept from the last partition.
  * [unsent] counts and sends an account's waiting changes before it signs out (CF-5). Records the
  * server has not confirmed yet say so under them, and the line goes away once they are sent
  * (docs/sync-push.md).
@@ -209,6 +143,7 @@ fun App(
     clock: AppClock,
     refreshKey: Int,
     today: Today,
+    theme: ThemeSetting,
     notifications: NotificationUi = NotificationUi.None,
     accounts: Accounts? = null,
     google: GoogleIdTokens? = null,
@@ -233,89 +168,182 @@ fun App(
     val partition by remember(partitions) { partitions.activeFlow() }.collectAsState(initial = null)
     // What has not reached the server, live: a label leaves the screen as soon as its change is sent.
     val sync by remember(database) { database.syncStatuses() }.collectAsState(initial = SyncStatuses.None)
-    // The partition the screens below were built for, and a key that changes only when it switches:
-    // the first read at start changes nothing, so the first screen is drawn as soon as before.
-    var shownPartition by remember { mutableStateOf<Partition?>(null) }
-    var switches by remember { mutableIntStateOf(0) }
+    var changes by remember { mutableIntStateOf(0) }
+    val reloadKey = refreshKey + changes
+    val snackbars = rememberSnackbars(clock.nowMillis) { undo ->
+        val now = clock.nowMillis()
+        val problem = messageOf {
+            editMessage(
+                when (undo.kind) {
+                    Undo.Kind.WATERING -> watering.cancel(undo.recordId, now)
+                    Undo.Kind.CARE -> care.cancel(undo.recordId, now)
+                },
+            )
+        }
+        changes++
+        problem?.text ?: MESSAGE_UNDONE
+    }
+    // Saved with the screens it belongs to: the records may switch while the activity is made anew.
+    var shownPartition by rememberSaveable(stateSaver = PartitionSaver) { mutableStateOf(null) }
     LaunchedEffect(partition) {
         val now = partition ?: return@LaunchedEffect
         if (shownPartition != null && shownPartition != now) {
-            navigator.showHome()
-            switches++
+            navigator.startOver()
+            snackbars.dropRecords()
         }
         shownPartition = now
     }
-    LeafdamTheme {
-        Box(
-            modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).windowInsetsPadding(WindowInsets.safeDrawing)
-                .testTag(APP_ROOT_TAG),
-        ) {
-            val screen = navigator.current
-            if (screen == Screen.Account) {
-                AccountScreen(
-                    accounts, google, navigator, partitions, unsent, forgetDeleted,
-                    exports, exportFileName(LocalDate.fromEpochDays(today.epochDay)),
-                )
-                return@Box
+
+    @Composable
+    fun ScreenOf(visit: Visit) {
+        // A switch reached the screen: nothing of the last partition's screens is drawn again.
+        if (visit.screen != Screen.Account && partition != null && shownPartition != null && partition != shownPartition) return
+        val way = remember(navigator, visit.id) { ScreenNavigator(navigator, visit) }
+        when (val screen = visit.screen) {
+            Screen.Today -> TodayScreen(
+                plants, schedules, watering, care, growth, photos, clock, reloadKey, today, way, notifications, accounts, forgetDeleted,
+                onChanged = { changes++ },
+            )
+            Screen.Plants -> PlantsScreen(plants, schedules, growth, deletes, photos, reloadKey, today, way, sync)
+            Screen.Settings -> SettingsScreen(accounts, notifications, theme, way, forgetDeleted)
+            Screen.AddPlant -> PlantForm("식물 추가", initial = null, onSave = { plants.add(it.name, it.location) }, way)
+            is Screen.PlantDetail -> PlantDetailScreen(
+                screen.plantId, plants, schedules, watering, care, growth, conflicts, deletes, photos, reloadKey, today, way, sync, unsent, clock,
+            )
+            is Screen.EditPlant -> EditPlantForm(screen.plantId, plants, way)
+            is Screen.EditSchedule -> ScheduleForm(
+                screen.plantId,
+                WATERING_INTERVALS,
+                load = {
+                    val saved = schedules.scheduleFor(screen.plantId)
+                    ScheduleFormData(plants.get(screen.plantId), saved?.intervalDays, saved?.nextDueEpochDay)
+                },
+                save = { interval, nextDue -> schedules.save(WateringSchedule(screen.plantId, interval, nextDue)) },
+                clock, today, way, notifications.onScheduleSaved,
+            )
+            // No reminders for these yet: today's list shows them (docs/care-schedules.md).
+            is Screen.EditCareSchedule -> ScheduleForm(
+                screen.plantId,
+                careIntervals(screen.type),
+                load = {
+                    val saved = care.scheduleFor(screen.plantId, screen.type)
+                    ScheduleFormData(plants.get(screen.plantId), saved?.intervalDays, saved?.nextDueEpochDay)
+                },
+                save = { interval, nextDue -> care.saveSchedule(CareSchedule(screen.plantId, screen.type, interval, nextDue)) },
+                clock, today, way, onSaved = {},
+            )
+            is Screen.EditEvent -> EditEventScreen(screen.plantId, plants, schedules, watering, clock, today, way)
+            is Screen.EditGrowth -> GrowthForm(screen.plantId, screen.recordId, plants, growth, photos, clock, today, way)
+            is Screen.Conflicts -> ConflictScreen(screen.plantId, plants, conflicts, deletes, photos, today, way)
+            is Screen.Suggestions -> SuggestionScreen(screen.plantId, plants, schedules, watering, care, reloadKey, today, way)
+            Screen.Account -> AccountScreen(
+                accounts, google, way, partitions, unsent, forgetDeleted, exports, exportFileName(LocalDate.fromEpochDays(today.epochDay)),
+            )
+        }
+    }
+
+    LeafdamTheme(theme.isDark()) {
+        CompositionLocalProvider(LocalSnackbars provides snackbars) {
+            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).testTag(APP_ROOT_TAG)) {
+                NavigationHost(navigator) { ScreenOf(it) }
             }
-            // A switch reached the screen: nothing of the last partition's screens is drawn again.
-            if (partition != null && shownPartition != null && partition != shownPartition) return@Box
-            key(switches) {
-                when (screen) {
-                    Screen.Home -> HomeScreen(
-                        plants, schedules, watering, care, deletes, clock, refreshKey, today, navigator, notifications, accounts, sync, forgetDeleted,
-                    )
-                    Screen.AddPlant -> PlantForm(
-                        title = "식물 추가",
-                        initial = null,
-                        onSave = { plants.add(it.name, it.location) },
-                        navigator = navigator,
-                    )
-                    is Screen.PlantDetail -> PlantDetailScreen(
-                        screen.plantId, plants, schedules, watering, care, growth, conflicts, deletes, photos, refreshKey, today, navigator, sync,
-                        unsent, clock,
-                    )
-                    is Screen.EditPlant -> {
-                        val plant = produceState<Plant?>(null, screen.plantId) { value = plants.get(screen.plantId) }.value
-                        if (plant != null) {
-                            PlantForm(
-                                title = "이름·장소 수정",
-                                initial = plant,
-                                onSave = { plants.update(plant.copy(name = it.name, location = it.location)) },
-                                navigator = navigator,
-                            )
+        }
+    }
+}
+
+private val PartitionSaver = listSaver<Partition?, String>(
+    save = { partition ->
+        when (partition) {
+            null -> emptyList()
+            Partition.Guest -> listOf("")
+            is Partition.Account -> listOf(partition.userId)
+        }
+    },
+    restore = { saved -> saved.firstOrNull()?.let { if (it.isEmpty()) Partition.Guest else Partition.Account(it) } },
+)
+
+private fun tabLabel(tab: Tab): String = when (tab) {
+    Tab.TODAY -> "오늘"
+    Tab.PLANTS -> "내 식물"
+    Tab.SETTINGS -> "설정"
+}
+
+private fun tabIcon(tab: Tab): DrawableResource = when (tab) {
+    Tab.TODAY -> Res.drawable.leafdam_ic_today
+    Tab.PLANTS -> Res.drawable.leafdam_ic_plants
+    Tab.SETTINGS -> Res.drawable.leafdam_ic_settings
+}
+
+/**
+ * Draws where [navigator] is: a tab's root over the tab bar, or a screen above it without one. What
+ * a screen keeps stays with its visit until that is off every way back.
+ */
+@Composable
+private fun NavigationHost(navigator: Navigator, screen: @Composable (Visit) -> Unit) {
+    val kept = rememberSaveableStateHolder()
+    val visits = navigator.visitIds
+    var known by remember { mutableStateOf(visits) }
+    LaunchedEffect(visits) {
+        (known - visits).forEach(kept::removeState)
+        known = visits
+    }
+    BackHandler(enabled = navigator.canGoBack) { navigator.back() }
+    val distance = with(LocalDensity.current) { Motion.slide.roundToPx() }
+    AnimatedContent(
+        navigator.current,
+        Modifier.fillMaxSize(),
+        transitionSpec = {
+            val anotherPartitionsRoot = targetState.depth == 0 && targetState.id > initialState.id
+            when {
+                anotherPartitionsRoot -> EnterTransition.None togetherWith ExitTransition.None
+                targetState.depth > initialState.depth -> slide(distance)
+                else -> slide(-distance)
+            }
+        },
+        contentKey = { if (it.depth == 0) ROOTS else it.id },
+    ) { visit ->
+        WhileOnTop {
+            if (visit.depth > 0) {
+                kept.SaveableStateProvider(visit.id) { screen(visit) }
+            } else {
+                Column(Modifier.fillMaxSize()) {
+                    Box(Modifier.weight(1f).consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))) {
+                        key(navigator.rootOf(Tab.TODAY).id) {
+                            AnimatedContent(visit, transitionSpec = { fadeIn(tween(Motion.CONTENT)) togetherWith fadeOut(tween(Motion.CONTENT)) }, contentKey = { it.id }) { root ->
+                                WhileOnTop { kept.SaveableStateProvider(root.id) { screen(root) } }
+                            }
                         }
                     }
-                    is Screen.EditSchedule -> ScheduleForm(
-                        screen.plantId,
-                        label = "물주기",
-                        maxDays = MAX_SCHEDULE_DAYS,
-                        load = {
-                            val saved = schedules.scheduleFor(screen.plantId)
-                            ScheduleFormData(plants.get(screen.plantId), saved?.intervalDays, saved?.nextDueEpochDay)
+                    TabBar(
+                        Tab.entries.map { tab ->
+                            TabItem(tabIcon(tab), tabLabel(tab), "tab-${tab.name.lowercase()}", tab.root == visit.screen) { navigator.select(tab) }
                         },
-                        save = { interval, nextDue -> schedules.save(WateringSchedule(screen.plantId, interval, nextDue)) },
-                        clock, today, navigator, notifications.onScheduleSaved,
                     )
-                    // No reminders for these yet: today's list shows them (docs/care-schedules.md).
-                    is Screen.EditCareSchedule -> ScheduleForm(
-                        screen.plantId,
-                        label = careLabel(screen.type),
-                        maxDays = screen.type.maxIntervalDays,
-                        load = {
-                            val saved = care.scheduleFor(screen.plantId, screen.type)
-                            ScheduleFormData(plants.get(screen.plantId), saved?.intervalDays, saved?.nextDueEpochDay)
-                        },
-                        save = { interval, nextDue -> care.saveSchedule(CareSchedule(screen.plantId, screen.type, interval, nextDue)) },
-                        clock, today, navigator, onSaved = {},
-                    )
-                    is Screen.EditEvent -> EditEventScreen(screen.plantId, plants, schedules, watering, clock, today, navigator)
-                    is Screen.EditGrowth -> GrowthForm(screen.plantId, screen.recordId, plants, growth, photos, clock, navigator)
-                    is Screen.Conflicts -> ConflictScreen(screen.plantId, plants, conflicts, deletes, photos, today, navigator)
-                    is Screen.Suggestions -> SuggestionScreen(screen.plantId, plants, schedules, watering, care, refreshKey, today, navigator)
-                    Screen.Account -> Unit
                 }
             }
         }
     }
+}
+
+private const val ROOTS = "roots"
+
+private fun slide(offset: Int): ContentTransform =
+    fadeIn(tween(Motion.CONTENT)) + slideInHorizontally(tween(Motion.CONTENT)) { offset } togetherWith fadeOut(tween(Motion.CONTENT))
+
+/**
+ * A screen takes no touch while it comes or goes, so the second tap of a double tap does not land on
+ * the next one. On its way out it is only a picture and says nothing to a screen reader.
+ */
+@Composable
+private fun AnimatedVisibilityScope.WhileOnTop(content: @Composable () -> Unit) {
+    val leaving = transition.targetState == EnterExitState.PostExit
+    val moving = leaving || transition.currentState != EnterExitState.Visible
+    Box(
+        (if (leaving) Modifier.clearAndSetSemantics {} else Modifier)
+            .then(if (moving) Modifier.pointerInput(Unit) { dropTouches() } else Modifier),
+    ) { content() }
+}
+
+private suspend fun PointerInputScope.dropTouches() = awaitPointerEventScope {
+    while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
 }

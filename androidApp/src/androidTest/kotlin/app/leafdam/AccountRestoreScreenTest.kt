@@ -9,17 +9,10 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
-import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextClearance
-import androidx.compose.ui.test.performTextInput
 import androidx.room.useReaderConnection
 import androidx.test.core.app.ActivityScenario
 import androidx.test.filters.SdkSuppress
@@ -193,49 +186,22 @@ class AccountRestoreScreenTest {
         launch()
     }
 
-    private fun tap(tag: String) {
-        awaitTag(tag)
-        compose.onNodeWithTag(tag).performScrollTo().performClick()
-    }
-
-    private fun type(tag: String, text: String) {
-        awaitTag(tag)
-        compose.onNodeWithTag(tag).performScrollTo().performTextClearance()
-        compose.onNodeWithTag(tag).performTextInput(text)
-    }
-
-    private fun awaitTag(tag: String, unmerged: Boolean = false) {
-        compose.waitUntil(10_000) { compose.onAllNodesWithTag(tag, useUnmergedTree = unmerged).fetchSemanticsNodes().isNotEmpty() }
-    }
-
-    private fun texts(tag: String): List<String> =
-        compose.onAllNodesWithTag(tag).fetchSemanticsNodes().mapNotNull { it.config.getOrNull(SemanticsProperties.Text)?.joinToString("") }
-
-    private fun awaitText(tag: String, expected: String) {
-        try {
-            compose.waitUntil(10_000) { expected in texts(tag) }
-        } catch (e: Throwable) {
-            throw AssertionError("'$tag' never showed \"$expected\"; found ${texts(tag)}", e)
-        }
-    }
-
     private fun activePartition(): Partition = runBlocking { AccountPartitions(LeafdamEnvironment.database(context)).active() }
 
-    /** From home: signs in and waits until the device shows that account's partition. */
     private fun signIn(email: String) {
-        tap("open-account")
-        type("account-email-input", email)
-        type("account-password", "local-only-pw")
-        tap("sign-in")
-        awaitText("account-summary", "로그인: $email")
+        compose.openAccount()
+        compose.typeAccount(email, "local-only-pw")
+        compose.submitSignIn()
         val userId = mapOf(EMAIL_A to USER_A, EMAIL_B to USER_B).getValue(email)
         compose.waitUntil(10_000) { activePartition() == Partition.Account(userId) }
+        compose.awaitSignedIn(email)
     }
 
-    /** Waits until home has loaded and shows exactly these plants (by id). */
-    private fun assertHomeShows(vararg plantIds: Long) {
-        fun shown() = (1L..3L).filter { compose.onAllNodesWithTag("plant-item-$it").fetchSemanticsNodes().isNotEmpty() }.toSet()
-        compose.waitUntil(10_000) { compose.onAllNodesWithTag("add-plant").fetchSemanticsNodes().isNotEmpty() && shown() == plantIds.toSet() }
+    /** Waits until 내 식물 has loaded and shows exactly these plants (by id). */
+    private fun assertPlantsShown(vararg plantIds: Long) {
+        fun shown() = (1L..3L).filter { compose.isShown("plant-item-$it") }.toSet()
+        compose.openTab(Tab.PLANTS)
+        compose.waitUntil(10_000) { compose.isShown("add-plant") && shown() == plantIds.toSet() }
         compose.waitForIdle()
         assertEquals(plantIds.toSet(), shown())
     }
@@ -304,9 +270,9 @@ class AccountRestoreScreenTest {
         makeRecords()
         val target = newDownload()
         saver.answer = ok(target)
-        tap("open-account")
-        tap("export")
-        awaitText("account-message", "식물 1개, 사진 1장을 내보냈어요.")
+        compose.openAccount()
+        compose.tap("export")
+        compose.awaitText("account-message", "식물 1개, 사진 1장을 내보냈어요.")
         return target
     }
 
@@ -314,10 +280,10 @@ class AccountRestoreScreenTest {
     private fun restore(source: Uri, message: String) {
         opener.answer = ok(source)
         val launches = opener.launches.size
-        awaitTag("restore")
+        compose.awaitTag("restore")
         compose.onNodeWithTag("account-message").assertDoesNotExist()
-        tap("restore")
-        awaitText("account-message", message)
+        compose.tap("restore")
+        compose.awaitText("account-message", message)
         assertEquals(launches + 1, opener.launches.size)
     }
 
@@ -327,8 +293,8 @@ class AccountRestoreScreenTest {
             assertEquals(table, 0, countRows(context, "SELECT COUNT(*) FROM $table"))
         }
         assertEquals(emptyList<String>(), keptPhotos.list()?.toList().orEmpty())
-        tap("back")
-        assertHomeShows()
+        compose.tap("back")
+        assertPlantsShown()
     }
 
     private fun entriesOf(zip: ByteArray): List<Pair<String, ByteArray>> = ZipInputStream(ByteArrayInputStream(zip)).use { input ->
@@ -365,16 +331,15 @@ class AccountRestoreScreenTest {
         assertArrayEquals(png, photoFile().readBytes())
 
         reinstall()
-        tap("open-account")
-        awaitTag("sign-in")
+        compose.openAccount()
+        compose.awaitTag("sign-in")
         compose.onNodeWithTag("restore").assertDoesNotExist()
-        tap("back")
+        compose.tap("back")
         signIn(EMAIL_A)
-        assertHomeShows()
+        assertPlantsShown()
 
-        tap("open-account")
-        awaitTag("restore")
-        awaitText("restore-note", NOTE_RESTORE)
+        compose.openAccount()
+        compose.awaitText("restore-note", NOTE_RESTORE)
         restore(export, "식물 1개, 사진 1장을 복원했어요.")
         val intent = opener.launches.single()
         assertEquals(Intent.ACTION_OPEN_DOCUMENT, intent.action)
@@ -384,19 +349,16 @@ class AccountRestoreScreenTest {
         )
         assertEquals(1, saver.launches.size)
 
-        tap("back")
-        assertHomeShows(1)
-        tap("plant-item-1")
-        awaitText("detail-name", "몬스테라")
-        awaitText("detail-location", "장소: 거실")
-        awaitText("detail-next-due", "다음 물주기: 2027-01-15 (3일 후)")
-        awaitText("history-0", "2027-01-12 · 완료")
+        compose.tap("back")
+        assertPlantsShown(1)
+        compose.openPlant(1)
+        compose.awaitText("detail-name", "몬스테라")
+        compose.awaitText("detail-location", "거실")
+        compose.awaitText("detail-next-due", "다음 물주기 1월 15일 · 3일 뒤")
+        compose.awaitText("history-0", "1월 12일 · 완료")
         compose.onNodeWithTag("history-1").assertDoesNotExist()
-        awaitTag("growth-0")
-        compose.onNodeWithTag("growth-0").performScrollTo().assertTextContains("2027-01-12 · 사진 1장").assertTextContains("새 잎")
-        compose.waitUntil(10_000) {
-            listOf("growth-photo-0", "growth-photo-0-missing").any { compose.onAllNodesWithTag(it, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
-        }
+        compose.node("growth-0").assertTextContains("1월 12일 · 사진 1장").assertTextContains("새 잎")
+        compose.waitUntil(10_000) { compose.isShown("growth-photo-0") || compose.isShown("growth-photo-0-missing") }
         compose.onNodeWithTag("growth-photo-0-missing", useUnmergedTree = true).assertDoesNotExist()
         compose.onNodeWithTag("growth-photo-0", useUnmergedTree = true).assertExists()
 
@@ -408,14 +370,14 @@ class AccountRestoreScreenTest {
         val once = counts()
         assertEquals(mapOf("plants" to 1, "watering_schedules" to 1, "watering_events" to 1, "growth_records" to 1, "growth_photos" to 1, "sync_rows" to 5, "sync_queue" to 5), once)
 
-        tap("back")
-        tap("open-account")
+        compose.tap("back")
+        compose.openAccount()
         restore(export, "새로 복원할 기록이 없어 기존 기록을 유지했어요.")
         assertEquals(once, counts())
         assertEquals(5, countRows(context, "SELECT COUNT(*) FROM sync_queue WHERE user_id = '$USER_A'"))
         assertEquals(before, recordValues())
-        tap("back")
-        assertHomeShows(1)
+        compose.tap("back")
+        assertPlantsShown(1)
     }
 
     @Test
@@ -423,7 +385,7 @@ class AccountRestoreScreenTest {
         val export = exportA()
         reinstall()
         signIn(EMAIL_B)
-        tap("open-account")
+        compose.openAccount()
         restore(export, "다른 계정에서 내보낸 파일이에요. 아무것도 복원하지 않았어요. 내보낸 계정으로 로그인한 뒤 다시 시도해 주세요.")
         assertNothingRestored()
     }
@@ -444,15 +406,15 @@ class AccountRestoreScreenTest {
             cutInHalf to damaged,
             version2 to "이 앱이 읽을 수 없는 버전의 파일이에요. 아무것도 복원하지 않았어요. 앱을 업데이트한 뒤 다시 시도해 주세요.",
         )) {
-            tap("open-account")
+            compose.openAccount()
             restore(source, message)
             assertNothingRestored()
         }
 
-        tap("open-account")
+        compose.openAccount()
         restore(export, "식물 1개, 사진 1장을 복원했어요.")
-        tap("back")
-        assertHomeShows(1)
+        compose.tap("back")
+        assertPlantsShown(1)
     }
 
     /**
@@ -486,19 +448,19 @@ class AccountRestoreScreenTest {
         assertEquals(5, before.getValue("sync_queue").size)
 
         for (source in cut) {
-            tap("open-account")
+            compose.openAccount()
             restore(source, "잎담에서 내보낸 파일이 아니거나 손상된 파일이에요. 아무것도 복원하지 않았어요.")
             assertEquals(before, held())
             assertEquals(emptyList<String>(), context.cacheDir.walkTopDown().filter { it.isFile && it.extension == "zip" }.map { it.name }.toList())
-            tap("back")
-            assertHomeShows(1)
+            compose.tap("back")
+            assertPlantsShown(1)
         }
 
-        tap("open-account")
+        compose.openAccount()
         restore(export, "식물 1개, 사진 1장을 복원했어요.")
         assertEquals(emptyList<String>(), context.cacheDir.walkTopDown().filter { it.isFile && it.extension == "zip" }.map { it.name }.toList())
-        tap("back")
-        assertHomeShows(1, 2)
+        compose.tap("back")
+        assertPlantsShown(1, 2)
         assertEquals(listOf("스투키 | 거실", "몬스테라 | 거실"), rows("SELECT name, location FROM plants ORDER BY id"))
     }
 
@@ -507,8 +469,8 @@ class AccountRestoreScreenTest {
         launch()
         signIn(EMAIL_A)
         opener.answer = Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
-        tap("open-account")
-        tap("restore")
+        compose.openAccount()
+        compose.tap("restore")
         compose.waitUntil(5_000) { opener.launches.size == 1 }
         instrumentation.waitForIdleSync()
         compose.waitForIdle()
@@ -516,7 +478,7 @@ class AccountRestoreScreenTest {
         compose.onNodeWithTag("account-message").assertDoesNotExist()
         compose.onNodeWithTag("restore").assertIsEnabled()
         assertEquals(0, countRows(context, "SELECT COUNT(*) FROM plants"))
-        tap("back")
-        assertHomeShows()
+        compose.tap("back")
+        assertPlantsShown()
     }
 }

@@ -1,14 +1,6 @@
 package app.leafdam
 
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
-import androidx.compose.ui.test.onAllNodesWithTag
-import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextClearance
-import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
@@ -29,6 +21,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.datetime.TimeZone
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -155,60 +148,28 @@ class SyncPullTest {
         File(context.filesDir, SECRET_STORE_DIR).deleteRecursively()
     }
 
-    private fun tap(tag: String) {
-        awaitTag(tag)
-        compose.onNodeWithTag(tag).performScrollTo().performClick()
-    }
-
-    private fun type(tag: String, text: String) {
-        awaitTag(tag)
-        compose.onNodeWithTag(tag).performScrollTo().performTextClearance()
-        compose.onNodeWithTag(tag).performTextInput(text)
-    }
-
-    private fun texts(tag: String, merged: Boolean = false): List<String> =
-        compose.onAllNodesWithTag(tag, useUnmergedTree = !merged).fetchSemanticsNodes().map { node ->
-            node.config.getOrNull(SemanticsProperties.Text)?.joinToString(" | ").orEmpty()
-        }
-
-    private fun awaitTag(tag: String) {
-        compose.waitUntil(10_000) { compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
-    }
-
-    private fun assertNoTag(tag: String) {
-        assertEquals(tag, 0, compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().size)
-    }
-
-    /** Waits for [tag] to read [expected] (a card's texts merged); on timeout says what it read. */
-    private fun awaitText(tag: String, expected: String, merged: Boolean = false) {
-        try {
-            compose.waitUntil(10_000) { texts(tag, merged).any { expected in it } }
-        } catch (e: androidx.compose.ui.test.ComposeTimeoutException) {
-            throw AssertionError("$tag: expected '$expected', found ${texts(tag, merged)}", e)
-        }
-    }
+    private fun assertNoTag(tag: String) = assertFalse(tag, compose.isShown(tag))
 
     @Test
     fun signingInOnAFreshInstallRestoresTheAccountAndLaterChangesComeOnEntryAndReconnection() {
         scenario = ActivityScenario.launch(MainActivity::class.java)
-        awaitTag("plants-empty")
-        tap("open-account")
-        type("account-email-input", EMAIL_A)
-        type("account-password", "local-only-pw")
-        tap("sign-in")
-        awaitText("account-summary", "로그인: $EMAIL_A")
+        compose.openTab(Tab.PLANTS)
+        compose.awaitTag("plants-empty")
+        compose.signInAs(EMAIL_A, "local-only-pw", USER_A)
 
-        // Home: the restored plant, due today, with no sync line (nothing waits to be sent).
-        awaitText("plant-item-1", "몬스테라", merged = true)
-        awaitText("plant-item-1", "장소: 거실", merged = true)
-        awaitTag("today-item-1")
+        // The restored plant is due today and in the list, with no sync line (nothing waits to be sent).
+        compose.openTab(Tab.TODAY)
+        compose.awaitTag("today-item-1")
+        compose.openTab(Tab.PLANTS)
+        compose.awaitText("plant-item-1", "몬스테라")
+        compose.awaitText("plant-item-1", "거실")
         assertNoTag("sync-plant-1")
-        tap("plant-item-1")
-        awaitText("detail-name", "몬스테라")
-        awaitText("detail-interval", "주기: 7일마다")
-        awaitTag("history-0")
+        compose.tap("plant-item-1")
+        compose.awaitText("detail-name", "몬스테라")
+        compose.awaitText("detail-interval", "7일마다")
+        compose.awaitTag("history-0")
         assertNoTag("history-1")
-        awaitText("growth-0", "새 잎이 났어요", merged = true)
+        compose.awaitText("growth-0", "새 잎이 났어요")
         listOf("sync-detail-plant", "sync-schedule", "sync-history-0", "sync-growth-0").forEach(::assertNoTag)
         assertEquals("read once, on sign-in", 1, reads.get())
         assertTrue("restoring sends nothing back", writes.isEmpty())
@@ -218,24 +179,25 @@ class SyncPullTest {
         plantVersion = 2
         Thread.sleep(1_500)
         assertEquals(1, reads.get())
-        awaitText("detail-name", "몬스테라")
+        compose.awaitText("detail-name", "몬스테라")
         online.value = false
         compose.waitForIdle()
         Thread.sleep(500)
         online.value = true
-        awaitText("detail-name", "몬스테라 큰 화분")
+        compose.awaitText("detail-name", "몬스테라 큰 화분")
         assertEquals(2, reads.get())
 
         // Another device deletes it. The app reads again when it comes back to the screen, and the plant is gone.
-        tap("back")
-        awaitText("plant-item-1", "몬스테라 큰 화분", merged = true)
+        compose.tap("back")
+        compose.awaitText("plant-item-1", "몬스테라 큰 화분")
         scenario!!.moveToState(Lifecycle.State.CREATED)
         plantDeletedAt = "2027-01-12T00:00:00+00:00"
         plantVersion = 3
         scenario!!.moveToState(Lifecycle.State.RESUMED)
-        awaitTag("plants-empty")
-        awaitTag("today-empty")
+        compose.awaitTag("plants-empty")
         assertNoTag("plant-item-1")
+        compose.openTab(Tab.TODAY)
+        compose.awaitTag("today-empty")
         assertEquals(3, reads.get())
         assertTrue(writes.isEmpty())
     }

@@ -1,5 +1,6 @@
 package app.leafdam.ui
 
+import app.leafdam.Today
 import app.leafdam.data.DeleteChoice
 import app.leafdam.data.DeleteConflict
 import app.leafdam.data.DeleteConflictKind
@@ -67,21 +68,21 @@ fun conflictRecordLabel(values: RecordValues): String = when (values) {
 }
 
 /** One side of a conflict: the whole record as the user would see it, so the two read side by side. */
-fun conflictValueText(values: RecordValues, currentZone: TimeZone): String = when (values) {
+fun conflictValueText(values: RecordValues, today: Today): String = when (values) {
     is RecordValues.PlantValues -> "${values.name}, ${values.location ?: "장소 입력 안 함"}"
-    is RecordValues.ScheduleValues -> "${values.intervalDays}일마다 · 다음 물주기 ${formatEpochDay(values.nextDueEpochDay)}"
-    is RecordValues.EventValues -> historyLine(values.event, currentZone)
-    is RecordValues.GrowthValues -> "${formatEpochDay(values.epochDay)} · ${values.memo.ifEmpty { "메모 없음" }}"
+    is RecordValues.ScheduleValues -> "${values.intervalDays}일마다 · 다음 물주기 ${dateText(values.nextDueEpochDay, today.epochDay)}"
+    is RecordValues.EventValues -> historyLine(values.event, today)
+    is RecordValues.GrowthValues -> "${dateText(values.epochDay, today.epochDay)} · ${values.memo.ifEmpty { "메모 없음" }}"
     is RecordValues.CareScheduleValues ->
-        "${values.intervalDays}일마다 · 다음 ${careLabel(values.type)} ${formatEpochDay(values.nextDueEpochDay)}"
-    is RecordValues.CareCompletionValues -> careHistoryLine(values.completion)
+        "${values.intervalDays}일마다 · 다음 ${careLabel(values.type)} ${dateText(values.nextDueEpochDay, today.epochDay)}"
+    is RecordValues.CareCompletionValues -> careHistoryLine(values.completion, today)
 }
 
 /** CF-4: the notice under a plant's history for a day with more than one completion. */
-fun sameDayNotice(day: SameDayCompletions): String {
+fun sameDayNotice(day: SameDayCompletions, today: Today): String {
     val count = day.events.size
     val times = if (count == 2) "두 번" else "${count}번"
-    return "같은 날 $times 기록됨 · ${formatEpochDay(day.epochDay)} 완료 ${count}건"
+    return "같은 날 $times 기록됨 · ${dateText(day.epochDay, today.epochDay)} 완료 ${count}건"
 }
 
 /** The time of day [epochMillis] was recorded at, in [zone]: "08:05". */
@@ -91,8 +92,8 @@ internal fun timeOf(epochMillis: Long, zone: TimeZone): String {
 }
 
 /** CF-4: asked before "하나 지우기" deletes the day's latest completion. */
-fun sameDayDeleteQuestion(day: SameDayCompletions, currentZone: TimeZone): String =
-    "${formatEpochDay(day.epochDay)} ${timeOf(day.repeat.occurredAtEpochMillis, currentZone)}에 기록한 완료 1건을 지울까요? " +
+fun sameDayDeleteQuestion(day: SameDayCompletions, today: Today): String =
+    "${dateText(day.epochDay, today.epochDay)} ${timeOf(day.repeat.occurredAtEpochMillis, today.zone)}에 기록한 완료 1건을 지울까요? " +
         "같은 날 다른 완료 기록은 남고 다음 물주기는 그대로예요. 다른 기기에서도 지워져요."
 
 const val MESSAGE_REPEAT_WAITS_FOR_CONFLICT = "이 기록은 동기화 충돌을 먼저 해결해야 지울 수 있어요."
@@ -103,12 +104,17 @@ const val MESSAGE_NOT_A_REPEAT = "같은 날 기록이 이제 하나뿐이라 �
 fun plantDeleteQuestion(name: String): String =
     "$name${andParticle(name)} 관리 일정·이력, 성장 기록을 모든 기기에서 지워요. 되돌릴 수 없어요."
 
-private fun andParticle(word: String): String {
+/** 을 or 를 after [word]; both for a word that does not end in Hangul. */
+fun objectParticle(word: String): String = particle(word, "을", "를", "을(를)")
+
+private fun andParticle(word: String): String = particle(word, "과", "와", "와(과)")
+
+private fun particle(word: String, afterConsonant: String, afterVowel: String, unknown: String): String {
     val last = word.lastOrNull()
     return when {
-        last == null || last !in '가'..'힣' -> "와(과)"
-        (last - '가') % 28 == 0 -> "와"
-        else -> "과"
+        last == null || last !in '가'..'힣' -> unknown
+        (last - '가') % 28 == 0 -> afterVowel
+        else -> afterConsonant
     }
 }
 
@@ -123,11 +129,11 @@ fun deleteConflictTitle(kind: DeleteConflictKind): String = when (kind) {
 }
 
 /** The content the user decides on: this device's change, or what the other device left. */
-fun deleteConflictText(conflict: DeleteConflict, currentZone: TimeZone): String = when (conflict.kind) {
+fun deleteConflictText(conflict: DeleteConflict, today: Today): String = when (conflict.kind) {
     DeleteConflictKind.CHANGED_DELETED_RECORD ->
-        "이 기기에서 고친 ${conflict.values?.let(::conflictRecordLabel) ?: "기록"}: ${conflict.values?.let { conflictValueText(it, currentZone) }}"
+        "이 기기에서 고친 ${conflict.values?.let(::conflictRecordLabel) ?: "기록"}: ${conflict.values?.let { conflictValueText(it, today) }}"
     DeleteConflictKind.DELETED_CHANGED_RECORD ->
-        "다른 기기의 ${conflict.values?.let(::conflictRecordLabel) ?: "기록"}: ${conflict.values?.let { conflictValueText(it, currentZone) }}"
+        "다른 기기의 ${conflict.values?.let(::conflictRecordLabel) ?: "기록"}: ${conflict.values?.let { conflictValueText(it, today) }}"
     DeleteConflictKind.CHANGED_DELETED_PLANT -> "${conflict.plantName} · 이 기기에서 보내지 못한 기록 ${conflict.records}건"
     DeleteConflictKind.DELETED_CHANGED_PLANT -> "다른 기기의 식물: ${conflict.plantName} · 기록 ${conflict.records}건"
 }
@@ -152,6 +158,6 @@ fun deleteChoiceLabel(kind: DeleteConflictKind, choice: DeleteChoice): String = 
         if (choice == DeleteChoice.DELETE) "그래도 삭제" else "삭제 취소"
 }
 
-/** The home screen's line for a plant this device deleted whose deletion waits for the user. */
+/** The plant list's line for a plant this device deleted whose deletion waits for the user. */
 fun deletedPlantNotice(conflict: DeleteConflict): String =
     "${conflict.plantName} 삭제 보류: 다른 기기에서 바뀌어 지우지 않았어요."

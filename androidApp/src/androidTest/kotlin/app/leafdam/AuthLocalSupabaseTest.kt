@@ -1,15 +1,8 @@
 package app.leafdam
 
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
-import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextClearance
-import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import app.leafdam.LocalSupabase.anonKey
@@ -38,11 +31,13 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+
+/** The local server answers slower than the fakes, and slower still on a busy host. */
+private const val WAIT = 20_000L
 
 /**
  * The real app against the local Supabase (docs/auth-client.md): sign-up, confirming the address from
@@ -95,47 +90,30 @@ class AuthLocalSupabaseTest {
         launch()
     }
 
-    private fun tap(tag: String) {
-        compose.onNodeWithTag(tag).performScrollTo().performClick()
-    }
-
-    private fun type(tag: String, text: String) {
-        compose.onNodeWithTag(tag).performScrollTo().performTextClearance()
-        compose.onNodeWithTag(tag).performTextInput(text)
-    }
-
-    private fun awaitText(tag: String, expected: String) {
-        compose.waitUntil(20_000) {
-            compose.onAllNodesWithTag(tag).fetchSemanticsNodes().any { node ->
-                node.config.getOrNull(SemanticsProperties.Text)?.joinToString("") == expected
-            }
-        }
-    }
-
-    private fun addPlant(name: String) {
-        awaitTextOrTag("add-plant")
-        tap("add-plant")
-        type("plant-name", name)
-        tap("save")
-        awaitTextOrTag("plant-item-1")
-    }
-
-    private fun awaitTextOrTag(tag: String) {
-        compose.waitUntil(20_000) { compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
+    private fun awaitOnPlants(tag: String) {
+        compose.openTab(Tab.PLANTS)
+        compose.awaitTag(tag, WAIT)
     }
 
     private fun storedSession(): JSONObject? = runBlocking { KeystoreSecretStore(context).read("session") }?.let(::JSONObject)
 
+    /** Signs in as [email] with what the account screen holds and waits until the device shows that account's partition. */
+    private fun signInAs(email: String) {
+        compose.submitSignIn(WAIT)
+        val account = Partition.Account(storedSession()!!.getJSONObject("user").getString("id"))
+        compose.waitUntil(WAIT) { runBlocking { AccountPartitions(LeafdamEnvironment.database(context)).active() } == account }
+        compose.awaitSignedIn(email, WAIT)
+    }
+
     private fun signUpAndConfirm(email: String) {
-        tap("open-account")
-        type("account-email-input", email)
-        type("account-password", password)
-        tap("sign-up")
-        awaitText("account-message", confirmationSentMessage(email))
+        compose.openAccount(WAIT)
+        compose.typeAccount(email, password)
+        compose.tap("sign-up")
+        compose.awaitText("account-message", confirmationSentMessage(email), WAIT)
 
         // Before the mail is confirmed the server refuses the sign-in.
-        tap("sign-in")
-        awaitText("account-message", authProblemMessage(AuthProblem.EmailNotConfirmed, "로그인"))
+        compose.tap("sign-in")
+        compose.awaitText("account-message", authProblemMessage(AuthProblem.EmailNotConfirmed, "로그인"), WAIT)
         confirmFromMail(email)
     }
 
@@ -143,12 +121,12 @@ class AuthLocalSupabaseTest {
     fun signUpSignInRestartRestoresTheSessionThenSignOut() {
         val email = "app-${UUID.randomUUID().toString().take(8)}@leafdam.test"
         launch()
-        addPlant("몬스테라")
+        compose.addPlant("몬스테라")
+        compose.awaitTag("plant-item-1", WAIT)
         signUpAndConfirm(email)
 
-        tap("sign-in")
-        awaitText("account-summary", "로그인: $email")
-        compose.onNodeWithTag("plant-item-1").assertExists()
+        signInAs(email)
+        awaitOnPlants("plant-item-1")
 
         // The session is in the encrypted store only, and the server accepts it.
         val refreshToken = storedSession()!!.getString("refresh_token")
@@ -157,15 +135,15 @@ class AuthLocalSupabaseTest {
         runBlocking { LeafdamEnvironment.accounts(context)!!.supabase.postgrest.rpc("read_own_rows") }
 
         restart()
-        awaitText("account-summary", "로그인: $email")
-        compose.onNodeWithTag("plant-item-1").assertExists()
+        compose.awaitSignedIn(email, WAIT)
+        awaitOnPlants("plant-item-1")
         val restored = LeafdamEnvironment.accounts(context)!!
         runBlocking { restored.supabase.postgrest.rpc("read_own_rows") } // the restored session works on the server
 
-        tap("open-account")
+        compose.openAccount(WAIT)
         compose.onNodeWithTag("account-email").assertTextEquals(email)
-        tap("sign-out")
-        awaitText("account-message", MESSAGE_SIGNED_OUT)
+        compose.tap("sign-out")
+        compose.awaitText("account-message", MESSAGE_SIGNED_OUT, WAIT)
         compose.onNodeWithTag("sign-in").assertExists()
         assertNull("no session after sign-out", storedSession())
         assertNull("no re-auth notice after a chosen sign-out", runBlocking { KeystoreSecretStore(context).read("reauth") })
@@ -173,16 +151,14 @@ class AuthLocalSupabaseTest {
         assertEquals("the server refuses the signed-out session's refresh token: $answer", 400, status)
 
         restart()
-        awaitTextOrTag("plants-empty") // A's plant is kept for A, out of sight while signed out
+        awaitOnPlants("plants-empty") // A's plant is kept for A, out of sight while signed out
         compose.onNodeWithTag("plant-item-1").assertDoesNotExist()
-        compose.onNodeWithTag("open-account").assertTextEquals("로그인 · 가입")
+        compose.awaitSignedOut(WAIT)
 
-        tap("open-account")
-        type("account-email-input", email)
-        type("account-password", password)
-        tap("sign-in")
-        awaitText("account-summary", "로그인: $email")
-        awaitTextOrTag("plant-item-1")
+        compose.openAccount(WAIT)
+        compose.typeAccount(email, password)
+        signInAs(email)
+        awaitOnPlants("plant-item-1")
     }
 
     /**
@@ -198,47 +174,41 @@ class AuthLocalSupabaseTest {
             confirmFromMail(email)
         }
         fun signIn(email: String) {
-            tap("open-account")
-            type("account-email-input", email)
-            type("account-password", password)
-            tap("sign-in")
-            awaitText("account-summary", "로그인: $email")
-            val userId = storedSession()!!.getJSONObject("user").getString("id")
-            compose.waitUntil(20_000) {
-                runBlocking { AccountPartitions(LeafdamEnvironment.database(context)).active() } == Partition.Account(userId)
-            }
+            compose.openAccount(WAIT)
+            compose.typeAccount(email, password)
+            signInAs(email)
         }
         fun signOut() {
-            tap("open-account")
-            tap("sign-out")
-            awaitText("account-message", MESSAGE_SIGNED_OUT)
-            tap("back")
-            awaitTextOrTag("plants-empty")
+            compose.openAccount(WAIT)
+            compose.tap("sign-out")
+            compose.awaitText("account-message", MESSAGE_SIGNED_OUT, WAIT)
+            compose.tap("back")
+            compose.awaitSignedOut(WAIT)
+            awaitOnPlants("plants-empty")
         }
 
         launch()
         signIn(emailA)
-        addPlant("몬스테라")
+        compose.addPlant("몬스테라")
+        compose.awaitTag("plant-item-1", WAIT)
         val userA = storedSession()!!.getJSONObject("user").getString("id")
         signOut()
 
         signIn(emailB)
-        awaitTextOrTag("plants-empty")
+        awaitOnPlants("plants-empty")
         compose.onNodeWithTag("plant-item-1").assertDoesNotExist()
-        tap("add-plant")
-        type("plant-name", "스투키")
-        tap("save")
-        awaitTextOrTag("plant-item-2")
+        compose.addPlant("스투키")
+        compose.awaitTag("plant-item-2", WAIT)
         val userB = storedSession()!!.getJSONObject("user").getString("id")
         assertFalse("two different accounts", userA == userB)
         signOut()
 
         signIn(emailA)
-        awaitTextOrTag("plant-item-1")
+        awaitOnPlants("plant-item-1")
         compose.onNodeWithTag("plant-item-2").assertDoesNotExist()
         restart()
-        awaitText("account-summary", "로그인: $emailA")
-        awaitTextOrTag("plant-item-1")
+        compose.awaitSignedIn(emailA, WAIT)
+        awaitOnPlants("plant-item-1")
         compose.onNodeWithTag("plant-item-2").assertDoesNotExist()
     }
 
@@ -246,10 +216,10 @@ class AuthLocalSupabaseTest {
     fun aSessionRevokedOnTheServerAsksToSignInAgainAndKeepsRecords() {
         val email = "revoked-${UUID.randomUUID().toString().take(8)}@leafdam.test"
         launch()
-        addPlant("스투키")
+        compose.addPlant("스투키")
+        compose.awaitTag("plant-item-1", WAIT)
         signUpAndConfirm(email)
-        tap("sign-in")
-        awaitText("account-summary", "로그인: $email")
+        signInAs(email)
         val userId = storedSession()!!.getJSONObject("user").getString("id")
         val endedSession = storedSession()!!.getString("access_token").split('.')[1].let { payload ->
             JSONObject(String(android.util.Base64.decode(payload, android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING))).getString("session_id")
@@ -265,10 +235,11 @@ class AuthLocalSupabaseTest {
         runBlocking { KeystoreSecretStore(context).write("session", expired) }
         restart()
         val account = ReauthAccount(userId, email)
-        awaitText("reauth-notice", reauthMessage(account))
-        compose.onNodeWithTag("plant-item-1").assertExists()
+        compose.awaitText("reauth-notice", reauthMessage(account), WAIT)
+        awaitOnPlants("plant-item-1")
 
-        tap("open-account")
+        compose.openTab(Tab.TODAY)
+        compose.tap("open-account")
         compose.onNodeWithTag("reauth-message").assertTextEquals(reauthMessage(account))
         compose.onNodeWithTag("account-email-input").assertTextEquals(email)
         compose.onNodeWithTag("sign-up").assertDoesNotExist()
@@ -277,10 +248,9 @@ class AuthLocalSupabaseTest {
         val otherEmail = "other-${UUID.randomUUID().toString().take(8)}@leafdam.test"
         assertEquals(200, http("POST", "$api/auth/v1/signup", """{"email":"$otherEmail","password":"$password"}""").first)
         confirmFromMail(otherEmail)
-        type("account-email-input", otherEmail)
-        type("account-password", password)
-        tap("sign-in")
-        awaitText("account-message", authProblemMessage(AuthProblem.OtherAccount, "로그인", account))
+        compose.typeAccount(otherEmail, password)
+        compose.tap("sign-in")
+        compose.awaitText("account-message", authProblemMessage(AuthProblem.OtherAccount, "로그인", account), WAIT)
         compose.onNodeWithTag("reauth-message").assertTextEquals(reauthMessage(account))
         compose.onNodeWithTag("sign-out").assertDoesNotExist()
         assertNull("the other account's session is never stored", storedSession())
@@ -288,11 +258,13 @@ class AuthLocalSupabaseTest {
         assertEquals("$userId\n$email\n$endedSession", runBlocking { KeystoreSecretStore(context).read("reauth") })
         assertNull(LeafdamEnvironment.accounts(context)!!.supabase.auth.currentSessionOrNull())
 
-        type("account-email-input", email)
-        type("account-password", password)
-        tap("sign-in")
-        awaitText("account-summary", "로그인: $email")
+        // The account screen was opened from 오늘, so signing in leads back there.
+        compose.typeAccount(email, password)
+        compose.submitSignIn(WAIT)
+        compose.awaitTag("today-date", WAIT)
+        compose.awaitGone("reauth-notice", WAIT)
+        compose.awaitSignedIn(email, WAIT)
         compose.onNodeWithTag("reauth-notice").assertDoesNotExist()
-        compose.onNodeWithTag("plant-item-1").assertExists()
+        awaitOnPlants("plant-item-1")
     }
 }

@@ -1,5 +1,6 @@
 package app.leafdam.ui
 
+import app.leafdam.Today
 import app.leafdam.schedule.CycleSuggestion
 import app.leafdam.schedule.ScheduleKind
 import app.leafdam.schedule.Season
@@ -38,10 +39,10 @@ fun seasonLabel(season: Season): String = when (season) {
 fun suggestionCondition(soil: SoilState, season: Season): String = "흙 상태: ${soilLabel(soil)} · 계절: ${seasonLabel(season)}"
 
 /** What the suggestion changes: the interval and the next due date, before and after. */
-fun suggestionChange(s: CycleSuggestion): String {
+fun suggestionChange(s: CycleSuggestion, today: Today): String {
     val label = scheduleKindLabel(s.kind)
     return "$label 주기 ${s.fromIntervalDays}일 → ${s.intervalDays}일 · " +
-        "다음 $label ${formatEpochDay(s.fromNextDueEpochDay)} → ${formatEpochDay(s.nextDueEpochDay)}"
+        "다음 $label ${dateText(s.fromNextDueEpochDay, today.epochDay)} → ${dateText(s.nextDueEpochDay, today.epochDay)}"
 }
 
 /** The sentence that says why, from the rule and the numbers it used. */
@@ -68,9 +69,9 @@ fun suggestionReason(s: CycleSuggestion): String = when (val basis = s.basis) {
 }
 
 /** Shown after the user approved [s] and it was applied. */
-fun suggestionApprovedMessage(s: CycleSuggestion): String {
+fun suggestionApprovedMessage(s: CycleSuggestion, today: Today): String {
     val label = scheduleKindLabel(s.kind)
-    return "$label 주기를 ${s.intervalDays}일로 바꿨어요. 다음 $label ${formatEpochDay(s.nextDueEpochDay)}."
+    return "$label 주기를 ${s.intervalDays}일로 바꿨어요. 다음 $label ${dateText(s.nextDueEpochDay, today.epochDay)}."
 }
 
 /** Shown after the user rejected the suggestion for [kind]; nothing was saved. */

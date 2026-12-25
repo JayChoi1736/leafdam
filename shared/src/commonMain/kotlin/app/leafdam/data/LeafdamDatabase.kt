@@ -364,6 +364,8 @@ internal interface CareDao {
     suspend fun deleteCompletion(id: String): Int
 }
 
+internal data class PlantPhoto(val plantId: Long, val photoId: String)
+
 /** Reads only growth records of the active partition's plants; photo writes follow such a read in one transaction. */
 @Dao
 internal interface GrowthDao {
@@ -406,6 +408,15 @@ internal interface GrowthDao {
             "AND record_id IN (SELECT id FROM growth_records WHERE plant_id IN ($VISIBLE_PLANT_IDS))",
     )
     suspend fun deletePhoto(id: String): Int
+
+    /** Every photo with its plant, the one [recordsForPlant] lists first for a plant coming last. */
+    @Query(
+        "SELECT growth_records.plant_id AS plantId, growth_photos.id AS photoId " +
+            "FROM growth_photos JOIN growth_records ON growth_records.id = growth_photos.record_id " +
+            "WHERE growth_records.plant_id IN ($VISIBLE_PLANT_IDS) " +
+            "ORDER BY growth_records.epoch_day, growth_records.created_at_epoch_ms, growth_records.id",
+    )
+    suspend fun plantPhotosNewestLast(): List<PlantPhoto>
 }
 
 /** V1 -> V2 adds watering history and leaves plants untouched. SQL copied from schemas/.../2.json. */

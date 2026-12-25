@@ -1,14 +1,6 @@
 package app.leafdam
 
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
-import androidx.compose.ui.test.onAllNodesWithTag
-import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextClearance
-import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import app.leafdam.auth.SECRET_STORE_DIR
@@ -30,6 +22,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -180,54 +173,17 @@ class SyncConflictTest {
         File(context.filesDir, SECRET_STORE_DIR).deleteRecursively()
     }
 
-    private fun tap(tag: String) {
-        awaitTag(tag)
-        compose.onNodeWithTag(tag).performScrollTo().performClick()
-    }
-
-    private fun type(tag: String, text: String) {
-        awaitTag(tag)
-        compose.onNodeWithTag(tag).performScrollTo().performTextClearance()
-        compose.onNodeWithTag(tag).performTextInput(text)
-    }
-
-    private fun texts(tag: String, merged: Boolean = false): List<String> =
-        compose.onAllNodesWithTag(tag, useUnmergedTree = !merged).fetchSemanticsNodes().map { node ->
-            node.config.getOrNull(SemanticsProperties.Text)?.joinToString(" | ").orEmpty()
-        }
-
-    private fun awaitTag(tag: String) {
-        compose.waitUntil(10_000) { compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
-    }
-
-    private fun awaitNoTag(tag: String) {
-        compose.waitUntil(10_000) { compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isEmpty() }
-    }
-
-    private fun assertNoTag(tag: String) {
-        assertEquals(tag, 0, compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().size)
-    }
-
-    /** Waits for [tag] to read [expected] (a card's texts merged); on timeout says what it read. */
-    private fun awaitText(tag: String, expected: String, merged: Boolean = false) {
-        try {
-            compose.waitUntil(10_000) { texts(tag, merged).any { expected in it } }
-        } catch (e: androidx.compose.ui.test.ComposeTimeoutException) {
-            throw AssertionError("$tag: expected '$expected', found ${texts(tag, merged)}", e)
-        }
-    }
+    private fun assertNoTag(tag: String) = assertFalse(tag, compose.isShown(tag))
 
     private fun signInAndOpenThePlant() {
         scenario = ActivityScenario.launch(MainActivity::class.java)
-        awaitTag("plants-empty")
-        tap("open-account")
-        type("account-email-input", EMAIL_A)
-        type("account-password", "local-only-pw")
-        tap("sign-in")
-        awaitText("account-summary", "로그인: $EMAIL_A")
-        awaitText("plant-item-1", "몬스테라", merged = true)
-        tap("plant-item-1")
-        awaitText("detail-name", "몬스테라")
+        compose.openTab(Tab.PLANTS)
+        compose.awaitTag("plants-empty")
+        compose.signInAs(EMAIL_A, "local-only-pw", USER_A)
+        compose.openTab(Tab.PLANTS)
+        compose.awaitText("plant-item-1", "몬스테라")
+        compose.tap("plant-item-1")
+        compose.awaitText("detail-name", "몬스테라")
     }
 
     @Synchronized
@@ -236,55 +192,81 @@ class SyncConflictTest {
     @Test
     fun aChangeThatMetANewerOneShowsBothValuesAndThePickEndsTheSameOnTheServer() {
         signInAndOpenThePlant()
-        awaitText("growth-0", "흙 마름", merged = true)
+        compose.awaitText("growth-0", "흙 마름")
         assertNoTag("open-conflicts")
 
         // Another device changes the note first; this device, which has not read it, changes it too (SYNC-06).
         changeElsewhere("growth_records", NOTE, "memo", "물 500ml")
-        tap("growth-0")
-        type("growth-memo", "물 300ml")
-        tap("save")
+        compose.tap("growth-0")
+        compose.type("growth-memo", "물 300ml")
+        compose.tap("save")
 
         // The later device keeps its value, marked 충돌, with the way to pick.
-        awaitText("sync-growth-0", "다른 기기에서 바뀐 기록은 보내지 않았어요.")
-        awaitText("growth-0", "물 300ml", merged = true)
-        awaitText("open-conflicts", "동기화 충돌 해결 (1건)", merged = true)
+        compose.awaitText("sync-growth-0", "다른 기기에서 바뀐 기록은 보내지 않았어요.")
+        compose.awaitText("growth-0", "물 300ml")
+        compose.awaitText("open-conflicts", "동기화 충돌 해결 (1건)")
         assertEquals("물 500ml", serverRow("growth_records", NOTE).getString("memo"))
         val sent = writes.size
 
         // The conflict screen shows both whole values; the user takes the other device's.
-        tap("open-conflicts")
-        awaitText("conflict-mine-0", "이 기기: 2027-01-10 · 물 300ml")
-        awaitText("conflict-theirs-0", "다른 기기: 2027-01-10 · 물 500ml")
-        tap("take-theirs-0")
-        awaitText("detail-name", "몬스테라")
-        awaitText("growth-0", "물 500ml", merged = true)
-        awaitNoTag("sync-growth-0")
+        compose.tap("open-conflicts")
+        compose.awaitConflict(mine = "1월 10일 · 물 300ml", theirs = "1월 10일 · 물 500ml")
+        compose.tap("take-theirs-0")
+        compose.awaitText("detail-name", "몬스테라")
+        compose.awaitText("growth-0", "물 500ml")
+        compose.awaitGone("sync-growth-0")
         assertNoTag("open-conflicts")
         Thread.sleep(500)
         assertEquals("taking the other value sends nothing", sent, writes.size)
 
         // The plant this time: other fields changed (name there, location here), and the user keeps this device's.
         changeElsewhere("plants", PLANT, "name", "몬스테라 큰 화분")
-        tap("edit-plant")
-        type("plant-location", "베란다")
-        tap("save")
-        awaitText("sync-detail-plant", "다른 기기에서 바뀐 기록은 보내지 않았어요.")
-        awaitText("detail-location", "장소: 베란다")
-        awaitText("detail-name", "몬스테라")
-        tap("open-conflicts")
-        awaitText("conflict-mine-0", "이 기기: 몬스테라, 베란다")
-        awaitText("conflict-theirs-0", "다른 기기: 몬스테라 큰 화분, 거실")
+        compose.tap("edit-plant")
+        compose.type("plant-location", "베란다")
+        compose.tap("save")
+        compose.awaitText("sync-detail-plant", "다른 기기에서 바뀐 기록은 보내지 않았어요.")
+        compose.awaitText("detail-location", "베란다")
+        compose.awaitText("detail-name", "몬스테라")
+        compose.tap("open-conflicts")
+        compose.awaitConflict(mine = "몬스테라, 베란다", theirs = "몬스테라 큰 화분, 거실")
         val firstTry = writes.last().first
-        tap("keep-mine-0")
-        awaitText("detail-location", "장소: 베란다")
-        awaitNoTag("sync-detail-plant")
+        compose.tap("keep-mine-0")
+        compose.awaitText("detail-location", "베란다")
+        compose.awaitGone("sync-detail-plant")
         assertNoTag("open-conflicts")
         val (requestId, request) = writes.last()
         assertNotEquals("the pick goes out as a new change", firstTry, requestId)
         assertEquals(2L, request.getLong("base_version"))
         val plant = serverRow("plants", PLANT)
         assertEquals(listOf("몬스테라", "베란다", "3"), listOf(plant.getString("name"), plant.getString("location"), plant.get("server_version").toString()))
+    }
+
+    @Test
+    fun aPickThatCannotBeSavedSaysSoInSightAndCanBeMadeAgain() = onSmallScreen {
+        signInAndOpenThePlant()
+        compose.awaitText("growth-0", "흙 마름")
+        changeElsewhere("plants", PLANT, "name", "몬스테라 큰 화분")
+        changeElsewhere("growth_records", NOTE, "memo", "물 500ml")
+        compose.tap("growth-0")
+        compose.type("growth-memo", "물 300ml")
+        compose.tap("save")
+        compose.tap("edit-plant")
+        compose.type("plant-location", "베란다")
+        compose.tap("save")
+        compose.awaitText("open-conflicts", "동기화 충돌 해결 (2건)")
+
+        // The second of two conflicts, its buttons far below what the page says.
+        compose.tap("open-conflicts")
+        compose.awaitTag("take-theirs-1")
+        whileWritesFail("plants", "growth_records") {
+            compose.tap("take-theirs-1")
+            compose.awaitWhole("conflict-message")
+        }
+        compose.tap("take-theirs-1")
+        compose.awaitGone("take-theirs-1")
+        compose.tap("take-theirs-0")
+        compose.awaitText("detail-name", "몬스테라 큰 화분")
+        compose.awaitText("growth-0", "물 500ml")
     }
 
     @Test
@@ -297,22 +279,23 @@ class SyncConflictTest {
         put("care_events", watered(WATERED_A, "2027-01-11T23:00:00+00:00"))
         put("care_events", watered(WATERED_B, "2027-01-11T23:05:00+00:00"))
         signInAndOpenThePlant()
-        awaitTag("history-1")
-        awaitText("same-day-0", "같은 날 두 번 기록됨 · 2027-01-12 완료 2건")
+        compose.awaitTag("history-1")
+        compose.awaitText("same-day-0", "같은 날 두 번 기록됨 · 1월 12일 완료 2건")
         assertNoTag("open-conflicts")
 
         // The question names the later one; 그만두기 changes nothing.
-        tap("delete-repeat-0")
-        awaitText("delete-repeat-question", "2027-01-12 08:05에 기록한 완료 1건을 지울까요?")
-        tap("dismiss-delete-repeat")
-        awaitTag("delete-repeat-0")
+        compose.tap("delete-repeat-0")
+        compose.awaitText("delete-repeat-question", "1월 12일 08:05에 기록한 완료 1건을 지울까요?")
+        compose.tap("dismiss-delete-repeat")
+        compose.awaitGone("delete-repeat-question")
+        compose.awaitTag("same-day-0")
         assertTrue(writes.isEmpty())
 
-        tap("delete-repeat-0")
-        tap("confirm-delete-repeat")
-        awaitNoTag("same-day-0")
+        compose.tap("delete-repeat-0")
+        compose.tap("confirm-delete-repeat")
+        compose.awaitGone("same-day-0")
         assertNoTag("history-1")
-        awaitText("history-0", "2027-01-12 · 완료")
+        compose.awaitText("history-0", "1월 12일 · 완료")
         compose.waitUntil(10_000) { writes.isNotEmpty() }
         val (_, request) = writes.single()
         assertEquals(listOf("delete", "care_events", WATERED_B, "1"), listOf(
@@ -321,6 +304,6 @@ class SyncConflictTest {
         ))
         assertTrue("deleted on the server", !serverRow("care_events", WATERED_B).isNull("deleted_at"))
         assertTrue("the other one stays", serverRow("care_events", WATERED_A).isNull("deleted_at"))
-        awaitText("detail-next-due", "2027-01-19")
+        compose.awaitText("detail-next-due", "1월 19일")
     }
 }

@@ -59,6 +59,9 @@ interface GrowthPhotos : PhotoFiles {
     /** Deletes the staged copy of [photoId], if any. Kept files are untouched. */
     suspend fun discardStaged(photoId: String)
 
-    /** The image of [photoId] (kept, else staged), or null when the file is missing or not an image. */
-    suspend fun load(photoId: String): ImageBitmap?
+    /**
+     * The image of [photoId] (kept, else staged), or null when the file is missing or not an image.
+     * Its longer side is less than twice [maxSide] px, unless the photo itself is smaller.
+     */
+    suspend fun load(photoId: String, maxSide: Int = 1024): ImageBitmap?
 }

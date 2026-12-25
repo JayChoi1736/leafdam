@@ -5,6 +5,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.Configuration
+import android.graphics.Color
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Build
@@ -12,17 +14,18 @@ import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.drawable.toDrawable
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -40,6 +43,8 @@ import app.leafdam.data.UnsentChanges
 import app.leafdam.data.buildLeafdamDatabase
 import app.leafdam.data.leafdamDatabaseBuilder
 import app.leafdam.data.syncWhileOnline
+import app.leafdam.design.ThemeSetting
+import app.leafdam.design.windowColor
 import io.ktor.client.engine.HttpClientEngine
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -138,8 +143,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val bars = SystemBarStyle.light(SystemBarColor, SystemBarFallbackColor)
-        enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
+        val theme = ThemePreferences.open(this)
+        fitSystemBars(theme)
         val database = LeafdamEnvironment.database(this)
         val photos = AndroidGrowthPhotos(this)
         val clock = LeafdamEnvironment.clock
@@ -189,7 +194,11 @@ class MainActivity : ComponentActivity() {
         val exports = if (accounts != null) AndroidAccountExports(this, database, photos) { clock.nowMillis() } else null
         setContent {
             val navigator = rememberSaveable(saver = Navigator.Saver) { Navigator() }
-            BackHandler(enabled = navigator.canGoBack) { navigator.back() }
+            val dark = theme.isDark()
+            SideEffect {
+                fitSystemBars(theme)
+                window.setBackgroundDrawable(windowColor(dark).toDrawable())
+            }
             // Each resume (and pull): the zone, clock or permission may have changed while the app was away.
             LaunchedEffect(refreshCount) { WateringReminders.sync(applicationContext) }
             // Every schedule write (save, complete, snooze, skip, record edit) moves or closes an occurrence,
@@ -205,6 +214,7 @@ class MainActivity : ComponentActivity() {
                 clock,
                 refreshCount,
                 today.value,
+                theme,
                 NotificationUi(notificationsBlocked, ::openNotificationSettings, ::onScheduleSaved),
                 accounts,
                 google,
@@ -225,6 +235,18 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT < 33 || !WateringReminders.shouldAskPermission(this)) return
         WateringReminders.markPermissionAsked(this)
         askNotificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
+    /**
+     * The app draws behind both bars itself; only their icons follow the theme. The style asks for the
+     * theme each time, because the library applies it again by itself when the configuration changes.
+     */
+    private fun fitSystemBars(theme: ThemeSetting) {
+        val bars = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { resources ->
+            theme.isDark(resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES)
+        }
+        enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
+        if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
     }
 
     private fun openNotificationSettings() {

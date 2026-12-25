@@ -1,9 +1,6 @@
 package app.leafdam
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -14,7 +11,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.testTag
 import app.leafdam.data.CareCompletion
 import app.leafdam.data.CareRepository
 import app.leafdam.data.CareSchedule
@@ -26,6 +22,18 @@ import app.leafdam.data.WateringRepository
 import app.leafdam.data.WateringSchedule
 import app.leafdam.data.WateringScheduleRepository
 import app.leafdam.data.approveSuggestion
+import app.leafdam.design.ActionButton
+import app.leafdam.design.AppCard
+import app.leafdam.design.AppText
+import app.leafdam.design.ButtonGroup
+import app.leafdam.design.ButtonStyle
+import app.leafdam.design.Choice
+import app.leafdam.design.ChoiceChips
+import app.leafdam.design.Lead
+import app.leafdam.design.ScreenScaffold
+import app.leafdam.design.TextRole
+import app.leafdam.design.leaveGuard
+import app.leafdam.design.tagged
 import app.leafdam.schedule.CycleSuggestion
 import app.leafdam.schedule.ScheduleKind
 import app.leafdam.schedule.SoilState
@@ -43,7 +51,7 @@ import app.leafdam.ui.suggestionCondition
 import app.leafdam.ui.suggestionReason
 import app.leafdam.ui.suggestionRejectedMessage
 import app.leafdam.ui.suggestionStaleMessage
-import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** What the suggestions are computed from: the plant, its schedules and its completion history. */
@@ -71,14 +79,15 @@ internal fun SuggestionScreen(
     care: CareRepository,
     refreshKey: Int,
     today: Today,
-    navigator: Navigator,
+    navigator: ScreenNavigator,
 ) {
     var reload by remember { mutableIntStateOf(0) }
     // Saved by name: the soil state, and the schedule kinds approved, rejected or found stale, joined by ",".
     var soilName by rememberSaveable { mutableStateOf<String?>(null) }
     var answeredKinds by rememberSaveable { mutableStateOf("") }
-    var message by rememberSaveable { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
+    var message by rememberSaveable(stateSaver = Answer.Saver) { mutableStateOf<Answer?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    var locked by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val data = produceState<SuggestionData?>(null, plantId, refreshKey, reload) {
         value = SuggestionData(
@@ -94,96 +103,89 @@ internal fun SuggestionScreen(
         answeredKinds = (answeredKinds.split(',').filter { it.isNotEmpty() } + kind.name).joinToString(",")
     }
 
+    suspend fun settle() {
+        delay(SETTLE_MILLIS)
+        locked = false
+    }
+
     fun approve(suggestion: CycleSuggestion) {
-        if (busy) return // a second tap before the first write finishes
-        busy = true
+        if (locked) return // a second tap before the first write finishes
+        locked = true
+        saving = true
         scope.launch {
-            try {
+            message = messageOf {
                 val applied = approveSuggestion(plantId, suggestion, schedules, care)
-                message = if (applied) suggestionApprovedMessage(suggestion) else suggestionStaleMessage(suggestion.kind)
                 answer(suggestion.kind)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                message = MESSAGE_SAVE_FAILED
+                if (applied) suggestionApprovedMessage(suggestion, today) else suggestionStaleMessage(suggestion.kind)
             }
-            busy = false
+            saving = false
             reload++
+            settle()
         }
     }
 
     /** Takes the suggestion off the list; no repository is called, so nothing is saved or queued. */
     fun reject(suggestion: CycleSuggestion) {
-        if (busy) return
-        message = suggestionRejectedMessage(suggestion.kind)
+        if (locked) return
+        message = Answer(suggestionRejectedMessage(suggestion.kind))
         answer(suggestion.kind)
+        locked = true
+        scope.launch { settle() }
     }
 
-    ScreenColumn {
-        if (data == null) return@ScreenColumn
+    val leave = leaveGuard(changed = false, saving, navigator::back)
+    ScreenScaffold("관리 주기 제안", onBack = leave, loading = data == null) {
+        if (data == null) return@ScreenScaffold
         val plant = data.plant
         if (plant == null) {
-            Title("식물을 찾을 수 없어요")
-            BackButton("돌아가기", navigator, style = ButtonStyle.Filled)
-            return@ScreenColumn
+            Gone(PLANT_GONE, navigator)
+            return@ScreenScaffold
         }
-        Title("관리 주기 제안")
-        AppText(plant.name, Modifier.testTag("suggestion-plant"), TextRole.Strong)
+        Lead(plant.name, plant.location, titleTag = "suggestion-plant")
         if (data.watering == null && data.careSchedules.isEmpty()) {
-            AppText(SUGGESTIONS_NO_SCHEDULE, Modifier.testTag("suggestions-no-schedule"), TextRole.Supporting)
-            BackButton("돌아가기", navigator, style = ButtonStyle.Filled)
-            return@ScreenColumn
+            AppCard { AppText(SUGGESTIONS_NO_SCHEDULE, Modifier.tagged("suggestions-no-schedule")) }
+            ActionButton("돌아가기", "dismiss", Modifier.fillMaxWidth(), ButtonStyle.Filled, onClick = navigator::back)
+            return@ScreenScaffold
         }
-        AppText(SUGGESTION_INTRO, Modifier.testTag("suggestion-intro"), TextRole.Supporting)
         val soil = SoilState.entries.firstOrNull { it.name == soilName }
-        for (option in SoilState.entries) {
-            ActionButton(soilLabel(option), "soil-${option.name.lowercase()}", enabled = !busy, selected = option == soil) {
-                soilName = option.name
+        AppCard {
+            AppText("흙은 어떤 상태인가요?", role = TextRole.Title)
+            ChoiceChips(SoilState.entries.map { Choice(it, soilLabel(it), "soil-${it.name.lowercase()}") }, soil, enabled = !locked) {
+                soilName = it.name
                 message = null
             }
+            AppText(SUGGESTION_INTRO, Modifier.tagged("suggestion-intro"), TextRole.Supporting)
         }
-        if (soil != null) {
-            val season = seasonOf(today.epochDay)
-            AppText(suggestionCondition(soil, season), Modifier.testTag("suggestion-condition"))
-            message?.let {
-                AppText(it, Modifier.testTag("suggestion-message"), if (it == MESSAGE_SAVE_FAILED) TextRole.Error else TextRole.Body)
-            }
-            val answered = answeredKinds.split(',').toSet()
-            val shown = cycleSuggestions(
-                today.epochDay, soil, data.watering, data.wateringHistory, data.careSchedules, data.careHistory,
-            ).filter { it.kind.name !in answered }
-            // After the last suggestion was answered the message alone says what happened.
-            if (shown.isEmpty() && message == null) {
-                AppText(SUGGESTIONS_NONE, Modifier.testTag("suggestions-none"), TextRole.Supporting)
-            }
-            shown.forEachIndexed { index, suggestion ->
-                val key = suggestion.kind.name.lowercase()
-                val label = scheduleKindLabel(suggestion.kind)
-                Column(Modifier.fillMaxWidth().padding(top = Spacing.sm), verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                    Divider()
-                    AppText(suggestionChange(suggestion), Modifier.testTag("suggestion-change-$key"), TextRole.Strong)
-                    AppText(suggestionReason(suggestion), Modifier.testTag("suggestion-reason-$key"))
-                    ActionRow(
-                        listOf(
-                            Action(
-                                "승인",
-                                "suggestion-approve-$key",
-                                if (index == 0) ButtonStyle.Filled else ButtonStyle.Outlined,
-                                enabled = !busy,
-                                description = "$label 제안 승인",
-                            ) { approve(suggestion) },
-                            Action(
-                                "거절",
-                                "suggestion-reject-$key",
-                                ButtonStyle.Outlined,
-                                enabled = !busy,
-                                description = "$label 제안 거절",
-                            ) { reject(suggestion) },
-                        ),
-                    )
+        if (soil == null) return@ScreenScaffold
+        AppText(suggestionCondition(soil, seasonOf(today.epochDay)), Modifier.tagged("suggestion-condition"), TextRole.Supporting)
+        message?.let { AnswerNotice(it, "suggestion-message", failed = it.text == MESSAGE_SAVE_FAILED) }
+        val answered = answeredKinds.split(',').toSet()
+        val shown = cycleSuggestions(
+            today.epochDay, soil, data.watering, data.wateringHistory, data.careSchedules, data.careHistory,
+        ).filter { it.kind.name !in answered }
+        // After the last suggestion was answered the message alone says what happened.
+        if (shown.isEmpty() && message == null) {
+            AppCard { AppText(SUGGESTIONS_NONE, Modifier.tagged("suggestions-none")) }
+        }
+        shown.forEachIndexed { index, suggestion ->
+            val key = suggestion.kind.name.lowercase()
+            val label = scheduleKindLabel(suggestion.kind)
+            AppCard {
+                AppText(suggestionChange(suggestion, today), Modifier.tagged("suggestion-change-$key"), TextRole.Title)
+                AppText(suggestionReason(suggestion), Modifier.tagged("suggestion-reason-$key"), TextRole.Supporting)
+                ButtonGroup {
+                    ActionButton(
+                        "승인",
+                        "suggestion-approve-$key",
+                        style = if (index == 0) ButtonStyle.Filled else ButtonStyle.Outlined,
+                        locked = locked,
+                        description = "$label 제안 승인",
+                    ) { approve(suggestion) }
+                    ActionButton("거절", "suggestion-reject-$key", style = ButtonStyle.Outlined, locked = locked, description = "$label 제안 거절") {
+                        reject(suggestion)
+                    }
                 }
             }
         }
-        BackButton("돌아가기", navigator)
     }
 }

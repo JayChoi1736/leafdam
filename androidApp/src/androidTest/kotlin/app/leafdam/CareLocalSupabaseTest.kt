@@ -1,15 +1,7 @@
 package app.leafdam
 
 import android.net.ConnectivityManager
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
-import androidx.compose.ui.test.onAllNodesWithTag
-import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextClearance
-import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.Lifecycle
 import androidx.room.Room
 import androidx.test.core.app.ActivityScenario
@@ -32,7 +24,6 @@ import app.leafdam.data.DeleteConflicts
 import app.leafdam.data.EditResult
 import app.leafdam.data.LEAFDAM_DATABASE_FILE
 import app.leafdam.data.LeafdamDatabase
-import app.leafdam.data.Partition
 import app.leafdam.data.PlantDeleteResult
 import app.leafdam.data.PlantRepository
 import app.leafdam.data.PullResult
@@ -224,38 +215,6 @@ class CareLocalSupabaseTest {
         assertEquals("airplane mode ${if (on) "on" else "off"}", !on, connectivity.activeNetwork != null)
     }
 
-    private fun tap(tag: String) {
-        awaitTag(tag)
-        compose.onNodeWithTag(tag).performScrollTo().performClick()
-    }
-
-    private fun type(tag: String, text: String) {
-        awaitTag(tag)
-        compose.onNodeWithTag(tag).performScrollTo().performTextClearance()
-        compose.onNodeWithTag(tag).performTextInput(text)
-    }
-
-    private fun awaitTag(tag: String, timeout: Long = 20_000) {
-        compose.waitUntil(timeout) { compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
-    }
-
-    private fun awaitNoTag(tag: String, timeout: Long = 20_000) {
-        compose.waitUntil(timeout) { compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isEmpty() }
-    }
-
-    private fun texts(tag: String, merged: Boolean): List<String> =
-        compose.onAllNodesWithTag(tag, useUnmergedTree = !merged).fetchSemanticsNodes().map { node ->
-            node.config.getOrNull(SemanticsProperties.Text)?.joinToString(" | ").orEmpty()
-        }
-
-    private fun awaitText(tag: String, expected: String, merged: Boolean = false, timeout: Long = 20_000) {
-        try {
-            compose.waitUntil(timeout) { texts(tag, merged).any { expected in it } }
-        } catch (e: androidx.compose.ui.test.ComposeTimeoutException) {
-            throw AssertionError("$tag: expected '$expected', found ${texts(tag, merged)}", e)
-        }
-    }
-
     private fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
 
     private fun JSONObject.live(table: String): List<JSONObject> = getJSONArray(table).objects().filter { it.isNull("deleted_at") }
@@ -270,12 +229,10 @@ class CareLocalSupabaseTest {
         return Triple(email, token, userIdOf(token))
     }
 
-    private fun setCare(type: String, interval: String, nextIn: String) {
-        tap("edit-care-$type")
-        type("schedule-interval", interval)
-        type("schedule-next-in", nextIn)
-        tap("save")
-        awaitText("detail-care-$type", "${interval}일마다")
+    private fun setCare(type: String, interval: Int, nextIn: Int) {
+        compose.tap("edit-care-$type")
+        compose.saveSchedule(interval, java.time.LocalDate.now().toEpochDay() + nextIn)
+        compose.awaitText("detail-care-interval-$type", "${interval}일마다", 20_000)
     }
 
     @Test
@@ -284,26 +241,19 @@ class CareLocalSupabaseTest {
 
         // Device X, the app: a plant with both schedules; the fertilizing due today is done from today's list.
         scenario = ActivityScenario.launch(MainActivity::class.java)
-        tap("open-account")
-        type("account-email-input", email)
-        type("account-password", password)
-        tap("sign-in")
-        awaitText("account-summary", "로그인: $email")
-        compose.waitUntil(20_000) { runBlocking { AccountPartitions(LeafdamEnvironment.database(context)).active() } == Partition.Account(userA) }
-        tap("add-plant")
-        type("plant-name", "몬스테라")
-        tap("save")
-        tap("plant-item-1")
-        setCare("fertilizing", "30", "0")
-        setCare("repotting", "365", "5")
-        tap("back")
-        tap("care-done-fertilizing-1")
-        awaitText("action-message", "비료를 완료했어요")
-        awaitNoTag("today-care-fertilizing-1")
-        tap("plant-item-1")
-        awaitText("care-history-0", "비료 완료")
+        compose.signInAs(email, password, userA)
+        compose.addPlant("몬스테라")
+        compose.openPlant(1)
+        setCare("fertilizing", 30, nextIn = 0)
+        setCare("repotting", 365, nextIn = 5)
+        compose.openTab(Tab.TODAY)
+        compose.tap("care-done-fertilizing-1")
+        compose.awaitText("snackbar", "비료를 완료했어요", 20_000)
+        compose.awaitGone("today-care-fertilizing-1", 20_000)
+        compose.openPlant(1)
+        compose.awaitText("care-history-0", "비료 완료", 20_000)
         listOf("sync-detail-plant", "sync-care-schedule-fertilizing", "sync-care-schedule-repotting", "sync-care-history-0")
-            .forEach { awaitNoTag(it, 60_000) }
+            .forEach { compose.awaitGone(it, 60_000) }
 
         // The server has one row in each new table; both schedules share the plant's id, as watering's does.
         val server = LocalSupabase.ownRows(token)
@@ -346,10 +296,10 @@ class CareLocalSupabaseTest {
         // X comes back to the screen: it reads the server and shows Y's cancel and the reopened fertilizing.
         scenario!!.moveToState(Lifecycle.State.CREATED)
         scenario!!.moveToState(Lifecycle.State.RESUMED)
-        awaitText("care-history-0", "취소됨", timeout = 60_000)
-        awaitText("detail-care-fertilizing", "다음 $today (오늘)")
-        tap("back")
-        awaitText("today-care-fertilizing-1", "오늘 비료", merged = true)
+        compose.awaitText("care-history-0", "취소됨", 60_000)
+        compose.awaitText("detail-care-fertilizing", "오늘 비료", 20_000)
+        compose.openTab(Tab.TODAY)
+        compose.awaitText("today-care-fertilizing-1", "오늘 비료", 20_000)
 
         // Y deletes the plant: one request carrying the care rows as children; the server deletes them together.
         runBlocking {
@@ -370,8 +320,11 @@ class CareLocalSupabaseTest {
         // X reconnects: the plant leaves its list with its care, and today's list is empty again.
         airplaneMode(true)
         airplaneMode(false)
-        awaitTag("plants-empty", 60_000)
-        awaitNoTag("today-care-fertilizing-1")
+        compose.openTab(Tab.PLANTS)
+        compose.awaitTag("plants-empty", 60_000)
+        compose.openTab(Tab.TODAY)
+        compose.awaitTag("today-empty", 20_000)
+        compose.awaitGone("today-care-fertilizing-1", 20_000)
         runBlocking { assertEquals(emptyList<Any>(), CareRepository(LeafdamEnvironment.database(context)).schedules()) }
 
         // Another account reads none of A's care rows.

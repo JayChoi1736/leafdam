@@ -1,15 +1,8 @@
 package app.leafdam
 
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
-import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextClearance
-import androidx.compose.ui.test.performTextInput
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
@@ -77,41 +70,12 @@ class AccountScreenTest {
         launch()
     }
 
-    private fun tap(tag: String) {
-        compose.onNodeWithTag(tag).performScrollTo().performClick()
-    }
-
-    private fun type(tag: String, text: String) {
-        compose.onNodeWithTag(tag).performScrollTo().performTextClearance()
-        compose.onNodeWithTag(tag).performTextInput(text)
-    }
-
-    private fun awaitTag(tag: String) {
-        compose.waitUntil(10_000) { compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
-    }
-
-    /** Waits until the account screen's message reads [expected]. */
-    private fun awaitMessage(expected: String) {
-        compose.waitUntil(10_000) {
-            compose.onAllNodesWithTag("account-message").fetchSemanticsNodes().any { node ->
-                node.config.getOrNull(SemanticsProperties.Text)?.joinToString("") == expected
-            }
-        }
-    }
-
-    private fun addPlant(name: String) {
-        awaitTag("add-plant")
-        tap("add-plant")
-        type("plant-name", name)
-        tap("save")
-        awaitTag("plant-item-1")
-    }
-
     @Test
     fun withoutServerSettingsThereIsNoAccountEntry() {
         LeafdamEnvironment.serverConfig = ServerConfig("", "")
         launch()
-        awaitTag("add-plant")
+        compose.openTab(Tab.SETTINGS)
+        compose.awaitTag("theme-mode")
         compose.onNodeWithTag("open-account").assertDoesNotExist()
     }
 
@@ -119,31 +83,32 @@ class AccountScreenTest {
     fun aFailedSignInOrSignUpKeepsLocalRecordsAndWhatWasTyped() {
         LeafdamEnvironment.serverConfig = unreachable
         launch()
-        addPlant("몬스테라")
-        compose.onNodeWithTag("open-account").assertTextEquals("로그인 · 가입")
-        tap("open-account")
+        compose.addPlant("몬스테라")
+        compose.awaitTag("plant-item-1")
+        compose.awaitSignedOut()
+        compose.openAccount()
 
-        type("account-email-input", "plant@leafdam")
-        type("account-password", "12345")
-        tap("sign-in")
+        compose.typeAccount("plant@leafdam", "12345")
+        compose.tap("sign-in")
         compose.onNodeWithTag("account-email-input-error").assertTextEquals(ERROR_EMAIL)
         compose.onNodeWithTag("account-password-error").assertTextEquals(ERROR_PASSWORD)
         compose.onNodeWithTag("account-message").assertDoesNotExist()
 
-        type("account-email-input", "plant@leafdam.test")
-        type("account-password", "123456")
-        tap("sign-in")
-        awaitMessage(authProblemMessage(AuthProblem.Network, "로그인"))
+        compose.typeAccount("plant@leafdam.test", "123456")
+        compose.tap("sign-in")
+        compose.awaitText("account-message", authProblemMessage(AuthProblem.Network, "로그인"))
         compose.onNodeWithTag("account-email-input").assertTextEquals("plant@leafdam.test")
 
-        tap("sign-up")
-        awaitMessage(authProblemMessage(AuthProblem.Network, "가입"))
+        compose.tap("sign-up")
+        compose.awaitText("account-message", authProblemMessage(AuthProblem.Network, "가입"))
 
-        tap("back")
-        compose.onNodeWithTag("plant-item-1").assertExists()
+        compose.tap("back")
+        compose.openTab(Tab.PLANTS)
+        compose.awaitTag("plant-item-1")
         restart()
-        awaitTag("plant-item-1")
-        compose.onNodeWithTag("open-account").assertTextEquals("로그인 · 가입")
+        compose.openTab(Tab.PLANTS)
+        compose.awaitTag("plant-item-1")
+        compose.awaitSignedOut()
         assertEquals(emptyList<String>(), File(context.filesDir, SECRET_STORE_DIR).list()?.toList().orEmpty())
     }
 
@@ -151,9 +116,8 @@ class AccountScreenTest {
     fun googleButtonNeedsAClientIdAndCancelingChangesNothing() {
         LeafdamEnvironment.serverConfig = unreachable
         launch()
-        awaitTag("open-account")
-        tap("open-account")
-        awaitTag("sign-in")
+        compose.openAccount()
+        compose.awaitTag("sign-in")
         compose.onNodeWithTag("google-sign-in").assertDoesNotExist()
 
         var asked = 0
@@ -165,10 +129,9 @@ class AccountScreenTest {
             })
         }
         restart()
-        awaitTag("open-account")
-        tap("open-account")
-        tap("google-sign-in")
-        awaitMessage(authProblemMessage(AuthProblem.GoogleCanceled, "Google 로그인"))
+        compose.openAccount()
+        compose.tap("google-sign-in")
+        compose.awaitText("account-message", authProblemMessage(AuthProblem.GoogleCanceled, "Google 로그인"))
         assertEquals(1, asked)
         compose.onNodeWithTag("sign-in").assertExists()
     }

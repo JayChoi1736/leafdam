@@ -2,9 +2,10 @@ package app.leafdam.ui
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlinx.datetime.LocalDate
 
 class InputsTest {
+    private val today = 20830L // 2027-01-12
+
     @Test
     fun plantNameIsRequiredAndBothFieldsAreTrimmed() {
         assertEquals(PlantInput.BlankName, parsePlantInput("", "거실"))
@@ -14,42 +15,42 @@ class InputsTest {
     }
 
     @Test
-    fun intervalMustBeAWholeNumberFromOneTo365() {
-        listOf("", " ", "0", "-1", "366", "abc", "1.5", "3일", "99999999999").forEach {
-            val result = parseScheduleInput(it, "0", hasSchedule = false)
-            assertEquals(null, result.input, "interval '$it'")
-            assertEquals(ERROR_INTERVAL, result.intervalError, "interval '$it'")
-            assertEquals(null, result.nextInError)
+    fun intervalMustBePickedFromOneTo365() {
+        listOf(null, 0, -1, 366).forEach {
+            assertEquals(ScheduleInputResult(null, ERROR_INTERVAL, null), checkSchedule(it, today, null, today), "interval $it")
         }
-        assertEquals(ScheduleInput(1, 0), parseScheduleInput("1", "0", hasSchedule = false).input)
-        assertEquals(ScheduleInput(365, 365), parseScheduleInput(" 365 ", "365", hasSchedule = false).input)
+        assertEquals(ScheduleInputResult(ScheduleInput(1, today), null, null), checkSchedule(1, today, null, today))
+        assertEquals(ScheduleInputResult(ScheduleInput(365, today), null, null), checkSchedule(365, today, null, today))
     }
 
     @Test
-    fun daysUntilNextIsRequiredForANewScheduleAndOptionalWhenEditing() {
-        val missing = parseScheduleInput("3", "", hasSchedule = false)
-        assertEquals(null, missing.input)
-        assertEquals(ERROR_NEXT_IN, missing.nextInError)
-        assertEquals(ScheduleInput(3, null), parseScheduleInput("3", " ", hasSchedule = true).input)
-        listOf("-1", "366", "x").forEach {
-            assertEquals(ERROR_NEXT_IN, parseScheduleInput("3", it, hasSchedule = true).nextInError, "next '$it'")
+    fun nextDayMustBePickedFromTodayTo365DaysOn() {
+        assertEquals(ScheduleInputResult(null, null, ERROR_NEXT_DAY), checkSchedule(3, null, null, today))
+        listOf(today - 1, today + 366).forEach {
+            assertEquals(ScheduleInputResult(null, null, ERROR_NEXT_DAY_RANGE), checkSchedule(3, it, null, today), "next $it")
         }
+        assertEquals(ScheduleInput(3, today), checkSchedule(3, today, null, today).input)
+        assertEquals(ScheduleInput(3, today + 365), checkSchedule(3, today + 365, null, today).input)
+    }
+
+    @Test
+    fun theSavedDayMayStayWhenOverdueAndNoOtherPastDayMay() {
+        val yesterday = today - 1
+        assertEquals(ScheduleInputResult(ScheduleInput(3, yesterday), null, null), checkSchedule(3, yesterday, yesterday, today))
+        assertEquals(ScheduleInputResult(null, null, ERROR_NEXT_DAY_RANGE), checkSchedule(3, yesterday, yesterday - 1, today))
+        assertEquals(ScheduleInput(3, today), checkSchedule(3, today, yesterday, today).input)
     }
 
     @Test
     fun bothErrorsAreReportedTogether() {
-        val result = parseScheduleInput("0", "-2", hasSchedule = false)
-        assertEquals(ScheduleInputResult(null, ERROR_INTERVAL, ERROR_NEXT_IN), result)
+        assertEquals(ScheduleInputResult(null, ERROR_INTERVAL, ERROR_NEXT_DAY), checkSchedule(null, null, null, today))
+        assertEquals(ScheduleInputResult(null, ERROR_INTERVAL, ERROR_NEXT_DAY_RANGE), checkSchedule(0, today - 2, null, today))
     }
 
     @Test
-    fun datesAreShownAsCalendarDatesWithARelativeLabel() {
-        val jan12 = LocalDate(2027, 1, 12).toEpochDays()
-        assertEquals("2027-01-12", formatEpochDay(jan12))
-        assertEquals("오늘", relativeDueLabel(jan12, jan12))
-        assertEquals("내일", relativeDueLabel(jan12 + 1, jan12))
-        assertEquals("3일 후", relativeDueLabel(jan12 + 3, jan12))
-        assertEquals("1일 지남", relativeDueLabel(jan12 - 1, jan12))
-        assertEquals("10일 지남", relativeDueLabel(jan12 - 10, jan12))
+    fun errorsSayWhatToPick() {
+        assertEquals("주기를 골라 주세요.", ERROR_INTERVAL)
+        assertEquals("다음 날짜를 골라 주세요.", ERROR_NEXT_DAY)
+        assertEquals("달력에서 날짜를 다시 골라 주세요.", ERROR_NEXT_DAY_RANGE)
     }
 }

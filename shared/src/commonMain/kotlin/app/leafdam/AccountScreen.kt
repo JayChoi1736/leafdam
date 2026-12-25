@@ -1,5 +1,6 @@
 package app.leafdam
 
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -10,7 +11,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import app.leafdam.auth.AccountState
 import app.leafdam.auth.Accounts
@@ -20,6 +23,22 @@ import app.leafdam.data.AccountExports
 import app.leafdam.data.AccountPartitions
 import app.leafdam.data.Partition
 import app.leafdam.data.UnsentChanges
+import app.leafdam.design.announced
+import app.leafdam.design.ActionButton
+import app.leafdam.design.AppCard
+import app.leafdam.design.AppText
+import app.leafdam.design.ButtonStyle
+import app.leafdam.design.LabeledField
+import app.leafdam.design.Lead
+import app.leafdam.design.LocalSnackbars
+import app.leafdam.design.MainActionBar
+import app.leafdam.design.Notice
+import app.leafdam.design.ScreenScaffold
+import app.leafdam.design.TextRole
+import app.leafdam.design.leaveGuard
+import app.leafdam.design.tagged
+import app.leafdam.resources.Res
+import app.leafdam.resources.leafdam_ic_info
 import app.leafdam.ui.ERROR_PASSWORD
 import app.leafdam.ui.MESSAGE_ACCOUNT_OFFLINE
 import app.leafdam.ui.MESSAGE_DELETED_FILES_LEFT
@@ -43,9 +62,11 @@ import app.leafdam.ui.unsentLeftMessage
 import app.leafdam.ui.unsentNotice
 import app.leafdam.ui.withdrawProblemMessage
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Keeps the active partition on the account state for as long as it is collected
@@ -109,7 +130,7 @@ suspend fun followAccounts(
 internal fun AccountScreen(
     accounts: Accounts?,
     google: GoogleIdTokens?,
-    navigator: Navigator,
+    navigator: ScreenNavigator,
     partitions: AccountPartitions,
     unsent: UnsentChanges,
     forgetDeleted: suspend (String) -> Boolean = { true },
@@ -117,10 +138,8 @@ internal fun AccountScreen(
     exportName: String = "",
 ) {
     if (accounts == null) {
-        ScreenColumn {
-            Title("계정")
-            AppText("서버 설정이 없어 계정 기능을 쓸 수 없어요. 이 기기의 기록은 계속 쓸 수 있어요.")
-            BackButton("목록으로", navigator, style = ButtonStyle.Filled)
+        ScreenScaffold("계정", onBack = navigator::back) {
+            AppCard { AppText("서버 설정이 없어 계정 기능을 쓸 수 없어요. 이 기기의 기록은 계속 쓸 수 있어요.") }
         }
         return
     }
@@ -129,8 +148,12 @@ internal fun AccountScreen(
     var password by remember { mutableStateOf("") } // never saved into instance state
     var emailError by rememberSaveable { mutableStateOf<String?>(null) }
     var passwordError by rememberSaveable { mutableStateOf<String?>(null) }
-    var message by rememberSaveable { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
+    var message by rememberSaveable(stateSaver = Answer.Saver) { mutableStateOf<Answer?>(null) }
+    var runningTag by remember { mutableStateOf<String?>(null) }
+    val busy = runningTag != null
+    val emailFocus = remember { FocusRequester() }
+    val passwordFocus = remember { FocusRequester() }
+    val snackbars = LocalSnackbars.current
     val scope = rememberCoroutineScope()
     val reauth = (state as? AccountState.ReauthRequired)?.account
     val signedIn = state as? AccountState.SignedIn
@@ -138,26 +161,37 @@ internal fun AccountScreen(
     var unsentWaiting by rememberSaveable(signedIn?.userId) { mutableStateOf<Int?>(null) }
     // The account deletion section is open.
     var withdrawing by rememberSaveable(signedIn?.userId) { mutableStateOf(false) }
+    var focusedOnOpen by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(state) {
+        if (focusedOnOpen || state == AccountState.Loading) return@LaunchedEffect
+        focusedOnOpen = true
+        when (state) {
+            AccountState.SignedOut -> emailFocus.requestFocus()
+            is AccountState.ReauthRequired -> passwordFocus.requestFocus()
+            else -> Unit
+        }
+    }
     LaunchedEffect(reauth) {
         if (reauth?.email != null) email = reauth.email
     }
 
-    /** Runs [block] once at a time and shows the message it returns. */
-    fun act(block: suspend () -> String?) {
-        if (busy) return // a second tap before the first request ends is dropped
-        busy = true
+    /** Runs [block] for the button [tag], once at a time, and shows the message it returns. */
+    fun act(tag: String, block: suspend () -> String?) {
+        if (runningTag != null) return
+        runningTag = tag
         message = null
         scope.launch {
-            message = block()
-            busy = false
+            message = block()?.let(::Answer)
+            runningTag = null
         }
     }
 
-    fun run(action: String, block: suspend () -> AuthOutcome) = act {
+    fun run(tag: String, action: String, block: suspend () -> AuthOutcome) = act(tag) {
         val outcome = block()
         if (outcome == AuthOutcome.SignedIn) {
             password = ""
-            if (navigator.current == Screen.Account) navigator.back()
+            snackbars.show("로그인했어요.", aboutRecords = false)
+            navigator.back()
         }
         when (outcome) {
             AuthOutcome.SignedIn -> null
@@ -168,64 +202,95 @@ internal fun AccountScreen(
         }
     }
 
-    fun submit(action: String, call: suspend (String, String) -> AuthOutcome) {
+    fun submit(tag: String, action: String, call: suspend (String, String) -> AuthOutcome) {
         val input = parseCredentials(email, password)
         emailError = input.emailError
         passwordError = input.passwordError
-        val checked = input.email ?: return
-        if (!input.valid) return
-        run(action) { call(checked, password) }
+        when {
+            input.email == null -> emailFocus.requestFocus()
+            !input.valid -> passwordFocus.requestFocus()
+            else -> run(tag, action) { call(input.email, password) }
+        }
     }
 
     // The account is read when the picker answers: whoever is signed in then is the one exported.
     val save = exports?.rememberSaver { uri ->
         val target = uri ?: return@rememberSaver
         val account = accounts.state.value as? AccountState.SignedIn ?: return@rememberSaver
-        act { exportMessage(exports.write(account.userId, target)) }
+        act("export") { exportMessage(exports.write(account.userId, target)) }
     }
 
     // As with the export, the account is read when the picker answers.
     val open = exports?.rememberOpener { uri ->
         val source = uri ?: return@rememberOpener
         val account = accounts.state.value as? AccountState.SignedIn ?: return@rememberOpener
-        act { restoreMessage(exports.restore(account.userId, source)) }
+        act("restore") { restoreMessage(exports.restore(account.userId, source)) }
     }
 
-    /** Hides the account's records first, then ends the session. */
-    suspend fun signOut(): String {
+    /** Hides the account's records first, then ends the session. Closing the screen must not stop it in between. */
+    suspend fun signOut(): String = withContext(NonCancellable) {
         partitions.show(Partition.Guest)
         password = ""
         unsentWaiting = null
         accounts.signOut(google)
-        return MESSAGE_SIGNED_OUT
+        MESSAGE_SIGNED_OUT
     }
 
-    ScreenColumn {
+    fun signIn() = submit("sign-in", "로그인") { address, secret -> accounts.signIn(address, secret) }
+
+    fun withdraw() {
+        if (password.length < MIN_PASSWORD_LENGTH) {
+            passwordError = ERROR_PASSWORD
+            passwordFocus.requestFocus()
+        } else {
+            act("withdraw-confirm") { withdrawMessage(accounts.withdraw(password, null), signedIn?.email).also { password = "" } }
+        }
+    }
+
+    val title = when (state) {
+        AccountState.Loading, is AccountState.SignedIn -> "계정"
+        is AccountState.Deleted -> "계정 삭제됨"
+        AccountState.SignedOut -> "로그인 · 가입"
+        is AccountState.ReauthRequired -> "다시 로그인"
+    }
+    // An export writes on after the screen is closed; every other request would stop halfway.
+    val leave = leaveGuard(changed = false, busy = busy && runningTag != "export", navigator::back)
+    // The button the password leads to; in the bar it stays above the keyboard.
+    val mainButton: (@Composable () -> Unit)? = when {
+        state == AccountState.SignedOut || reauth != null -> {
+            { AccountButton("로그인", "sign-in", runningTag, ButtonStyle.Filled) { signIn() } }
+        }
+        signedIn != null && withdrawing -> {
+            { AccountButton("비밀번호 확인 후 탈퇴", "withdraw-confirm", runningTag, ButtonStyle.Destructive) { withdraw() } }
+        }
+        else -> null
+    }
+    ScreenScaffold(
+        title,
+        onBack = leave,
+        loading = state == AccountState.Loading,
+        bottomBar = mainButton?.let { button -> { MainActionBar { button() } } },
+    ) {
         when (val current = state) {
-            AccountState.Loading -> Title("계정")
+            AccountState.Loading -> Unit
             is AccountState.SignedIn -> {
-                Title("계정")
-                AppText(current.email ?: "이메일 없는 계정", Modifier.testTag("account-email"))
-                if (current.offline) AppText(MESSAGE_ACCOUNT_OFFLINE, Modifier.testTag("account-offline"), TextRole.Supporting)
-                message?.let { AppText(it, Modifier.testTag("account-message")) }
+                Lead(current.email ?: "이메일 없는 계정", if (current.offline) null else "로그인되어 있어요", titleTag = "account-email")
+                if (current.offline) Notice(MESSAGE_ACCOUNT_OFFLINE, Res.drawable.leafdam_ic_info, textTag = "account-offline")
+                message?.let { AppCard(Modifier.showing(it)) { AppText(it.text, Modifier.announced().tagged("account-message")) } }
                 val waiting = unsentWaiting
                 if (withdrawing) {
                     WithdrawSection(
                         password = password,
                         passwordError = passwordError,
-                        busy = busy,
+                        passwordFocus = passwordFocus,
+                        runningTag = runningTag,
                         googleEnabled = google != null && accounts.config.googleEnabled,
                         onPassword = {
                             password = it
                             passwordError = null
                         },
-                        onPasswordConfirm = {
-                            passwordError = if (password.length >= MIN_PASSWORD_LENGTH) null else ERROR_PASSWORD
-                            if (passwordError == null) {
-                                act { withdrawMessage(accounts.withdraw(password, null), current.email).also { password = "" } }
-                            }
-                        },
-                        onGoogleConfirm = { act { withdrawMessage(accounts.withdraw(null, google), current.email) } },
+                        onPasswordConfirm = { withdraw() },
+                        onGoogleConfirm = { act("withdraw-google") { withdrawMessage(accounts.withdraw(null, google), current.email) } },
                         onCancel = {
                             withdrawing = false
                             password = ""
@@ -234,9 +299,22 @@ internal fun AccountScreen(
                         },
                     )
                 } else if (waiting == null) {
-                    Divider()
-                    ActionButton("로그아웃", "sign-out", enabled = !busy, divider = true) {
-                        act {
+                    if (save != null) {
+                        AppCard {
+                            AppText("기록 내보내기", role = TextRole.Title)
+                            AppText(NOTE_EXPORT, Modifier.tagged("export-note"), TextRole.Supporting)
+                            AccountButton("기록 내보내기", "export", runningTag, ButtonStyle.Filled) { save(exportName) }
+                        }
+                    }
+                    if (open != null) {
+                        AppCard {
+                            AppText("기록 복원", role = TextRole.Title)
+                            AppText(NOTE_RESTORE, Modifier.tagged("restore-note"), TextRole.Supporting)
+                            AccountButton("기록 복원", "restore", runningTag, ButtonStyle.Outlined) { open() }
+                        }
+                    }
+                    AccountButton("로그아웃", "sign-out", runningTag, ButtonStyle.Outlined) {
+                        act("sign-out") {
                             val count = unsentCount(unsent, current.userId)
                             if (count == 0) {
                                 signOut()
@@ -246,85 +324,89 @@ internal fun AccountScreen(
                             }
                         }
                     }
-                    if (save != null) {
-                        ActionButton("기록 내보내기", "export", enabled = !busy, style = ButtonStyle.Filled) { save(exportName) }
-                        AppText(NOTE_EXPORT, Modifier.testTag("export-note"), TextRole.Supporting)
-                    }
-                    if (open != null) {
-                        ActionButton("기록 복원", "restore", enabled = !busy, divider = true) { open() }
-                        AppText(NOTE_RESTORE, Modifier.testTag("restore-note"), TextRole.Supporting)
-                    }
-                    ActionButton("계정 탈퇴", "withdraw-open", enabled = !busy, style = ButtonStyle.Destructive) {
+                    AccountButton("계정 탈퇴", "withdraw-open", runningTag, ButtonStyle.Destructive) {
                         withdrawing = true
                         password = ""
                         message = null
                     }
                 } else {
-                    AppText(unsentNotice(waiting), Modifier.testTag("unsent-notice"))
-                    ActionButton("동기화 후 로그아웃", "sync-then-sign-out", enabled = !busy, style = ButtonStyle.Filled) {
-                        act {
-                            val left = sendForSignOut(unsent, current.userId, waiting)
-                            if (left == 0) {
-                                signOut()
-                            } else {
-                                unsentWaiting = left
-                                unsentLeftMessage(left)
+                    AppCard {
+                        AppText(unsentNotice(waiting), Modifier.tagged("unsent-notice"), TextRole.Title)
+                        AppText(NOTE_SIGN_OUT_ANYWAY, Modifier.tagged("sign-out-anyway-note"), TextRole.Supporting)
+                        AccountButton("동기화 후 로그아웃", "sync-then-sign-out", runningTag, ButtonStyle.Filled) {
+                            act("sync-then-sign-out") {
+                                val left = sendForSignOut(unsent, current.userId, waiting)
+                                if (left == 0) {
+                                    signOut()
+                                } else {
+                                    unsentWaiting = left
+                                    unsentLeftMessage(left)
+                                }
                             }
                         }
-                    }
-                    AppText(NOTE_SIGN_OUT_ANYWAY, Modifier.testTag("sign-out-anyway-note"), TextRole.Supporting)
-                    ActionButton("그래도 로그아웃", "sign-out-anyway", enabled = !busy) { act { signOut() } }
-                    ActionButton("로그아웃하지 않기", "sign-out-cancel", enabled = !busy) {
-                        unsentWaiting = null
-                        message = null
+                        AccountButton("그래도 로그아웃", "sign-out-anyway", runningTag, ButtonStyle.Outlined) { act("sign-out-anyway") { signOut() } }
+                        AccountButton("로그아웃하지 않기", "sign-out-cancel", runningTag, ButtonStyle.Text) {
+                            unsentWaiting = null
+                            message = null
+                        }
                     }
                 }
             }
             is AccountState.Deleted -> {
                 var filesLeft by remember(current.account.userId) { mutableStateOf(false) }
-                Title("계정 삭제됨")
-                AppText(deletedMessage(current.account), Modifier.testTag("account-deleted"))
-                if (filesLeft) AppText(MESSAGE_DELETED_FILES_LEFT, Modifier.testTag("deleted-files-left"), TextRole.Error)
-                ActionButton("확인", "deleted-ack", enabled = !busy, style = ButtonStyle.Filled) {
-                    act {
+                AppCard {
+                    AppText(deletedMessage(current.account), Modifier.tagged("account-deleted"))
+                    if (filesLeft) StatusLine(MESSAGE_DELETED_FILES_LEFT, "deleted-files-left", failed = true)
+                }
+                AccountButton("확인", "deleted-ack", runningTag, ButtonStyle.Filled) {
+                    act("deleted-ack") {
                         password = ""
                         filesLeft = !forgetDeleted(current.account.userId)
-                        if (!filesLeft && navigator.current == Screen.Account) navigator.back()
+                        if (!filesLeft) navigator.back()
                         null
                     }
                 }
             }
             AccountState.SignedOut, is AccountState.ReauthRequired -> {
-                Brand()
-                Title(if (reauth != null) "다시 로그인" else "로그인 · 가입")
-                reauth?.let { AppText(reauthMessage(it), Modifier.testTag("reauth-message"), TextRole.Error) }
-                LabeledField("이메일", email, "account-email-input", emailError, KeyboardType.Email) {
-                    email = it
-                    emailError = null
-                }
-                LabeledField("비밀번호 (6자 이상)", password, "account-password", passwordError, password = true) {
-                    password = it
-                    passwordError = null
-                }
-                message?.let { AppText(it, Modifier.testTag("account-message")) }
-                ActionButton("로그인", "sign-in", enabled = !busy, style = ButtonStyle.Filled) {
-                    submit("로그인") { address, secret -> accounts.signIn(address, secret) }
-                }
                 if (reauth == null) {
-                    ActionButton("이메일로 가입", "sign-up", enabled = !busy) {
-                        submit("가입") { address, secret -> accounts.signUp(address, secret) }
+                    Lead("어디서나 이어지는 기록", "로그인하면 다른 기기에서도 식물 기록을 볼 수 있어요.")
+                } else {
+                    Notice(reauthMessage(reauth), Res.drawable.leafdam_ic_info, textTag = "reauth-message", problem = true)
+                }
+                message?.let { AppCard(Modifier.showing(it)) { AppText(it.text, Modifier.announced().tagged("account-message")) } }
+                AppCard {
+                    LabeledField(
+                        "이메일", email, "account-email-input", emailError, placeholder = "name@example.com",
+                        keyboardType = KeyboardType.Email, imeAction = ImeAction.Next, onImeAction = { passwordFocus.requestFocus() },
+                        autofill = ContentType.EmailAddress, enabled = !busy, focus = emailFocus,
+                    ) {
+                        email = it
+                        emailError = null
+                    }
+                    LabeledField(
+                        "비밀번호", password, "account-password", passwordError, helper = "6자 이상이에요.", onImeAction = { signIn() },
+                        password = true, autofill = ContentType.Password, enabled = !busy, focus = passwordFocus,
+                    ) {
+                        password = it
+                        passwordError = null
+                    }
+                    if (reauth == null) {
+                        AccountButton("이메일로 가입", "sign-up", runningTag, ButtonStyle.Outlined) {
+                            submit("sign-up", "가입") { address, secret -> accounts.signUp(address, secret) }
+                        }
                     }
                 }
                 if (google != null && accounts.config.googleEnabled) {
-                    ActionButton("Google로 로그인", "google-sign-in", enabled = !busy) {
-                        run("Google 로그인") { accounts.signInWithGoogle(google) }
+                    AccountButton("Google로 로그인", "google-sign-in", runningTag, ButtonStyle.Outlined) {
+                        run("google-sign-in", "Google 로그인") { accounts.signInWithGoogle(google) }
                     }
                 }
                 if (reauth != null) {
                     // Hides the expired account's records without signing in; they stay on this device.
-                    AppText(NOTE_CONTINUE_SIGNED_OUT, Modifier.testTag("continue-signed-out-note"), TextRole.Supporting)
-                    ActionButton("로그인하지 않고 계속 쓰기", "forget-account", enabled = !busy) {
-                        act {
+                    AppText(NOTE_CONTINUE_SIGNED_OUT, Modifier.tagged("continue-signed-out-note"), TextRole.Supporting)
+                    AccountButton("로그인하지 않고 계속 쓰기", "forget-account", runningTag, ButtonStyle.Outlined) {
+                        act("forget-account") {
+                            password = ""
                             partitions.show(Partition.Guest)
                             accounts.forgetExpiredAccount()
                             null
@@ -333,8 +415,13 @@ internal fun AccountScreen(
                 }
             }
         }
-        BackButton("목록으로", navigator, style = if (state == AccountState.Loading) ButtonStyle.Filled else ButtonStyle.Text)
     }
+}
+
+/** A button of the account screen: it turns while its own request runs and waits for any other. */
+@Composable
+private fun AccountButton(text: String, tag: String, runningTag: String?, style: ButtonStyle, onClick: () -> Unit) {
+    ActionButton(text, tag, Modifier.fillMaxWidth(), style, enabled = runningTag == null, busy = runningTag == tag, onClick = onClick)
 }
 
 /** A count that cannot be read is not zero: the question is asked with an unknown count of at least one. */
@@ -348,28 +435,32 @@ private suspend fun unsentCount(unsent: UnsentChanges, userId: String): Int = tr
 
 /**
  * "계정 탈퇴" (docs/withdrawal.md): what is deleted and that it cannot be undone, then the
- * re-authentication that deletes the account: the password again, or the Google account.
+ * re-authentication that deletes the account: the password again, or the Google account. The button
+ * that goes with the password is in the screen's bar.
  */
 @Composable
 private fun WithdrawSection(
     password: String,
     passwordError: String?,
-    busy: Boolean,
+    passwordFocus: FocusRequester,
+    runningTag: String?,
     googleEnabled: Boolean,
     onPassword: (String) -> Unit,
     onPasswordConfirm: () -> Unit,
     onGoogleConfirm: () -> Unit,
     onCancel: () -> Unit,
 ) {
-    AppText("계정 탈퇴", Modifier.testTag("withdraw-title"))
-    AppText(WITHDRAW_WARNING, Modifier.testTag("withdraw-warning"), TextRole.Error)
-    AppText(if (googleEnabled) WITHDRAW_REAUTH_GOOGLE else WITHDRAW_REAUTH, Modifier.testTag("withdraw-reauth"), TextRole.Supporting)
-    LabeledField("비밀번호", password, "withdraw-password", passwordError, password = true, onValueChange = onPassword)
-    ActionButton("비밀번호 확인 후 탈퇴", "withdraw-confirm", enabled = !busy, style = ButtonStyle.Destructive, onClick = onPasswordConfirm)
-    if (googleEnabled) {
-        ActionButton("Google 계정 확인 후 탈퇴", "withdraw-google", enabled = !busy, style = ButtonStyle.Destructive, onClick = onGoogleConfirm)
+    AppCard {
+        AppText("계정 탈퇴", Modifier.tagged("withdraw-title"), TextRole.Title)
+        AppText(WITHDRAW_WARNING, Modifier.tagged("withdraw-warning"), TextRole.Error)
+        AppText(if (googleEnabled) WITHDRAW_REAUTH_GOOGLE else WITHDRAW_REAUTH, Modifier.tagged("withdraw-reauth"), TextRole.Supporting)
+        LabeledField(
+            "비밀번호", password, "withdraw-password", passwordError, onImeAction = onPasswordConfirm, password = true,
+            autofill = ContentType.Password, enabled = runningTag == null, focus = passwordFocus, onValueChange = onPassword,
+        )
+        if (googleEnabled) AccountButton("Google 계정 확인 후 탈퇴", "withdraw-google", runningTag, ButtonStyle.Destructive, onGoogleConfirm)
+        AccountButton("탈퇴하지 않기", "withdraw-cancel", runningTag, ButtonStyle.Filled, onCancel)
     }
-    ActionButton("탈퇴하지 않기", "withdraw-cancel", enabled = !busy, style = ButtonStyle.Filled, onClick = onCancel)
 }
 
 /** What the account screen says after [Accounts.withdraw]; nothing once the account is deleted (the screen shows that). */
