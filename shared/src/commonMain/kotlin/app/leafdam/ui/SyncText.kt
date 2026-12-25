@@ -41,6 +41,9 @@ fun photoSyncLabel(status: PhotoSyncStatus): String = when (status.state) {
     }
 }
 
+/** Under a photo the server has. A photo kept only on this device says nothing. */
+const val MARK_PHOTO_UPLOADED = "사진 업로드됨"
+
 /** Whether the user can ask for another try now: after a failure or a refusal, not while it waits or conflicts. */
 fun photoRetryable(status: PhotoSyncStatus): Boolean = status.state == SyncState.FAILED || status.state == SyncState.REJECTED
 

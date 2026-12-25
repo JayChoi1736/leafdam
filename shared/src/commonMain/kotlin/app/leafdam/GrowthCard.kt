@@ -44,9 +44,11 @@ import app.leafdam.design.photoState
 import app.leafdam.design.spokenAs
 import app.leafdam.design.tagged
 import app.leafdam.resources.Res
+import app.leafdam.resources.leafdam_ic_check
 import app.leafdam.resources.leafdam_ic_edit
 import app.leafdam.resources.leafdam_ic_photo
 import app.leafdam.ui.MARK_CHANGED
+import app.leafdam.ui.MARK_PHOTO_UPLOADED
 import app.leafdam.ui.MESSAGE_PHOTO_MISSING
 import app.leafdam.ui.MESSAGE_PHOTO_NOT_FETCHED
 import app.leafdam.ui.dateText
@@ -79,6 +81,7 @@ internal fun GrowthCard(cards: GrowthCards, record: GrowthRecord, index: Int, la
     val photo = record.photo
     val state = photo?.let { photoState(photos, it.id, refreshKey, if (large) PHOTO_SIDE else TILE_SIDE) }
     val upload = photo?.let { sync.photo(it.id) }
+    val onServer = photo != null && sync.photoOnServer(photo.id)
     AppCard(modifier, "growth-$index", { navigator.open(Screen.EditGrowth(plant.id, record.id)) }, "성장 기록 바꾸기") {
         if (state != null && large) PhotoButton(record, state, index, Modifier.fillMaxWidth().aspectRatio(4f / 3f))
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(Spacing.md)) {
@@ -92,13 +95,13 @@ internal fun GrowthCard(cards: GrowthCards, record: GrowthRecord, index: Int, la
                     AppIcon(Res.drawable.leafdam_ic_edit, tint = LocalSupportingColor.current, size = 20.dp)
                 }
                 if (record.memo.isNotEmpty()) AppText(record.memo)
-                if (photo != null && state == PhotoState.Missing) {
-                    val onServer = sync.photoOnServer(photo.id)
+                if (state == PhotoState.Missing) {
                     StatusLine(if (onServer) MESSAGE_PHOTO_NOT_FETCHED else MESSAGE_PHOTO_MISSING, "growth-photo-$index-missing", failed = !onServer)
                 }
             }
         }
         if (upload != null) StatusLine(photoSyncLabel(upload), "photo-sync-$index", failed = upload.state != SyncState.WAITING)
+        if (onServer && state != PhotoState.Missing) UploadedLine("photo-uploaded-$index")
         SyncLine(sync.growthRecord(record.id), "sync-growth-$index")
         if (photo != null && upload != null && photoRetryable(upload)) RetryPhoto(photo.id, "retry-photo-$index")
     }
@@ -118,6 +121,12 @@ private fun GrowthCards.PhotoButton(record: GrowthRecord, state: PhotoState, ind
         PhotoImage(state, photoDescription(plant, record, today), Modifier.matchParentSize())
         if (state == PhotoState.Missing) AppIcon(Res.drawable.leafdam_ic_photo, tint = colors.onSurfaceVariant, size = 32.dp)
     }
+}
+
+@Composable
+private fun UploadedLine(tag: String) = Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs), verticalAlignment = Alignment.CenterVertically) {
+    AppIcon(Res.drawable.leafdam_ic_check, tint = MaterialTheme.colorScheme.primary, size = 18.dp)
+    AppText(MARK_PHOTO_UPLOADED, Modifier.tagged(tag), TextRole.Supporting)
 }
 
 /** Another try for one photo. Its state changes to waiting at once, which takes the button away. */
