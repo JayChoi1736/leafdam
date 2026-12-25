@@ -2,6 +2,8 @@ package app.leafdam.data
 
 import app.leafdam.auth.AccountState
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
@@ -100,6 +102,8 @@ class AccountPartitions(private val database: LeafdamDatabase) {
     private fun ActiveAccountEntity?.toPartition(): Partition = this?.userId?.let { Partition.Account(it) } ?: Partition.Guest
 }
 
+private val NO_PHOTO: StateFlow<String?> = MutableStateFlow(null)
+
 /**
  * Changes of one account saved on this device that the server has not confirmed yet (CF-5).
  * [ChangeQueue] implements it; [None] answers 0 when no server is configured.
@@ -117,6 +121,9 @@ interface UnsentChanges {
 
     /** The user asks to upload photo [photoId] again now, after it failed or the server refused it. */
     suspend fun retryPhoto(photoId: String) {}
+
+    /** The photo on its way to the server right now, by local id; null while none is. */
+    val sendingPhoto: StateFlow<String?> get() = NO_PHOTO
 
     companion object {
         val None: UnsentChanges = object : UnsentChanges {

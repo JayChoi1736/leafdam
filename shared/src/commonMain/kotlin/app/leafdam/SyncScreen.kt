@@ -1,5 +1,7 @@
 package app.leafdam
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
@@ -9,10 +11,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import app.leafdam.auth.AccountState
 import app.leafdam.auth.Accounts
+import app.leafdam.data.DeleteConflictKind
 import app.leafdam.data.DeleteConflicts
 import app.leafdam.data.GrowthPhotos
 import app.leafdam.data.GrowthRepository
@@ -23,17 +28,20 @@ import app.leafdam.data.SyncStatuses
 import app.leafdam.data.SyncTable
 import app.leafdam.data.UnsentChanges
 import app.leafdam.design.ActionButton
+import app.leafdam.design.AppText
 import app.leafdam.design.Artwork
 import app.leafdam.design.ButtonStyle
 import app.leafdam.design.EmptyState
 import app.leafdam.design.Hairline
 import app.leafdam.design.HeroCard
-import app.leafdam.design.Lead
 import app.leafdam.design.MenuRow
 import app.leafdam.design.Notice
 import app.leafdam.design.PlantPicture
 import app.leafdam.design.ScreenScaffold
 import app.leafdam.design.SectionHead
+import app.leafdam.design.Spacing
+import app.leafdam.design.TextRole
+import app.leafdam.design.tagged
 import app.leafdam.resources.Res
 import app.leafdam.resources.leafdam_ic_offline
 import app.leafdam.resources.leafdam_scene_all_done
@@ -47,9 +55,17 @@ import kotlinx.coroutines.flow.conflate
 
 /**
  * A plant with something only the user can settle: [conflicts] to pick (CF-1 to CF-3), and [stuck]
- * records and photos, of the tables [stuckIn], that the server did not take.
+ * records and photos, of the tables [stuckIn], that the server did not take. [revivable]: the
+ * account deleted the plant, and the user may bring it back.
  */
-internal data class PlantCheck(val plantId: Long, val name: String, val conflicts: Int, val stuck: Int, val stuckIn: Set<SyncTable>) {
+internal data class PlantCheck(
+    val plantId: Long,
+    val name: String,
+    val conflicts: Int,
+    val stuck: Int,
+    val stuckIn: Set<SyncTable>,
+    val revivable: Boolean = false,
+) {
     /** Where to pick, or where the reason stands: with the plant and its schedules, else in its history. */
     val opens: Screen
         get() = when {
@@ -80,8 +96,10 @@ internal class SyncOverviews(
         val waiting = plants.getAll().map {
             // A rejected record outranks a conflict in the plant's state, so both may hold one to pick.
             val asks = sync.anyOfPlant(it.id).let { state -> state == SyncState.CONFLICT || state == SyncState.REJECTED }
-            val picks = if (asks) conflicts.forPlant(it.id).size + deletes.forPlant(it.id).size else 0
-            PlantCheck(it.id, it.name, picks, sync.stuckOfPlant(it.id), sync.stuckTablesOfPlant(it.id))
+            val deletions = if (asks) deletes.forPlant(it.id) else emptyList()
+            val picks = if (asks) conflicts.forPlant(it.id).size + deletions.size else 0
+            val revivable = deletions.any { deletion -> deletion.kind == DeleteConflictKind.CHANGED_DELETED_PLANT }
+            PlantCheck(it.id, it.name, picks, sync.stuckOfPlant(it.id), sync.stuckTablesOfPlant(it.id), revivable)
         }
         val deleted = deletes.deletedPlants().map { PlantCheck(it.plantId, it.plantName, conflicts = 1, stuck = 0, stuckIn = emptySet()) }
         return SyncOverview(count(userId), (waiting + deleted).filter { it.conflicts + it.stuck > 0 })
@@ -157,8 +175,8 @@ internal fun SyncScreen(
         AccountState.Loading -> ScreenScaffold("동기화", navigator::back, loading = true) {}
         is AccountState.SignedIn -> {
             val covers = produceState<Map<Long, String>?>(null, growth, refreshKey) { value = growth.covers() }.value
-            SyncPage(syncOverview(overviews, current.userId, sync).takeIf { covers != null }, current.offline, navigator) { plantId ->
-                PlantPicture(plantId, covers?.get(plantId), photos, refreshKey, Modifier.size(56.dp))
+            SyncPage(syncOverview(overviews, current.userId, sync).takeIf { covers != null }, current.offline, navigator) { plant ->
+                PlantPicture(plant.name, covers?.get(plant.plantId), photos, refreshKey, Modifier.size(56.dp))
             }
         }
         is AccountState.ReauthRequired ->
@@ -177,7 +195,7 @@ internal fun AccountNeeded(bar: String, title: String, text: String, action: Str
 }
 
 @Composable
-private fun SyncPage(overview: SyncOverview?, offline: Boolean, navigator: ScreenNavigator, picture: @Composable (plantId: Long) -> Unit) =
+private fun SyncPage(overview: SyncOverview?, offline: Boolean, navigator: ScreenNavigator, picture: @Composable (PlantCheck) -> Unit) =
     ScreenScaffold("동기화", navigator::back, loading = overview == null) {
         if (overview == null) return@ScreenScaffold
         val (title, text) = syncSummary(overview)
@@ -185,7 +203,10 @@ private fun SyncPage(overview: SyncOverview?, offline: Boolean, navigator: Scree
         HeroCard {
             val scene = if (overview.unsent == 0) Res.drawable.leafdam_scene_all_done else Res.drawable.leafdam_scene_problem
             Artwork(scene, Modifier.fillMaxWidth().height(140.dp))
-            Lead(title, text, titleTag = "sync-state", supportingTag = "sync-state-text")
+            Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(Spacing.xs), Alignment.CenterHorizontally) {
+                AppText(title, Modifier.tagged("sync-state"), TextRole.Section, align = TextAlign.Center)
+                AppText(text, Modifier.tagged("sync-state-text"), TextRole.Supporting, align = TextAlign.Center)
+            }
         }
         if (overview.checks.isEmpty()) return@ScreenScaffold
         SectionHead("확인할 식물")
@@ -193,7 +214,7 @@ private fun SyncPage(overview: SyncOverview?, offline: Boolean, navigator: Scree
             overview.checks.forEachIndexed { index, check ->
                 if (index > 0) Hairline()
                 MenuRow(
-                    { picture(check.plantId) },
+                    { picture(check) },
                     check.name,
                     "sync-check-${check.plantId}",
                     if (check.conflicts > 0) "확인이 필요한 기록 ${check.conflicts}건" else "보내지 못한 기록 ${check.stuck}건",

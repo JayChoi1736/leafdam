@@ -109,5 +109,18 @@ class DaysTest {
         assertEquals("주기를 골라 주세요.", intervalSummary(null, today, today))
         assertEquals("7일마다", intervalSummary(7, null, today))
         assertEquals("7일마다 · 다음은 1월 12일 (화)", intervalSummary(7, today, today))
+        assertEquals("2년(730일)마다 · 다음은 1월 12일 (화)", intervalSummary(730, today, today, inYears = true))
+    }
+
+    @Test
+    fun wholeYearsAreYearsOnlyWhereTheyAreCountedSo() {
+        assertEquals(listOf("180일", "1년", "400일", "2년", "3년"), listOf(180, 365, 400, 730, 1095).map { intervalName(it, inYears = true) })
+        assertEquals("365일", intervalName(365, inYears = false))
+    }
+
+    @Test
+    fun aCalendarSaysWhichDaysItOffers() {
+        assertEquals("오늘부터 날짜를 고를 수 있어요", rangeHint(nextCareDays(today, 365), today))
+        assertEquals("오늘까지 날짜를 고를 수 있어요", rangeHint(growthDays(today), today))
     }
 }

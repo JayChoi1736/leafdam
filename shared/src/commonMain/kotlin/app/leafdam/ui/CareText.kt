@@ -14,18 +14,13 @@ fun careLabel(type: CareType): String = when (type) {
 
 /** Shown after the user marked [plantName]'s [type] done on 오늘. */
 fun careCloseMessage(plantName: String, type: CareType, result: CareCloseResult, today: Today): String = when (result) {
-    is CareCloseResult.Closed ->
-        "${careDoneText(plantName, type)} 다음 ${careLabel(type)} 예정일은 ${dateText(result.nextDueEpochDay, today.epochDay)}이에요."
+    is CareCloseResult.Closed -> "${shortName(plantName)} ${careLabel(type)} 완료 · 다음 ${dateText(result.nextDueEpochDay, today.epochDay)}"
     CareCloseResult.AlreadyClosed -> MESSAGE_ALREADY_CLOSED
     CareCloseResult.NotDueYet ->
         "아직 ${if (type == CareType.FERTILIZING) "비료 줄" else "분갈이할"} 날이 아니에요. 목록을 다시 불러왔어요."
     CareCloseResult.NoSchedule -> "${careLabel(type)} 일정이 없어 기록하지 않았어요."
 }
 
-private fun careDoneText(plantName: String, type: CareType): String = when (type) {
-    CareType.FERTILIZING -> "${plantName}에 비료를 줬어요."
-    CareType.REPOTTING -> "$plantName${objectParticle(plantName)} 분갈이했어요."
-}
 
 /** Asked before the latest completion is taken back; [currentDue] is the schedule's due date now. */
 fun careCancelQuestion(completion: CareCompletion, currentDue: Long, today: Today): String {
@@ -38,5 +33,5 @@ fun careCancelQuestion(completion: CareCompletion, currentDue: Long, today: Toda
 fun careSameDayNotice(day: CareSameDay, today: Today): String = repeatedText(day.epochDay, careLabel(day.type), day.completions.size, today)
 
 /** CF-4: asked before "하나 지우기" deletes the day's latest completion of that type. */
-fun careSameDayDeleteQuestion(day: CareSameDay, today: Today): String =
-    deleteRepeatText(day.epochDay, day.repeat.occurredAtEpochMillis, careLabel(day.type), today)
+fun careSameDayDeleteQuestion(day: CareSameDay, today: Today, onlyHere: Boolean): String =
+    deleteRepeatText(day.epochDay, day.repeat.occurredAtEpochMillis, careLabel(day.type), today, onlyHere)

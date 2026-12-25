@@ -36,7 +36,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
@@ -52,6 +54,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import app.leafdam.resources.Res
 import app.leafdam.resources.leafdam_ic_close
@@ -61,12 +65,14 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.takeWhile
 
+
 /**
  * A text field under its [label]. [error] is shown below it and read with it. The keyboard's action
  * key runs [onImeAction]; without one, "next" moves to the field below and "done" closes the keyboard.
  *
  * A one-line field has a button that empties it, a [password] one that shows what was typed.
- * [autofill] tells password managers what belongs here.
+ * [autofill] tells password managers what belongs here. [counter] says how full the field is. After
+ * a rotation or a change of theme the field in use has the cursor again.
  */
 @Composable
 internal fun LabeledField(
@@ -76,6 +82,7 @@ internal fun LabeledField(
     error: String?,
     placeholder: String = "",
     helper: String? = null,
+    counter: String? = null,
     keyboardType: KeyboardType = KeyboardType.Text,
     imeAction: ImeAction = ImeAction.Done,
     onImeAction: (() -> Unit)? = null,
@@ -90,6 +97,9 @@ internal fun LabeledField(
     val shape = MaterialTheme.shapes.small
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
+    var inUse by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) { if (inUse) focus.requestFocus() }
+    LaunchedEffect(focused) { inUse = focused }
     var shown by remember { mutableStateOf(false) }
     // The cursor starts at the end of what is already there. The caller's text wins over what was typed last.
     var typed by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
@@ -106,12 +116,18 @@ internal fun LabeledField(
     // Not when the window comes back from a sheet or the photo picker, nor when the screen changes the text
     // itself, as after a refused password: what was chosen or answered is what to look at then.
     val text = remember { BringIntoViewRequester() }
+    val count = remember { BringIntoViewRequester() }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     val density = LocalDensity.current
     val keyboard = WindowInsets.ime
     val window = LocalWindowInfo.current
+
+    var followed by remember { mutableIntStateOf(0) }
     LaunchedEffect(focused, edits) {
         if (!focused) return@LaunchedEffect
+        val edited = edits != followed
+        followed = edits
+        if (!edited && error != null) return@LaunchedEffect // the error below is what to look at then
         var highest = -1
         snapshotFlow { if (window.isWindowFocused) keyboard.getBottom(density) else null }.takeWhile { it != null }.collectLatest { height ->
             if (height == null || height <= highest) return@collectLatest
@@ -120,6 +136,8 @@ internal fun LabeledField(
             val shown = layout ?: return@collectLatest
             val cursor = typed.selection.end.coerceAtMost(shown.layoutInput.text.length)
             text.bringIntoView(shown.getCursorRect(cursor).inflate(with(density) { Spacing.md.toPx() }))
+            // On the last line the count comes along. It asks for itself: the field cuts off what reaches out of it.
+            if (shown.getLineForOffset(cursor) == shown.lineCount - 1) count.bringIntoView()
         }
     }
     val (borderWidth, borderColor) = when {
@@ -129,7 +147,7 @@ internal fun LabeledField(
     }
     val plainText = keyboardType == KeyboardType.Text && !password
     val action: (KeyboardActionScope.() -> Unit)? = onImeAction?.let { run -> { run() } }
-    Column(Modifier.fillMaxWidth().scrolledTo(error.takeIf { focused }, followKeyboard = true), Arrangement.spacedBy(6.dp)) {
+    Column(Modifier.fillMaxWidth().scrolledTo(error.takeIf { focused }, followKeyboard = true, toLowerEdge = true), Arrangement.spacedBy(6.dp)) {
         AppText(label, role = TextRole.Strong)
         BasicTextField(
             value = current,
@@ -184,6 +202,7 @@ internal fun LabeledField(
                 }
             },
         )
+        if (counter != null) AppText(counter, Modifier.fillMaxWidth().bringIntoViewRequester(count).testTag("$tag-count"), TextRole.Supporting, align = TextAlign.End)
         if (error != null) {
             AppText(error, Modifier.testTag("$tag-error").announced(), TextRole.Error)
         } else if (helper != null) {
@@ -196,10 +215,12 @@ internal fun LabeledField(
  * Scrolls to what carries it when [news] appears or changes: an answer must not wait above the
  * screen, nor an error behind the keyboard. With [followKeyboard] it does so again each time the
  * keyboard moves; only for the field in use, or it would pull the page away from that field.
+ * [toLowerEdge] is for what may be taller than the screen and has the news at its end.
  */
 @Composable
-internal fun Modifier.scrolledTo(news: Any?, followKeyboard: Boolean = false): Modifier {
+internal fun Modifier.scrolledTo(news: Any?, followKeyboard: Boolean = false, toLowerEdge: Boolean = false): Modifier {
     val view = remember { BringIntoViewRequester() }
+    var size by remember { mutableStateOf(IntSize.Zero) }
     val keyboard = WindowInsets.ime
     val density = LocalDensity.current
     LaunchedEffect(news) {
@@ -207,10 +228,16 @@ internal fun Modifier.scrolledTo(news: Any?, followKeyboard: Boolean = false): M
         val heights = snapshotFlow { keyboard.getBottom(density) }
         (if (followKeyboard) heights else heights.take(1)).collectLatest {
             withFrameNanos {} // until it is laid out
-            view.bringIntoView()
+            view.bringIntoView(
+                if (toLowerEdge) {
+                    with(density) { Rect(0f, (size.height - 120.dp.toPx()).coerceAtLeast(0f), size.width.toFloat(), size.height + Spacing.lg.toPx()) }
+                } else {
+                    null
+                },
+            )
         }
     }
-    return bringIntoViewRequester(view)
+    return onSizeChanged { size = it }.bringIntoViewRequester(view)
 }
 
 /** Puts the cursor into the screen's first field when the screen opens, once; not again after a rotation. */

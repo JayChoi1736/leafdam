@@ -41,7 +41,15 @@ class Change(from: String, to: String) {
     val spoken = "이전 $from, 변경 후 $to"
 }
 
-fun intervalChange(s: CycleSuggestion): Change = Change("${s.fromIntervalDays}일마다", "${s.intervalDays}일마다")
+private fun intervalOf(kind: ScheduleKind, days: Int) = intervalName(days, inYears = kind == ScheduleKind.REPOTTING)
+
+/** "7일마다", for repotting also "2년마다". */
+fun every(kind: ScheduleKind, intervalDays: Int): String = "${intervalOf(kind, intervalDays)}마다"
+
+/** The interval [s] leads to, as in "10일로 늘려 보세요" and "3년으로 늘려 보세요". */
+private fun toInterval(s: CycleSuggestion): String = intervalOf(s.kind, s.intervalDays).let { it + if (it.endsWith("년")) "으로" else "로" }
+
+fun intervalChange(s: CycleSuggestion): Change = Change(every(s.kind, s.fromIntervalDays), every(s.kind, s.intervalDays))
 
 fun nextDueChange(s: CycleSuggestion, todayEpochDay: Long): Change =
     Change(dayLabel(s.fromNextDueEpochDay, todayEpochDay), dayLabel(s.nextDueEpochDay, todayEpochDay))
@@ -61,7 +69,7 @@ fun suggestionReason(s: CycleSuggestion): String = when (val basis = s.basis) {
     is SuggestionBasis.LateCompletions ->
         "최근 ${scheduleKindLabel(s.kind)} 기록 세 번 사이의 간격은 ${basis.gaps[0]}일과 ${basis.gaps[1]}일이었어요. " +
             "둘 다 정해 둔 ${s.fromIntervalDays}일보다 ${basis.longerBy}일 이상 길어요. " +
-            "실제로 돌보는 간격에 맞춰 ${s.intervalDays}일로 늘려 보세요."
+            "실제로 돌보는 간격에 맞춰 ${toInterval(s)} 늘려 보세요."
     SuggestionBasis.WinterFertilizing ->
         "겨울(12~2월)에는 식물이 천천히 자라요. 지금보다 비료를 덜 주도록 간격을 ${s.intervalDays}일로 늘려 보세요. " +
             "봄이 되면 비료 일정에서 다시 줄일 수 있어요."
@@ -71,7 +79,7 @@ fun suggestionReason(s: CycleSuggestion): String = when (val basis = s.basis) {
 
 /** Shown after [s] was applied. */
 fun suggestionAppliedMessage(s: CycleSuggestion, todayEpochDay: Long): String =
-    "${scheduleKindLabel(s.kind)} 간격을 ${s.intervalDays}일로 바꿨어요. 다음 예정일은 ${dateText(s.nextDueEpochDay, todayEpochDay)}이에요."
+    "${scheduleKindLabel(s.kind)} 간격을 ${toInterval(s)} 바꿨어요. 다음 예정일은 ${dateText(s.nextDueEpochDay, todayEpochDay)}이에요."
 
 /** Shown after the user kept the [kind] schedule as it is; nothing was saved. */
 fun suggestionKeptMessage(kind: ScheduleKind): String = "${scheduleKindLabel(kind)} 일정은 그대로 뒀어요."
@@ -81,6 +89,6 @@ fun suggestionStaleTitle(kind: ScheduleKind): String = "${scheduleKindLabel(kind
 
 const val SUGGESTION_STALE = "제안은 적용하지 않았어요. 지금 일정을 확인해 주세요."
 
-/** A schedule once every suggestion is answered: "물주기는 10일마다 · 다음은 1월 15일 (금)". */
+/** A schedule once every suggestion is answered, beside its name: "10일마다 · 1월 15일 (금)". */
 fun scheduleNow(kind: ScheduleKind, intervalDays: Int, nextDueEpochDay: Long, todayEpochDay: Long): String =
-    "${scheduleKindLabel(kind)}는 ${intervalSummary(intervalDays, nextDueEpochDay, todayEpochDay)}"
+    "${every(kind, intervalDays)} · ${dayLabel(nextDueEpochDay, todayEpochDay)}"

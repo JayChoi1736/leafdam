@@ -153,20 +153,20 @@ class AppShellTest {
         compose.tap("day-${TODAY + 3}")
         compose.systemBack()
         compose.awaitGone("calendar")
-        assertEquals(listOf("1월 12일 (화)", "오늘"), compose.textsOf("schedule-next-day"))
+        compose.awaitDay("schedule-next-day", "1월 12일 화요일, 오늘")
         assertFalse(compose.isShown("schedule-keep-day"))
 
         compose.pickDay("schedule-next-day", TODAY + 3)
-        assertEquals(listOf("1월 15일 (금)", "3일 뒤"), compose.textsOf("schedule-next-day"))
+        compose.awaitDay("schedule-next-day", "1월 15일 금요일, 3일 뒤")
         scenario!!.recreate()
         compose.awaitTag("schedule-keep-day")
-        assertEquals(listOf("1월 15일 (금)", "3일 뒤"), compose.textsOf("schedule-next-day"))
+        compose.awaitDay("schedule-next-day", "1월 15일 금요일, 3일 뒤")
 
         compose.systemBack()
         compose.awaitTag("leave-question")
         compose.systemBack() // answers like "계속 편집"
         compose.awaitGone("leave-question")
-        assertEquals(listOf("1월 15일 (금)", "3일 뒤"), compose.textsOf("schedule-next-day"))
+        compose.awaitDay("schedule-next-day", "1월 15일 금요일, 3일 뒤")
         compose.tap("sheet-close")
         compose.tap("leave-discard")
         compose.awaitGone("schedule")
@@ -182,14 +182,14 @@ class AppShellTest {
         compose.tap("done-1")
         compose.awaitGone("today-item-1")
         scenario!!.recreate()
-        compose.awaitText("snackbar", "식물 1에 물을 줬어요. 다음 물주기는 1월 15일이에요.")
+        compose.awaitText("snackbar", "식물 1 물주기 완료 · 다음 1월 15일")
         compose.tap("snackbar-action")
         compose.awaitText("snackbar", MESSAGE_UNDONE)
         compose.awaitTag("today-item-1")
         compose.openPlant(1)
         compose.node("detail-next-due").assertTextEquals("오늘 물주기")
         compose.openHistory()
-        compose.node("history-0").assertTextEquals("1월 12일 (화)", "물 줌", "취소됨")
+        compose.node("history-0").assertTextEquals("1월 12일 (화)", "물주기 취소", "‘물 줌’ 기록을 취소했어요", "취소됨")
     }
 
     @Test
@@ -241,11 +241,11 @@ class AppShellTest {
         compose.onNodeWithTag("done-2").assertIsNotEnabled().performTouchInput { click() }
         compose.mainClock.autoAdvance = true
         compose.mainClock.advanceTimeBy(1_000)
-        compose.awaitText("snackbar", "식물 1에 물을 줬어요.")
+        compose.awaitText("snackbar", "식물 1 물주기 완료")
         assertTrue(compose.isShown("today-item-2"))
 
         compose.tap("done-2")
-        compose.awaitText("snackbar", "식물 2에 물을 줬어요.")
+        compose.awaitText("snackbar", "식물 2 물주기 완료")
     }
 
     @Test
@@ -267,6 +267,6 @@ class AppShellTest {
         compose.onNodeWithTag(APP_ROOT_TAG).performTouchInput { click(hidden.center) }
         compose.mainClock.advanceTimeBy(1_000)
         assertTrue(compose.isShown("today-item-4"))
-        compose.awaitText("snackbar", "식물 1에 물을 줬어요.")
+        compose.awaitText("snackbar", "식물 1 물주기 완료")
     }
 }

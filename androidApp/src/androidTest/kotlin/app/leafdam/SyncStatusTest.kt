@@ -14,6 +14,7 @@ import app.leafdam.data.GrowthSaveResult
 import app.leafdam.data.LEAFDAM_DATABASE_FILE
 import app.leafdam.data.PlantRepository
 import app.leafdam.data.SyncState
+import app.leafdam.ui.MESSAGE_PHOTO_UPLOADING
 import app.leafdam.ui.syncBadge
 import app.leafdam.ui.syncLabel
 import io.ktor.client.engine.mock.MockEngine
@@ -27,6 +28,7 @@ import java.io.File
 import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.time.Instant
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.LocalDate
@@ -34,6 +36,7 @@ import kotlinx.datetime.TimeZone
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -71,6 +74,10 @@ class SyncStatusTest {
     @Volatile
     private var uploadAnswer = HttpStatusCode.OK
 
+    /** Holds the answer to an upload back until it completes. */
+    @Volatile
+    private var uploadGate: CompletableDeferred<Unit>? = null
+
     private fun jwt(userId: String): String {
         val encoder = Base64.getUrlEncoder().withoutPadding()
         val header = encoder.encodeToString("""{"alg":"HS256","typ":"JWT"}""".toByteArray())
@@ -106,7 +113,10 @@ class SyncStatusTest {
                 HttpStatusCode.OK,
                 json,
             )
-            "/storage/v1/object/growth-photos/" in request.url.encodedPath -> respond("{}", uploadAnswer, json)
+            "/storage/v1/object/growth-photos/" in request.url.encodedPath -> {
+                uploadGate?.await()
+                respond("{}", uploadAnswer, json)
+            }
             else -> error("unexpected request ${request.url}")
         }
     }
@@ -269,7 +279,8 @@ class SyncStatusTest {
             if (page == 1) compose.openHistory()
             compose.node("retry-photo-0")
             assertOnItsWay(0, "사진을 보내지 못했어요. 연결되면 자동으로 다시 보내요.")
-            compose.node("retry-photo-1")
+            compose.node("change-photo-1") // the same photo would be refused again
+            assertFalse(compose.isShown("retry-photo-1"))
             assertOnItsWay(1, "사진이 너무 커서 보낼 수 없어요. 20MB 이하인 사진을 골라 주세요.")
             assertUploaded(2)
         }
@@ -281,12 +292,20 @@ class SyncStatusTest {
         compose.tap("retry-photo-0")
         assertOnItsWay(0, "사진은 이 기기에 저장했어요. 아직 보내지 않았어요.")
         uploadAnswer = HttpStatusCode.OK
+        val gate = CompletableDeferred<Unit>().also { uploadGate = it }
         online.value = true
+        assertOnItsWay(0, MESSAGE_PHOTO_UPLOADING)
+        assertFalse("nothing to ask for while it goes out", compose.isShown("retry-photo-0"))
+        gate.complete(Unit)
         assertUploaded(0)
-        compose.node("retry-photo-1")
+        compose.node("change-photo-1")
         assertOnItsWay(1, "사진이 너무 커서 보낼 수 없어요.")
         compose.tap("back")
         compose.awaitTag("detail-name")
         assertUploaded(0)
+
+        // The way on for the refused one is its record, where another photo can be picked.
+        compose.tap("change-photo-1")
+        compose.awaitTag("pick-photo")
     }
 }

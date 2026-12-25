@@ -25,6 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -81,18 +82,20 @@ import app.leafdam.resources.leafdam_ic_repot
 import app.leafdam.resources.leafdam_ic_water
 import app.leafdam.ui.MESSAGE_PLANT_WAITS_FOR_CONFLICT
 import app.leafdam.ui.PLANT_DELETE_LOSS
+import app.leafdam.ui.PLANT_DELETE_LOSS_HERE
 import app.leafdam.ui.PlannedCare
 import app.leafdam.ui.RecordKind
 import app.leafdam.ui.conflictButtonLabel
 import app.leafdam.ui.dateText
 import app.leafdam.ui.dayLabel
 import app.leafdam.ui.dueLabel
+import app.leafdam.ui.intervalName
 import app.leafdam.ui.nextCare
 import app.leafdam.ui.nextCareHeadline
 import app.leafdam.ui.nextDueText
-import app.leafdam.ui.objectParticle
-import app.leafdam.ui.photoRetryable
+import app.leafdam.ui.photoStuck
 import app.leafdam.ui.plantDeleteQuestion
+import app.leafdam.ui.quoted
 import app.leafdam.ui.recordKind
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.DrawableResource
@@ -104,12 +107,12 @@ private data class DetailData(
     val plant: Plant?,
     /** Watering, fertilizing, repotting, those with a schedule. */
     val planned: List<PlannedCare>,
-    /** The kinds of care done more than once on one day (CF-4). */
+    /** The kind of each care done more than once on one day (CF-4), once per day. */
     val repeated: List<RecordKind>,
     val growth: List<GrowthRecord>,
 )
 
-/** One plant: its picture, the care that comes next, every schedule, and its latest growth records. */
+/** One plant: its picture, the care that comes next, every schedule, and its latest growth records. [onlyHere]: no account has it. */
 @Composable
 internal fun PlantDetailScreen(
     plantId: Long,
@@ -126,6 +129,7 @@ internal fun PlantDetailScreen(
     navigator: ScreenNavigator,
     sync: SyncStatuses,
     unsent: UnsentChanges,
+    onlyHere: Boolean,
 ) {
     var reload by remember { mutableIntStateOf(0) }
     val data = produceState<DetailData?>(null, plantId, refreshKey, reload) {
@@ -135,8 +139,7 @@ internal fun PlantDetailScreen(
         value = DetailData(
             plants.get(plantId),
             listOfNotNull(waterings) + otherCare,
-            listOfNotNull(RecordKind.WATERING.takeIf { watering.sameDayCompletionsFor(plantId).isNotEmpty() }) +
-                care.sameDayFor(plantId).map { it.type.recordKind }.distinct(),
+            watering.sameDayCompletionsFor(plantId).map { RecordKind.WATERING } + care.sameDayFor(plantId).map { it.type.recordKind },
             growth.recordsFor(plantId),
         )
     }.value
@@ -171,7 +174,7 @@ internal fun PlantDetailScreen(
             }
             deleting = false
             if (gone) {
-                snackbars.show("${plant.name}${objectParticle(plant.name)} 삭제했어요.")
+                snackbars.show("${quoted(plant.name)} 삭제했어요.")
                 navigator.showPlants()
             } else {
                 deleteProblem = problem?.text
@@ -211,11 +214,16 @@ internal fun PlantDetailScreen(
         NextCareCard(nextCare(data.planned), today) { navigator.open(scheduleScreen(plantId, it)) }
         CareCards(data.planned, today) { navigator.open(scheduleScreen(plantId, it)) }
         UnsentSchedules(plantId, sync)
-        data.repeated.forEach { kind ->
+        if (data.repeated.isNotEmpty()) {
             // CF-4: both completions stay; the user may delete one of them on the history page.
-            Notice("한 건만 지울 수 있고 다음 일정은 그대로예요.", Res.drawable.leafdam_ic_info, textTag = "repeated-${kind.name.lowercase()}", title = "같은 날 두 번 기록한 ${kind.label}가 있어요") {
-                NoticeAction("중복 기록 확인", "open-repeated-${kind.name.lowercase()}") { navigator.open(Screen.History(plantId, kind)) }
-            }
+            val kinds = data.repeated.distinct()
+            Notice(
+                "한 건만 지울 수 있고 다음 일정은 그대로예요.",
+                Res.drawable.leafdam_ic_info,
+                textTag = "repeated",
+                title = "같은 날 두 번 기록한 ${kinds.singleOrNull()?.label ?: "돌봄"}${if (kinds.size == 1) "가" else "이"} ${data.repeated.size}건 있어요",
+                quiet = true,
+            ) { NoticeAction("중복 기록 확인", "open-repeated") { navigator.open(Screen.History(plantId, kinds.singleOrNull())) } }
         }
         ActionButton("관리 주기 제안 받기", "open-suggestions") { navigator.open(Screen.Suggestions(plantId)) }
 
@@ -226,7 +234,7 @@ internal fun PlantDetailScreen(
             // CF-3: the plant goes with everything under it, here and on the account's other devices.
             ConfirmDialog(
                 plantDeleteQuestion(plant.name),
-                PLANT_DELETE_LOSS,
+                if (onlyHere) PLANT_DELETE_LOSS_HERE else PLANT_DELETE_LOSS,
                 DialogAction("식물 삭제하기", "confirm-delete-plant") { deletePlant(plant) },
                 DialogAction("식물 남기기", "dismiss-delete-plant") { askingToDelete = false },
                 titleTag = "delete-plant-title",
@@ -267,8 +275,8 @@ private fun PlantCard(plant: Plant, newest: GrowthRecord?, photos: GrowthPhotos,
                 .semantics { contentDescription = "${plant.name} 사진" }
         }
         PlantPicture(
-            plant.id, newest?.photo?.id, photos, refreshKey,
-            Modifier.fillMaxWidth().aspectRatio(4f / 3f).then(opens).tagged("detail-picture"), RectangleShape, PHOTO_SIDE,
+            plant.name, newest?.photo?.id, photos, refreshKey,
+            Modifier.fillMaxWidth().aspectRatio(4f / 3f).then(opens).tagged("detail-picture"), RectangleShape, PHOTO_SIDE, ContentScale.Fit,
         )
         Column(Modifier.padding(start = Spacing.lg, end = Spacing.lg, bottom = Spacing.lg), Arrangement.spacedBy(Spacing.sm)) {
             Lead(plant.name, plant.location ?: "장소를 정하지 않았어요.", titleTag = "detail-name", supportingTag = "detail-location")
@@ -292,11 +300,15 @@ private fun NextCareCard(next: PlannedCare?, today: Today, onSchedule: (RecordKi
             ActionButton("물주기 일정 만들기", "next-care-schedule", style = ButtonStyle.Filled) { onSchedule(kind) }
         } else {
             AppText(nextCareHeadline(next, today.epochDay), Modifier.tagged("next-care-headline"), TextRole.Headline)
-            AppText("${dayLabel(next.nextDueEpochDay, today.epochDay)} · ${next.intervalDays}일마다", Modifier.tagged("next-care-day"), TextRole.Supporting)
+            AppText("${dayLabel(next.nextDueEpochDay, today.epochDay)} · ${next.every}", Modifier.tagged("next-care-day"), TextRole.Supporting)
             ActionButton("${kind.label} 일정 바꾸기", "next-care-schedule", style = ButtonStyle.Outlined) { onSchedule(kind) }
         }
     }
 }
+
+private val PlannedCare.every: String get() = "${intervalName(intervalDays, inYears = kind == RecordKind.REPOTTING)}마다"
+
+private const val YEAR_ENDS = "년 "
 
 /** The three schedules side by side, one under the other when the letters are large. */
 @Composable
@@ -304,19 +316,23 @@ private fun CareCards(planned: List<PlannedCare>, today: Today, onSchedule: (Rec
     val kinds = RecordKind.entries - RecordKind.GROWTH
     val inOneRow = LocalDensity.current.fontScale < Dimens.LARGE_FONT_SCALE
     if (inOneRow) {
+        // A day of another year takes two lines, and then the days beside it get as much room.
+        val dateLines = if (planned.any { YEAR_ENDS in dateText(it.nextDueEpochDay, today.epochDay) }) 2 else 1
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), Arrangement.spacedBy(Spacing.sm)) {
-            kinds.forEach { kind -> CareCard(kind, planned.firstOrNull { it.kind == kind }, today, Modifier.weight(1f).fillMaxHeight(), narrow = true) { onSchedule(kind) } }
+            kinds.forEach { kind ->
+                CareCard(kind, planned.firstOrNull { it.kind == kind }, today, Modifier.weight(1f).fillMaxHeight(), narrow = true, dateLines) { onSchedule(kind) }
+            }
         }
     } else {
         Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-            kinds.forEach { kind -> CareCard(kind, planned.firstOrNull { it.kind == kind }, today, Modifier, narrow = false) { onSchedule(kind) } }
+            kinds.forEach { kind -> CareCard(kind, planned.firstOrNull { it.kind == kind }, today, Modifier, narrow = false, dateLines = 1) { onSchedule(kind) } }
         }
     }
 }
 
 /** [narrow]: everything centered in one column, else side by side across the page. */
 @Composable
-private fun CareCard(kind: RecordKind, care: PlannedCare?, today: Today, modifier: Modifier, narrow: Boolean, onSchedule: () -> Unit) {
+private fun CareCard(kind: RecordKind, care: PlannedCare?, today: Today, modifier: Modifier, narrow: Boolean, dateLines: Int, onSchedule: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val watering = kind == RecordKind.WATERING
     val type = kind.careType?.stored
@@ -336,13 +352,16 @@ private fun CareCard(kind: RecordKind, care: PlannedCare?, today: Today, modifie
             color = if (due == null) colors.onSurfaceVariant else if (due < today.epochDay) colors.error else LocalContentColor.current,
             align = align,
         )
-        if (due != null) AppText(dateText(due, today.epochDay), role = TextRole.Supporting, align = align)
+        if (due != null) {
+            val date = dateText(due, today.epochDay)
+            AppText(date, role = TextRole.Supporting, align = align, minLines = dateLines, drawn = if (narrow) date.replace(YEAR_ENDS, "년\n") else date)
+        }
     }
 
     @Composable
     fun Interval() {
         if (care == null) return
-        AppText("${care.intervalDays}일마다", Modifier.tagged(if (watering) "detail-interval" else "detail-care-interval-$type"), TextRole.Supporting, align = align)
+        AppText(care.every, Modifier.tagged(if (watering) "detail-interval" else "detail-care-interval-$type"), TextRole.Supporting, align = align)
     }
 
     AppCard(
@@ -396,7 +415,7 @@ private fun GrowthPreview(cards: GrowthCards, records: List<GrowthRecord>) {
         return
     }
     val older = records.drop(PREVIEWED_RECORDS)
-    if (older.any { record -> record.photo?.let { cards.sync.photo(it.id) }?.let(::photoRetryable) == true }) {
+    if (older.any { record -> record.photo?.let { cards.sync.photo(it.id) }?.let(::photoStuck) == true }) {
         Notice("이 기기에서는 계속 볼 수 있어요.", Res.drawable.leafdam_ic_info, textTag = "older-photo-failed", title = "지난 기록에 보내지 못한 사진이 있어요", problem = true) {
             NoticeAction("성장 기록 보기", "open-failed-photos") { cards.navigator.open(Screen.History(plantId, RecordKind.GROWTH)) }
         }

@@ -38,7 +38,7 @@ import app.leafdam.data.WateringEventKind
 import app.leafdam.data.WateringRepository
 import app.leafdam.data.WateringSchedule
 import app.leafdam.data.WateringScheduleRepository
-import app.leafdam.ui.PLANT_DELETE_LOSS
+import app.leafdam.ui.PLANT_DELETE_LOSS_HERE
 import app.leafdam.ui.plantDeleteQuestion
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -327,7 +327,7 @@ class PlantScreensTest {
 
         compose.tapInPlantMenu("delete-plant")
         compose.node("delete-plant-title").assertTextEquals(plantDeleteQuestion("몬스테라"))
-        compose.node("delete-plant-question").assertTextEquals(PLANT_DELETE_LOSS)
+        compose.node("delete-plant-question").assertTextEquals(PLANT_DELETE_LOSS_HERE)
         compose.tap("dismiss-delete-plant")
         compose.awaitGone("delete-plant-question")
         compose.openTab(Tab.PLANTS)
@@ -381,7 +381,7 @@ class PlantScreensTest {
         compose.tap("next-care-schedule")
         compose.awaitTag("schedule-next-day")
         compose.onNode(isHeading() and hasText("비료 일정 편집")).assertIsDisplayed()
-        assertEquals(listOf("1월 10일 (일)", "2일 지남"), compose.textsOf("schedule-next-day"))
+        compose.awaitDay("schedule-next-day", "1월 10일 일요일, 2일 지남")
     }
 
     @Test

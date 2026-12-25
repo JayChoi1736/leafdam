@@ -14,9 +14,9 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertContentDescriptionEquals
+import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
@@ -48,7 +48,7 @@ import app.leafdam.ui.MESSAGE_PHOTO_UNREADABLE
 import app.leafdam.ui.MESSAGE_PLANT_ADDED
 import app.leafdam.ui.MESSAGE_PLANT_ADDED_WITHOUT_PHOTO
 import app.leafdam.ui.MESSAGE_SAVE_FAILED
-import app.leafdam.ui.PLANT_DELETE_LOSS
+import app.leafdam.ui.PLANT_DELETE_LOSS_HERE
 import app.leafdam.ui.plantDeleteQuestion
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
@@ -203,7 +203,7 @@ class MainActivityTest {
         // Change the schedule: every 5 days, next in 2 days. It leaves today's list.
         compose.openPlant(1)
         compose.tap("edit-schedule")
-        compose.node("schedule-next-day").assertTextEquals("1월 12일 (화)", "오늘")
+        compose.awaitDay("schedule-next-day", "1월 12일 화요일, 오늘")
         compose.saveSchedule(5, day("2027-01-14"))
         assertWatering("5일마다", "다음 물주기 1월 14일 · 2일 뒤")
         compose.openTab(Tab.TODAY)
@@ -337,13 +337,13 @@ class MainActivityTest {
 
         compose.openTab(Tab.TODAY)
         compose.tap("done-1")
-        compose.awaitText("snackbar", "몬스테라에 물을 줬어요. 다음 물주기는 1월 15일이에요.")
+        compose.awaitText("snackbar", "몬스테라 물주기 완료 · 다음 1월 15일")
         compose.awaitGone("today-item-1")
         compose.insteadOfWatering(2, "snooze")
-        compose.awaitText("snackbar", "스투키의 물주기를 미뤘어요. 다음 물주기는 1월 13일이에요.")
+        compose.awaitText("snackbar", "스투키 물주기 미룸 · 다음 1월 13일")
         compose.awaitGone("today-item-2")
         compose.insteadOfWatering(3, "skip")
-        compose.awaitText("snackbar", "고무나무의 물주기를 건너뛰었어요. 다음 물주기는 1월 15일이에요.")
+        compose.awaitText("snackbar", "고무나무 물주기 건너뜀 · 다음 1월 15일")
         compose.awaitGone("today-item-3")
         compose.node("today-empty").assertIsDisplayed()
         compose.openTab(Tab.PLANTS)
@@ -445,7 +445,7 @@ class MainActivityTest {
         compose.node("confirm-question").assertTextContains("다음 물주기가 1월 13일 (수)에서 1월 12일 (화)로 돌아가요.", substring = true)
         compose.tap("confirm")
         compose.awaitText("history-0", "취소됨")
-        compose.node("history-0").assertTextEquals("1월 12일 (화)", "물주기 미룸", "바뀜", "취소됨")
+        compose.node("history-0").assertTextEquals("1월 12일 (화)", "물주기 취소", "‘물주기 미룸’ 기록을 취소했어요", "바뀜", "취소됨")
         compose.tap("history-kind-watering")
         compose.onNodeWithTag("edit-event").assertDoesNotExist()
         compose.tap("back")
@@ -462,7 +462,7 @@ class MainActivityTest {
         compose.openPlant(1)
         compose.openHistory()
         compose.node("history-0").assertTextEquals("1월 12일 (화)", "물주기 건너뜀", "다음 물주기는 1월 15일 (금)")
-        compose.node("history-1").assertTextEquals("1월 12일 (화)", "물주기 미룸", "바뀜", "취소됨")
+        compose.node("history-1").assertTextEquals("1월 12일 (화)", "물주기 취소", "‘물주기 미룸’ 기록을 취소했어요", "바뀜", "취소됨")
         compose.tap("back")
         compose.node("detail-next-due").assertTextEquals("다음 물주기 1월 15일 · 3일 뒤")
     }
@@ -549,7 +549,7 @@ class MainActivityTest {
         compose.openPlant(1)
         compose.node("growth-empty").assertIsDisplayed()
         compose.tap("add-growth")
-        compose.node("growth-date").assertTextEquals("1월 12일 (화)", "오늘")
+        compose.awaitDay("growth-date", "1월 12일 화요일, 오늘")
         compose.type("growth-memo", "새 잎 2장")
 
         // Canceled picker: nothing changes, no message.
@@ -589,7 +589,7 @@ class MainActivityTest {
         // Recreating the activity (rotation, process restore) keeps memo, date and the picked photo.
         scenario!!.recreate()
         compose.node("growth-memo").assertTextEquals("새 잎 2장")
-        compose.node("growth-date").assertTextEquals("1월 12일 (화)", "오늘")
+        compose.awaitDay("growth-date", "1월 12일 화요일, 오늘")
         compose.awaitTag("form-photo")
 
         compose.tap("save")
@@ -657,7 +657,7 @@ class MainActivityTest {
         compose.node("growth-memo-error").assertTextEquals(ERROR_GROWTH_EMPTY)
         compose.type("growth-memo", "물 300ml")
         compose.tap("growth-date")
-        compose.node("day-${day("2027-01-13")}").assertIsNotEnabled()
+        compose.node("day-${day("2027-01-13")}").assertHasNoClickAction()
         compose.tap("day-${day("2027-01-10")}")
         compose.tap("calendar-apply")
         compose.awaitGone("calendar")
@@ -734,7 +734,7 @@ class MainActivityTest {
         // The question names the plant and what goes with it; 식물 남기기 keeps everything.
         compose.tapInPlantMenu("delete-plant")
         compose.node("delete-plant-title").assertTextEquals(plantDeleteQuestion("몬스테라"))
-        compose.node("delete-plant-question").assertTextEquals(PLANT_DELETE_LOSS)
+        compose.node("delete-plant-question").assertTextEquals(PLANT_DELETE_LOSS_HERE)
         compose.tap("dismiss-delete-plant")
         compose.openHistory()
         compose.awaitTag("history-0")
@@ -885,7 +885,7 @@ class MainActivityTest {
         fun assertScheduleKept() {
             compose.awaitTag("step-4")
             compose.node("interval-7").assertIsSelected()
-            compose.node("schedule-next-day").assertTextEquals("1월 14일 (목)", "2일 뒤")
+            compose.awaitDay("schedule-next-day", "1월 14일 목요일, 2일 뒤")
         }
         scenario!!.recreate()
         assertScheduleKept()
@@ -960,7 +960,7 @@ class MainActivityTest {
         assertWatering("3일마다", "오늘 물주기")
         compose.tap("edit-schedule") // reads the stored schedule again
         compose.node("interval-3").assertIsSelected()
-        compose.node("schedule-next-day").assertTextEquals("1월 12일 (화)", "오늘")
+        compose.awaitDay("schedule-next-day", "1월 12일 화요일, 오늘")
     }
 
     /** ScreenScaffold in design/Layout.kt: one distance between the cards and sections of every screen. */
@@ -983,14 +983,14 @@ class MainActivityTest {
         assertEquals(16f, dpBetween(compose.node("next-care"), compose.node("edit-schedule")), 1f)
         assertEquals(16f, dpBetween(compose.node("open-suggestions"), compose.node("open-history")), 1f) // the section starts with its button
 
-        // A message lies over the list and takes no room: the summary stays right under the day, whose block ends 4dp under its text.
+        // A message lies over the list and takes no room: the summary stays right under the day.
         for (id in 1L..2L) compose.setWatering(id, 7, day("2027-01-12"))
         compose.openTab(Tab.TODAY)
         compose.tap("done-1")
-        compose.awaitText("snackbar", "물을 줬어요")
+        compose.awaitText("snackbar", "물주기 완료")
         compose.awaitGone("today-item-1")
         compose.waitForIdle()
-        assertEquals(4f + 16f, dpBetween(compose.node("today-date"), compose.node("today-summary")), 1f)
+        assertEquals(16f, dpBetween(compose.node("today-date"), compose.node("today-summary")), 1f)
         assertEquals(16f + 16f, dpBetween(compose.node("today-summary"), compose.node("today-item-2")), 1f) // the card's own padding
     }
 

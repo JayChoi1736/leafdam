@@ -45,6 +45,7 @@ object WateringReminders {
     const val PREFS_NAME = "watering_reminders"
     private const val ACTION_REMIND = "app.leafdam.action.WATERING_REMINDER"
     private const val KEY_NOTIFIED = "notified" // "plantId:dueEpochDay"
+    private const val LEAF_GREEN = 0xFF08764A.toInt() // `primary` of the light theme, for the circle beside the app's name
     private const val KEY_ALARMS = "alarms" // "plantId:dueEpochDay:triggerMillis", the alarms set by the last sync
     private const val KEY_PERMISSION_ASKED = "permission_asked"
 
@@ -197,6 +198,7 @@ object WateringReminders {
         )
         val notification = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_watering)
+            .setColor(LEAF_GREEN)
             .setContentTitle("물 줄 날이에요")
             .setContentText("${plantName}에 물을 주세요.")
             .setContentIntent(open)

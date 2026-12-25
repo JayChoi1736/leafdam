@@ -2,11 +2,13 @@ package app.leafdam
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -36,6 +38,7 @@ import app.leafdam.data.WateringScheduleRepository
 import app.leafdam.data.approveSuggestion
 import app.leafdam.design.ActionButton
 import app.leafdam.design.AppCard
+import app.leafdam.design.AppIcon
 import app.leafdam.design.AppText
 import app.leafdam.design.Block
 import app.leafdam.design.ButtonStyle
@@ -67,6 +70,7 @@ import app.leafdam.schedule.seasonOf
 import app.leafdam.ui.Change
 import app.leafdam.ui.SUGGESTION_INTRO
 import app.leafdam.ui.SUGGESTION_STALE
+import app.leafdam.ui.every
 import app.leafdam.ui.intervalChange
 import app.leafdam.ui.nextDueChange
 import app.leafdam.ui.scheduleKindLabel
@@ -201,7 +205,7 @@ internal fun SuggestionScreen(
         navigator.open(kind.careType?.let { Screen.EditCareSchedule(plantId, it) } ?: Screen.EditSchedule(plantId))
 
     @Composable
-    fun Picture(modifier: Modifier) = PlantPicture(plantId, data?.cover, photos, refreshKey, modifier, CircleShape)
+    fun Picture(modifier: Modifier) = PlantPicture(data?.plant?.name.orEmpty(), data?.cover, photos, refreshKey, modifier, CircleShape)
 
     @Composable
     fun Stale() {
@@ -264,19 +268,36 @@ internal fun SuggestionScreen(
                     }
                 SuggestionPage.ALL_ANSWERED -> {
                     Stale()
-                    val now = listOfNotNull(data?.watering?.let { scheduleNow(ScheduleKind.WATERING, it.intervalDays, it.nextDueEpochDay, today.epochDay) }) +
-                        data?.careSchedules.orEmpty().map { care ->
-                            scheduleNow(ScheduleKind.entries.first { it.careType == care.type }, care.intervalDays, care.nextDueEpochDay, today.epochDay)
-                        }
                     EmptyState(
-                        "제안을 모두 확인했어요", now.joinToString("\n"), "suggestions-answered",
-                        Res.drawable.leafdam_scene_all_done, supportingTag = "suggestions-schedules",
+                        "제안을 모두 확인했어요", supporting = null, "suggestions-answered", Res.drawable.leafdam_scene_all_done,
+                        details = {
+                            Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(Spacing.md)) {
+                                data?.watering?.let { ScheduleRow(ScheduleKind.WATERING, it.intervalDays, it.nextDueEpochDay, today) }
+                                data?.careSchedules.orEmpty().forEach { care ->
+                                    ScheduleRow(ScheduleKind.entries.first { it.careType == care.type }, care.intervalDays, care.nextDueEpochDay, today)
+                                }
+                            }
+                        },
                     ) { ActionButton("돌아가기", "dismiss", it, ButtonStyle.Filled, onClick = navigator::back) }
                 }
             }
         }
     }
 }
+
+/** One schedule as it is now, for a list that is read from the top down. */
+@Composable
+private fun ScheduleRow(kind: ScheduleKind, intervalDays: Int, nextDueEpochDay: Long, today: Today) =
+    Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}, Arrangement.spacedBy(Spacing.md), Alignment.CenterVertically) {
+        AppIcon(kindIcon(kind), tint = MaterialTheme.colorScheme.primary)
+        FlowRow(Modifier.weight(1f), Arrangement.spacedBy(Spacing.sm), itemVerticalAlignment = Alignment.CenterVertically) {
+            AppText(scheduleKindLabel(kind), role = TextRole.Strong)
+            AppText(
+                scheduleNow(kind, intervalDays, nextDueEpochDay, today.epochDay), Modifier.tagged("suggestions-schedule-${kind.name.lowercase()}"),
+                TextRole.Supporting,
+            )
+        }
+    }
 
 /** What the suggestions below were made for, and the way to another answer. */
 @Composable
@@ -309,7 +330,7 @@ private fun Proposal(
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(Spacing.md), Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     AppText("$label 추천 주기", role = TextRole.Supporting)
-                    AppText("${suggestion.intervalDays}일마다", role = TextRole.Number)
+                    AppText(every(suggestion.kind, suggestion.intervalDays), role = TextRole.Number)
                 }
                 if (LocalDensity.current.fontScale < Dimens.LARGE_FONT_SCALE) picture()
             }

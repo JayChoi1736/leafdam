@@ -13,6 +13,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import app.leafdam.resources.Res
@@ -46,7 +49,8 @@ internal fun OverflowMenu(label: String, tag: String, actions: List<MenuAction>)
                         open = false
                         action.run()
                     },
-                    modifier = Modifier.defaultMinSize(minWidth = 200.dp, minHeight = Dimens.touchTarget).tagged(action.tag),
+                    modifier = Modifier.defaultMinSize(minWidth = 200.dp, minHeight = Dimens.touchTarget)
+                        .semantics { role = Role.Button }.tagged(action.tag),
                     leadingIcon = { AppIcon(action.icon, tint = color) },
                     contentPadding = PaddingValues(horizontal = Spacing.xl, vertical = Spacing.sm),
                 )

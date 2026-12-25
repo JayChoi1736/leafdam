@@ -13,10 +13,10 @@ import app.leafdam.design.Notice
 import app.leafdam.design.NoticeAction
 import app.leafdam.resources.Res
 import app.leafdam.resources.leafdam_ic_info
+import app.leafdam.ui.MESSAGE_DELETED
 import app.leafdam.ui.MESSAGE_DELETED_FILES_LEFT
 import app.leafdam.ui.TITLE_DELETED
 import app.leafdam.ui.TITLE_REAUTH
-import app.leafdam.ui.deletedMessage
 import app.leafdam.ui.reauthMessage
 import kotlinx.coroutines.launch
 
@@ -32,19 +32,20 @@ internal fun AccountNotice(accounts: Accounts, navigator: ScreenNavigator, forge
     when (val current = state) {
         AccountState.Loading, AccountState.SignedOut, is AccountState.SignedIn -> Unit
         is AccountState.ReauthRequired ->
-            Notice(reauthMessage(current.account), Res.drawable.leafdam_ic_info, textTag = "reauth-notice", title = TITLE_REAUTH) {
+            Notice(reauthMessage(current.account), Res.drawable.leafdam_ic_info, textTag = "reauth-notice", title = TITLE_REAUTH, email = current.account.email) {
                 NoticeAction("다시 로그인", "open-account") { navigator.open(Screen.Account) }
             }
         is AccountState.Deleted -> {
             var filesLeft by remember(current.account.userId) { mutableStateOf(false) }
             var busy by remember(current.account.userId) { mutableStateOf(false) }
             Notice(
-                if (filesLeft) MESSAGE_DELETED_FILES_LEFT else deletedMessage(current.account),
+                if (filesLeft) MESSAGE_DELETED_FILES_LEFT else MESSAGE_DELETED,
                 Res.drawable.leafdam_ic_info,
                 textTag = if (filesLeft) "deleted-files-left" else "account-deleted-notice",
                 title = TITLE_DELETED,
                 problem = filesLeft,
                 news = filesLeft,
+                email = current.account.email,
             ) {
                 NoticeAction("확인", "deleted-ack", busy) {
                     if (busy) return@NoticeAction

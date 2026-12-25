@@ -62,6 +62,9 @@ import app.leafdam.ui.CONFLICT_GONE
 import app.leafdam.ui.CONFLICT_KEPT_UNTIL_PICKED
 import app.leafdam.ui.CONFLICT_SCREEN_TITLE
 import app.leafdam.ui.EDIT_CONFLICT_TITLE
+import app.leafdam.ui.EDIT_SAME_DONE
+import app.leafdam.ui.EDIT_SAME_KEEP
+import app.leafdam.ui.EDIT_SAME_TITLE
 import app.leafdam.ui.EMPTY_VALUE
 import app.leafdam.ui.RecordField
 import app.leafdam.ui.conflictChoiceDone
@@ -94,14 +97,17 @@ private class WayOut(
     val take: suspend () -> Boolean,
 )
 
-/** One record, or the plant itself, that waits for the user (CF-1, CF-2, CF-3). [id] changes with what either side holds. */
+/**
+ * One record, or the plant itself, that waits for the user (CF-1, CF-2, CF-3). [id] changes with what
+ * either side holds. [theirs] is null when both sides hold the same and there is nothing to compare.
+ */
 private class Comparison(
     val id: String,
     val about: String,
     val title: String,
     val text: String,
     val mine: List<RecordField>,
-    val theirs: List<RecordField>,
+    val theirs: List<RecordField>?,
     val ways: List<WayOut>,
 )
 
@@ -211,7 +217,7 @@ internal fun ConflictScreen(
             }
             is ConflictPage.Compare -> {
                 val question = shown.question
-                val way = question.ways.firstOrNull { "${question.id} ${it.tag}" == picked }
+                val way = question.ways.singleOrNull() ?: question.ways.firstOrNull { "${question.id} ${it.tag}" == picked }
                 ComparePage(
                     shown.data, question, way, saving, failed.takeIf { !asking }, photos, leave,
                     onOpen = {
@@ -255,14 +261,25 @@ private fun ConflictPage.kind(): String = when (this) {
 /** What a question about the whole plant calls it. */
 private const val PLANT = "식물"
 
-private fun questionOf(conflict: EditConflict, conflicts: SyncConflicts, today: Today) = Comparison(
-    "edit-${conflict.seq}-${conflict.answer.hashCode()}", conflictRecordName(conflict.mine, today),
-    EDIT_CONFLICT_TITLE, editConflictText(conflict.mine, conflict.theirs, today),
-    recordFields(conflict.mine, today), recordFields(conflict.theirs, today),
-    listOf(ConflictChoice.MINE to "keep-mine", ConflictChoice.THEIRS to "take-theirs").map { (choice, tag) ->
-        WayOut(tag, conflictChoiceLabel(choice), conflictChoiceEffect(choice), conflictChoiceDone(choice)) { conflicts.resolve(conflict, choice) }
-    },
-)
+/** Only what differs is compared; two records that look the same but are not are shown whole. */
+private fun questionOf(conflict: EditConflict, conflicts: SyncConflicts, today: Today): Comparison {
+    val id = "edit-${conflict.seq}-${conflict.answer.hashCode()}"
+    val name = conflictRecordName(conflict.mine, today)
+    val text = editConflictText(conflict.mine, conflict.theirs, today)
+    val mine = recordFields(conflict.mine, today)
+    val theirs = recordFields(conflict.theirs, today)
+    if (conflict.mine == conflict.theirs) {
+        val keep = WayOut("keep-same", EDIT_SAME_KEEP, "", EDIT_SAME_DONE) { conflicts.resolve(conflict, ConflictChoice.MINE) }
+        return Comparison(id, name, EDIT_SAME_TITLE, text, mine, theirs = null, listOf(keep))
+    }
+    val shown = mine.zip(theirs).filter { (here, there) -> here != there }.ifEmpty { mine.zip(theirs) }
+    return Comparison(
+        id, name, EDIT_CONFLICT_TITLE, text, shown.map { it.first }, shown.map { it.second },
+        listOf(ConflictChoice.MINE to "keep-mine", ConflictChoice.THEIRS to "take-theirs").map { (choice, tag) ->
+            WayOut(tag, conflictChoiceLabel(choice), conflictChoiceEffect(choice), conflictChoiceDone(choice)) { conflicts.resolve(conflict, choice) }
+        },
+    )
+}
 
 private fun questionOf(conflict: DeleteConflict, deletes: DeleteConflicts, photos: GrowthPhotos, today: Today): Comparison {
     val kind = conflict.kind
@@ -297,7 +314,7 @@ private fun ComparePage(
     onBack,
     bottomBar = {
         MainActionBar { modifier ->
-            val text = if (saving) "저장 중" else way?.label ?: "남길 내용을 골라 주세요"
+            val text = if (saving) "저장 중" else way?.label ?: "아래에서 남길 내용을 골라 주세요"
             ActionButton(text, "conflict-apply", modifier, ButtonStyle.Filled, enabled = way != null, busy = saving, onClick = onSettle)
         }
     },
@@ -311,11 +328,15 @@ private fun ComparePage(
     Lead(question.title, question.text, titleTag = "conflict-title", supportingTag = "conflict-text")
     failed?.let { AnswerNotice(it, "conflict-message") }
     Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(Spacing.md), Alignment.CenterVertically) {
-        PlantPicture(data.plantId, data.cover, photos, reloadKey = 0, Modifier.size(56.dp))
+        PlantPicture(data.plantName.orEmpty(), data.cover, photos, reloadKey = 0, Modifier.size(56.dp))
         Column(Modifier.weight(1f)) {
-            data.plantName?.let { AppText(it, Modifier.tagged("conflict-plant"), TextRole.Title) }
+            data.plantName?.let { AppText(it, Modifier.tagged("conflict-plant"), TextRole.Title, maxLines = 2) }
             if (question.about != PLANT) AppText(question.about, Modifier.tagged("conflict-record"), TextRole.Supporting)
         }
+    }
+    if (question.theirs == null) {
+        Side("두 기기", question.mine, question.mine, "conflict-same")
+        return@ScreenScaffold
     }
     Sides(question.mine, question.theirs)
     AppCard {

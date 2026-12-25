@@ -10,8 +10,8 @@ import app.leafdam.auth.ServerConfig
 import app.leafdam.data.AccountPartitions
 import app.leafdam.data.LEAFDAM_DATABASE_FILE
 import app.leafdam.data.Partition
+import app.leafdam.ui.MESSAGE_DELETED
 import app.leafdam.ui.authProblemMessage
-import app.leafdam.ui.deletedMessage
 import app.leafdam.ui.withdrawProblemMessage
 import io.ktor.client.engine.okhttp.OkHttp
 import java.io.File
@@ -183,7 +183,8 @@ class WithdrawalLocalSupabaseTest {
         // The records on screen go with it, so the app opens 오늘 by itself, where the notice is.
         val before = answered.size
         appOffline = false
-        compose.awaitText("account-deleted-notice", deletedMessage(account), 90_000)
+        compose.awaitText("account-deleted-notice", MESSAGE_DELETED, 90_000)
+        compose.awaitText("account-deleted-notice-email", email, WAIT)
         val refused = answered.drop(before).filter { it.second == 401 }
         assertTrue("X's request was refused for its session: ${answered.drop(before)}", refused.any { it.first.startsWith("/rest/v1/rpc/") })
         assertTrue("nothing of X was written after the deletion", answered.drop(before).none { it.first.endsWith("/rpc/sync_write") && it.second == 200 })
@@ -228,20 +229,21 @@ class WithdrawalLocalSupabaseTest {
         compose.openWithdrawal()
         compose.type("withdraw-password", "wrong-$password")
         compose.tap("withdraw-confirm")
-        compose.awaitText("account-message", withdrawProblemMessage(AuthProblem.WrongCredentials, email), WAIT)
+        compose.awaitText("withdraw-password-error", withdrawProblemMessage(AuthProblem.WrongCredentials), WAIT)
         assertEquals("a wrong password deletes nothing", 200, readOwnRows(y).first)
 
         appOffline = true
         compose.type("withdraw-password", password)
         compose.tap("withdraw-confirm")
-        compose.awaitText("account-message", withdrawProblemMessage(AuthProblem.Network, email), WAIT)
+        compose.awaitText("account-message", withdrawProblemMessage(AuthProblem.Network), WAIT)
         appOffline = false
         assertEquals("no connection deletes nothing", 1, LocalSupabase.ownRows(y).getJSONArray("plants").length())
         assertEquals(1, localRowsOf(context, userId).first)
 
         compose.type("withdraw-password", password)
         compose.tap("withdraw-confirm")
-        compose.awaitText("account-deleted", deletedMessage(ReauthAccount(userId, email)), 30_000)
+        compose.awaitText("account-deleted", MESSAGE_DELETED, 30_000)
+        compose.awaitText("account-deleted-email", email, WAIT)
         assertTrue(answered.any { it == "/functions/v1/delete-account" to 200 })
 
         // TW-1: Y's first request after the deletion is refused, writes included (TW-3).

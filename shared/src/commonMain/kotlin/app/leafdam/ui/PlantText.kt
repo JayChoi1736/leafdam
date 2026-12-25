@@ -1,5 +1,13 @@
 package app.leafdam.ui
 
+private const val SHORT_NAME = 14
+
+/** [name] where the rest of a line matters more than its end. */
+fun shortName(name: String): String = if (name.length <= SHORT_NAME) name else name.take(SHORT_NAME - 1).trimEnd() + "…"
+
+/** [name] as the object of a sentence, without a particle that would have to fit how it is read. */
+fun quoted(name: String): String = "“$name”"
+
 /** A schedule of one [kind] of care, whichever table it comes from. */
 data class PlannedCare(val kind: RecordKind, val intervalDays: Int, val nextDueEpochDay: Long)
 

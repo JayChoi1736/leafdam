@@ -12,7 +12,6 @@ import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import app.leafdam.auth.AuthProblem
-import app.leafdam.auth.ReauthAccount
 import app.leafdam.auth.SECRET_STORE_DIR
 import app.leafdam.auth.ServerConfig
 import app.leafdam.data.AccountPartitions
@@ -24,11 +23,12 @@ import app.leafdam.data.LEAFDAM_DATABASE_FILE
 import app.leafdam.data.Partition
 import app.leafdam.data.UnsentChanges
 import app.leafdam.ui.ERROR_PASSWORD
+import app.leafdam.ui.MESSAGE_DELETED
 import app.leafdam.ui.MESSAGE_DELETED_FILES_LEFT
 import app.leafdam.ui.MESSAGE_SIGNED_OUT
 import app.leafdam.ui.NOTE_SIGN_OUT_ANYWAY
+import app.leafdam.ui.TITLE_SENT_AND_SIGNED_OUT
 import app.leafdam.ui.WITHDRAW_WARNING
-import app.leafdam.ui.deletedMessage
 import app.leafdam.ui.unsentLeftMessage
 import app.leafdam.ui.unsentNotice
 import app.leafdam.ui.withdrawProblemMessage
@@ -252,8 +252,8 @@ class AccountSwitchTest {
         compose.setWatering(2, 3, TODAY)
         compose.openTab(Tab.TODAY)
         compose.tap("done-2") // watering history for A's plant
-        compose.awaitText("snackbar", "몬스테라에 물을 줬어요. 다음 물주기는 1월 15일이에요.")
-        compose.awaitText("today-empty", "오늘 돌봄을 마쳤어요")
+        compose.awaitText("snackbar", "몬스테라 물주기 완료 · 다음 1월 15일")
+        compose.awaitText("today-empty", "오늘 남은 돌봄이 없어요")
 
         signOut()
         compose.openTab(Tab.TODAY)
@@ -397,6 +397,7 @@ class AccountSwitchTest {
         compose.awaitText("unsent-notice", unsentNotice(2))
         compose.tap("sync-then-sign-out")
         compose.awaitText("account-message", MESSAGE_SIGNED_OUT)
+        compose.node("account-answer").assertTextEquals(TITLE_SENT_AND_SIGNED_OUT)
         assertEquals(0, unsent.waiting[USER_A])
         compose.awaitGone("sign-out")
         assertEverySendUsedItsOwnSession()
@@ -428,7 +429,7 @@ class AccountSwitchTest {
         compose.openWithdrawal()
         compose.type("withdraw-password", WRONG_PASSWORD)
         compose.tap("withdraw-confirm")
-        compose.awaitText("account-message", withdrawProblemMessage(AuthProblem.WrongCredentials, EMAIL_A))
+        compose.awaitText("withdraw-password-error", withdrawProblemMessage(AuthProblem.WrongCredentials))
         assertEquals("nothing was asked to be deleted", emptyList<String?>(), deletions.toList())
         compose.onNodeWithTag("account-email").assertTextEquals(EMAIL_A)
         compose.tap("withdraw-cancel")
@@ -439,7 +440,8 @@ class AccountSwitchTest {
         compose.openWithdrawal()
         compose.type("withdraw-password", PASSWORD)
         compose.tap("withdraw-confirm")
-        compose.awaitText("account-deleted", deletedMessage(ReauthAccount(USER_A, EMAIL_A)))
+        compose.awaitText("account-deleted", MESSAGE_DELETED)
+        compose.awaitText("account-deleted-email", EMAIL_A)
         assertEquals(listOf<String?>("Bearer ${jwt(USER_A)}"), deletions.toList())
         compose.waitUntil(10_000) { localRowsOf(context, USER_A) == (0 to 0) }
         assertEquals(Partition.Guest, activePartition())
@@ -447,7 +449,8 @@ class AccountSwitchTest {
 
         // Until it is acknowledged the notice stays, also on 오늘 after a restart.
         restart()
-        compose.awaitText("account-deleted-notice", deletedMessage(ReauthAccount(USER_A, EMAIL_A)))
+        compose.awaitText("account-deleted-notice", MESSAGE_DELETED)
+        compose.awaitText("account-deleted-notice-email", EMAIL_A)
         assertPlantsShown()
         compose.openTab(Tab.TODAY)
         compose.tap("deleted-ack")
@@ -485,9 +488,9 @@ class AccountSwitchTest {
         compose.tap("withdraw-confirm")
         Thread.sleep(1_000)
         compose.mainClock.autoAdvance = true
-        compose.awaitText("account-message", withdrawProblemMessage(AuthProblem.WrongCredentials, EMAIL_A))
+        compose.awaitText("withdraw-password-error", withdrawProblemMessage(AuthProblem.WrongCredentials))
         compose.waitForIdle()
-        compose.awaitAboveKeyboard(scenario!!, "account-message", "withdraw-confirm")
+        compose.awaitAboveKeyboard(scenario!!, "withdraw-password-error", "withdraw-confirm")
         assertEquals(emptyList<String?>(), deletions.toList())
 
         compose.onNodeWithTag("withdraw-password").assertIsFocused().performTextInput("1")
@@ -507,7 +510,6 @@ class AccountSwitchTest {
         val kept = File(context.filesDir, "growth-photos")
         if (kept.exists()) Os.chmod(kept.path, WRITABLE_DIR)
         kept.deleteRecursively()
-        val notice = deletedMessage(ReauthAccount(USER_A, EMAIL_A))
         launch()
         signIn(EMAIL_A)
         addPlant("몬스테라", 1)
@@ -524,7 +526,7 @@ class AccountSwitchTest {
             compose.openWithdrawal()
             compose.type("withdraw-password", PASSWORD)
             compose.tap("withdraw-confirm")
-            compose.awaitText("account-deleted", notice)
+            compose.awaitText("account-deleted", MESSAGE_DELETED)
             compose.tap("deleted-ack")
             compose.awaitText("deleted-files-left", MESSAGE_DELETED_FILES_LEFT)
             compose.onNodeWithTag("account-deleted-title").assertExists()
@@ -534,7 +536,7 @@ class AccountSwitchTest {
             assertEquals(Partition.Guest, activePartition())
 
             restart()
-            compose.awaitText("account-deleted-notice", notice)
+            compose.awaitText("account-deleted-notice", MESSAGE_DELETED)
             assertPlantsShown()
             compose.openTab(Tab.TODAY)
             compose.tap("deleted-ack")
@@ -547,7 +549,7 @@ class AccountSwitchTest {
             restart()
             compose.waitUntil(10_000) { !File(kept, "p-a").exists() && localRowsOf(context, USER_A) == (0 to 0) }
             assertEquals(0, countRows(context, "SELECT COUNT(*) FROM growth_photos"))
-            compose.awaitText("account-deleted-notice", notice)
+            compose.awaitText("account-deleted-notice", MESSAGE_DELETED)
             compose.tap("deleted-ack")
             compose.awaitGone("account-deleted-notice")
             compose.awaitSignedOut()

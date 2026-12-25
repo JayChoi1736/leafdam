@@ -56,8 +56,8 @@ internal fun SettingsScreen(
 ) {
     var choosingTheme by rememberSaveable { mutableStateOf(false) }
     ScreenScaffold("설정") {
-        if (accounts != null) AccountNotice(accounts, navigator, forgetDeleted)
         Lead("잎담을 내게 맞게", "기록과 앱 사용 환경을 관리해요.")
+        if (accounts != null) AccountNotice(accounts, navigator, forgetDeleted)
         if (accounts != null) AccountRows(accounts, navigator, overviews, sync)
         RowsCard {
             MenuRow(
@@ -90,14 +90,17 @@ internal fun RowsCard(content: @Composable ColumnScope.() -> Unit) =
 private fun AccountRows(accounts: Accounts, navigator: ScreenNavigator, overviews: SyncOverviews, sync: SyncStatuses) {
     val state by accounts.state.collectAsState()
     if (state is AccountState.Deleted) return
-    val summary = when (val current = state) {
-        is AccountState.SignedIn -> (current.email ?: NO_EMAIL) + if (current.offline) "\n지금은 로그인 상태를 확인할 수 없어요" else ""
-        AccountState.SignedOut -> "로그인 또는 가입"
+    val signedIn = state as? AccountState.SignedIn
+    val summary = when {
+        signedIn != null -> if (signedIn.offline) "지금은 로그인 상태를 확인할 수 없어요" else null
+        state == AccountState.SignedOut -> "로그인 또는 가입"
         else -> "로그인 상태를 확인하고 있어요"
     }
     RowsCard {
         if (state !is AccountState.ReauthRequired) {
-            MenuRow(Res.drawable.leafdam_ic_account, "계정", "open-account", summary, "account-summary") { navigator.open(Screen.Account) }
+            MenuRow(Res.drawable.leafdam_ic_account, "계정", "open-account", summary, "account-summary", email = signedIn?.let { it.email ?: NO_EMAIL }) {
+                navigator.open(Screen.Account)
+            }
             Hairline()
         }
         val records = when (val current = state) {

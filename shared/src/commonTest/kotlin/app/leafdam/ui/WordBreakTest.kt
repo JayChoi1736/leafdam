@@ -22,8 +22,9 @@ class WordBreakTest {
     }
 
     @Test
-    fun aRelativeDayIsOneWord() {
-        assertEquals("1${j}월 15${j}일 · 3${j}일\u00A0뒤", keepWords("1월 15일 · 3일 뒤"))
+    fun aDayIsOneWordWithItsWeekday() {
+        assertEquals("1${j}월\u00A015${j}일 · 3${j}일\u00A0뒤", keepWords("1월 15일 · 3일 뒤"))
+        assertEquals("다${j}음${j}은 1${j}월\u00A02${j}일\u00A0(${j}토${j})", keepWords("다음은 1월 2일 (토)"))
         assertEquals("2${j}일\u00A0지${j}남", keepWords("2일 지남"))
         assertEquals("2${j}일\u00A0전", keepWords("2일 전"))
         assertEquals("3${j}일 동${j}안", keepWords("3일 동안"))

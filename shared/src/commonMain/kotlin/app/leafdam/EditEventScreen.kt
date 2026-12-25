@@ -128,7 +128,8 @@ internal fun EditEventScreen(
         ConfirmDialog(
             editQuestion(event.kind, pending),
             editEffect(pending, schedule.nextDueEpochDay, newDue, today),
-            DialogAction(confirmText, "confirm") {
+            destructive = pending == EventEdit.Cancel, // another kind can be changed back
+            confirm = DialogAction(confirmText, "confirm") {
                 if (saving) return@DialogAction
                 saving = true
                 error = null
@@ -152,7 +153,7 @@ internal fun EditEventScreen(
                     saving = false
                 }
             },
-            DialogAction("기록 유지", "dismiss") { pendingKey = null },
+            dismiss = DialogAction("기록 유지", "dismiss") { pendingKey = null },
             textTag = "confirm-question",
             busy = saving,
             problem = error,

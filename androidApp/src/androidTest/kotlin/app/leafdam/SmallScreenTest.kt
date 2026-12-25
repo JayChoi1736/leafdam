@@ -1,6 +1,7 @@
 package app.leafdam
 
 import android.content.res.Configuration
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
@@ -13,6 +14,7 @@ import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -203,8 +205,9 @@ class SmallScreenTest {
         }
     }
 
+    /** The day and the photo are in sight first; the keyboard comes with the memo, and back to it after a rotation. */
     @Test
-    fun aGrowthFormOpensInItsMemoAndMovesTheCursorNoMoreAfterThat() = onSmallScreen {
+    fun aGrowthFormOpensWithoutTheKeyboardAndKeepsTheCursorWhereItWasPut() = onSmallScreen {
         launched { app ->
             fun chooseADayAndNoPhoto(day: Long) {
                 compose.pickDay("growth-date", day)
@@ -215,6 +218,10 @@ class SmallScreenTest {
             compose.addPlant("몬스테라")
             compose.openPlant(1)
             compose.tap("add-growth")
+            compose.awaitWhole("growth-date")
+            compose.awaitWhole("pick-photo")
+            compose.onNodeWithTag("growth-memo").assertIsNotFocused()
+            compose.node("growth-memo").performClick()
             compose.awaitAboveKeyboard(app, "growth-memo", "save")
             compose.onNodeWithTag("growth-memo").assertIsFocused().performTextInput("새 잎")
 
@@ -228,18 +235,27 @@ class SmallScreenTest {
             app.recreate()
             compose.awaitTag("growth-memo")
             compose.waitForIdle()
-            compose.onNodeWithTag("growth-memo").assertIsNotFocused()
+            compose.onNodeWithTag("growth-memo").assertIsFocused()
             chooseADayAndNoPhoto(TODAY - 2)
-            compose.onNodeWithTag("growth-memo").assertIsNotFocused().assertTextEquals(memo)
+            compose.onNodeWithTag("growth-memo").assertIsFocused().assertTextEquals(memo)
             compose.tap("save")
 
             compose.awaitText("growth-0", "1월 10일")
             compose.tap("growth-0")
+            compose.awaitWhole("growth-date")
+            compose.onNodeWithTag("growth-memo").assertIsNotFocused().performSemanticsAction(SemanticsActions.RequestFocus)
             compose.awaitAboveKeyboard(app, "save")
             compose.awaitEnd("growth-memo")
             compose.onNodeWithTag("growth-memo").assertIsFocused().performTextInput(", 끝")
             compose.tap("save")
             compose.awaitText("growth-0", "$memo, 끝")
+
+            // Near its limit the memo is counted, in sight of who writes it.
+            compose.tap("add-growth")
+            compose.node("growth-memo").performClick()
+            compose.onNodeWithTag("growth-memo").performTextInput("잎 ".repeat(940))
+            compose.awaitText("growth-memo-count", "1,879/2,000")
+            compose.awaitAboveKeyboard(app, "growth-memo-count", "save")
         }
     }
 
@@ -261,7 +277,7 @@ class SmallScreenTest {
                 }
             }
             compose.node("interval-14").assertIsSelected()
-            compose.node("schedule-next-day").assertTextEquals("1월 15일 (금)", "3일 뒤")
+            compose.awaitDay("schedule-next-day", "1월 15일 금요일, 3일 뒤")
             compose.submitSchedule()
             compose.awaitText("detail-interval", "14일마다")
 

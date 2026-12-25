@@ -7,11 +7,13 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import app.leafdam.design.ActionButton
@@ -21,30 +23,46 @@ import app.leafdam.design.WhileOnTop
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
-/** The requests a screen makes, one at a time. [running] is the tag of the button that started the one under way. */
+/**
+ * The requests a screen makes, one at a time. [running] is the tag of the button that started the one
+ * under way. A request ends with its activity, for example when the phone turns dark. [underWay] is
+ * kept beyond that, so the new screen knows from [interrupted] which one never got its answer.
+ */
 @Stable
-internal class Requests(private val scope: CoroutineScope) {
+internal class Requests(private val scope: CoroutineScope, private val underWay: MutableState<String?>) {
     var running by mutableStateOf<String?>(null)
+        private set
+    var interrupted by mutableStateOf(underWay.value)
         private set
     val busy: Boolean get() = running != null
 
     fun run(tag: String, block: suspend () -> Unit) {
         if (busy) return
         running = tag
+        underWay.value = tag
+        interrupted = null
         scope.launch {
             try {
                 block()
             } finally {
                 running = null
+                underWay.value = null
             }
         }
+    }
+
+    /** The user was told about the [interrupted] request, or its answer no longer matters. */
+    fun forgetInterrupted() {
+        interrupted = null
+        if (!busy) underWay.value = null
     }
 }
 
 @Composable
 internal fun rememberRequests(): Requests {
     val scope = rememberCoroutineScope()
-    return remember { Requests(scope) }
+    val underWay = rememberSaveable { mutableStateOf<String?>(null) }
+    return remember { Requests(scope, underWay) }
 }
 
 /** A button of a screen with [requests]: it turns and says [busyText] while its own runs, and waits for any other. */

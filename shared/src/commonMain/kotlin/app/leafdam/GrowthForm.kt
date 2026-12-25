@@ -24,7 +24,6 @@ import app.leafdam.design.CalendarSheet
 import app.leafdam.design.ConfirmDialog
 import app.leafdam.design.DateField
 import app.leafdam.design.DialogAction
-import app.leafdam.design.FocusOnOpen
 import app.leafdam.design.LabeledField
 import app.leafdam.design.Lead
 import app.leafdam.design.LocalSnackbars
@@ -39,6 +38,7 @@ import app.leafdam.ui.MESSAGE_SAVE_FAILED
 import app.leafdam.ui.checkGrowth
 import app.leafdam.ui.growthDays
 import app.leafdam.ui.growthQuickDays
+import app.leafdam.ui.memoCount
 import app.leafdam.ui.memoProblem
 import app.leafdam.ui.pastDayLabel
 import app.leafdam.ui.pickMessage
@@ -50,8 +50,9 @@ private data class GrowthFormData(val today: Long, val plant: Plant?, val record
 
 /**
  * Write or edit a growth record: date (today by default), at most one photo ([PhotoDraft]) and a
- * memo. Saving keeps the picked copy, stores record and photo metadata in one transaction, then
- * deletes the photo the record dropped.
+ * memo. It opens without the keyboard, which would push the date and the photo out of sight. Saving
+ * keeps the picked copy, stores record and photo metadata in one transaction, then deletes the photo
+ * the record dropped.
  */
 @Composable
 internal fun GrowthForm(
@@ -153,7 +154,8 @@ private fun LoadedGrowthForm(
             }
         },
     ) {
-        Lead("오늘의 변화를 남겨요", "${plant.name} · ${if (saved == null) "새 기록" else "기록 수정"}", supportingTag = "growth-plant")
+        val title = if (saved == null) "오늘의 변화를 남겨요" else "성장 기록을 고쳐요"
+        Lead(title, "${plant.name} · ${if (saved == null) "새 기록" else "기록 수정"}", supportingTag = "growth-plant")
         AppCard {
             AppText("기록 날짜", role = TextRole.Title)
             DateField("성장 기록 날짜", day, pastDayLabel(day, today.epochDay), today.epochDay, "growth-date", dateError, enabled = !busy) {
@@ -170,7 +172,7 @@ private fun LoadedGrowthForm(
             // A photo answers "neither photo nor memo", so that error holds only without one.
             val error = memoError.takeUnless { it == ERROR_GROWTH_EMPTY && draft.photo != null }
             LabeledField(
-                "메모", memo, "growth-memo", error, placeholder = "예: 새 잎이 한 장 나왔어요.", singleLine = false,
+                "메모", memo, "growth-memo", error, placeholder = "예: 새 잎이 한 장 나왔어요.", counter = memoCount(memo), singleLine = false,
                 enabled = !saving, focus = memoFocus,
             ) { typed ->
                 memo = typed
@@ -179,11 +181,9 @@ private fun LoadedGrowthForm(
         }
         saveError?.let { AnswerNotice(it, "save-error") }
     }
-    FocusOnOpen(memoFocus)
     if (pickingDay) {
         CalendarSheet(
             "성장 기록 날짜",
-            plant.name,
             day,
             growthDays(today.epochDay),
             today.epochDay,

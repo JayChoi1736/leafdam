@@ -74,7 +74,7 @@ class SyncTextTest {
         assertEquals("장소가 두 기기에서 다르게 바뀌었어요.", against("몬스테라", "베란다"))
         assertEquals("이름이 두 기기에서 다르게 바뀌었어요.", against("몬이", "거실"))
         assertEquals("이름, 장소가 두 기기에서 다르게 바뀌었어요. 다른 기기에는 장소가 비어 있어요.", against("몬이", null))
-        assertEquals("두 기기에서 바뀌었지만 보이는 내용은 같아요. 어느 쪽을 남겨도 괜찮아요.", against("몬스테라", "거실"))
+        assertEquals("두 기기에서 똑같이 바꿨어요. 이대로 두면 확인이 끝나요.", against("몬스테라", "거실"))
         assertEquals("이 기기 내용 남기기" to "다른 기기도 이 내용으로 바뀌어요.", ConflictChoice.MINE.let { conflictChoiceLabel(it) to conflictChoiceEffect(it) })
         assertEquals("다른 기기 내용 남기기" to "이 기기에서 바꾼 내용은 사라져요.", ConflictChoice.THEIRS.let { conflictChoiceLabel(it) to conflictChoiceEffect(it) })
     }
@@ -100,7 +100,7 @@ class SyncTextTest {
 
     @Test
     fun onlyEqualRecordsAreSaidToBeTheSame() {
-        val same = "두 기기에서 바뀌었지만 보이는 내용은 같아요. 어느 쪽을 남겨도 괜찮아요."
+        val same = "두 기기에서 똑같이 바꿨어요. 이대로 두면 확인이 끝나요."
         val empty = RecordValues.PlantValues("몬스테라", null)
         assertEquals(same, editConflictText(empty, empty.copy(), today))
         assertEquals("이름이 두 기기에서 다르게 바뀌었어요.", editConflictText(empty, empty.copy(name = "몬이"), today), "empty on both sides")
@@ -116,12 +116,17 @@ class SyncTextTest {
         assertEquals("1월 12일에 물주기 완료가 2건 기록됐어요.", sameDayNotice(two, today))
         assertEquals(
             "1월 12일 오전 8시 5분에 남긴 물주기 완료 1건을 지워요. 같은 날 다른 완료 기록은 남고 다음 물주기 날짜는 그대로예요. 다른 기기에서도 지워져요.",
-            sameDayDeleteQuestion(two, today),
+            sameDayDeleteQuestion(two, today, onlyHere = false),
+        )
+        assertEquals(
+            "1월 12일 오전 8시 5분에 남긴 물주기 완료 1건을 지워요. 같은 날 다른 완료 기록은 남고 다음 물주기 날짜는 그대로예요.",
+            sameDayDeleteQuestion(two, today, onlyHere = true),
+            "without an account there is no other device",
         )
         val three = two.copy(events = two.events + completion("c", "2027-01-12T03:00:00Z"))
         assertEquals("1월 12일에 물주기 완료가 3건 기록됐어요.", sameDayNotice(three, today))
-        assertTrue(sameDayDeleteQuestion(three, today).startsWith("1월 12일 오후 12시에 남긴"), "the latest one, in the zone shown")
+        assertTrue(sameDayDeleteQuestion(three, today, onlyHere = false).startsWith("1월 12일 오후 12시에 남긴"), "the latest one, in the zone shown")
         val midnight = two.copy(events = two.events + completion("d", "2027-01-12T15:30:00Z"))
-        assertTrue("오전 12시 30분에" in sameDayDeleteQuestion(midnight, today))
+        assertTrue("오전 12시 30분에" in sameDayDeleteQuestion(midnight, today, onlyHere = false))
     }
 }

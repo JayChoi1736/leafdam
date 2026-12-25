@@ -75,6 +75,12 @@ fun careTitle(type: CareType): String = when (type) {
     CareType.REPOTTING -> "분갈이함"
 }
 
+/** In place of [wateringTitle] or [careTitle] once the record was taken back: "물주기 취소". */
+fun canceledTitle(kind: RecordKind): String = "${kind.label} 취소"
+
+/** What the canceled record had said: "물 줌" as "‘물 줌’ 기록을 취소했어요". */
+fun canceledNote(title: String): String = "‘$title’ 기록을 취소했어요"
+
 const val MARK_CHANGED = "바뀜"
 const val MARK_CANCELED = "취소됨"
 

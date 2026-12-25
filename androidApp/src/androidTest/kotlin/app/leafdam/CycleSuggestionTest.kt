@@ -1,5 +1,6 @@
 package app.leafdam
 
+import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
@@ -159,10 +160,10 @@ class CycleSuggestionTest {
         compose.node("suggestion-reason-fertilizing").assertTextEquals(
             "겨울(12~2월)에는 식물이 천천히 자라요. 지금보다 비료를 덜 주도록 간격을 60일로 늘려 보세요. 봄이 되면 비료 일정에서 다시 줄일 수 있어요.",
         )
-        compose.node("suggestion-approve-watering").assertTextEquals("이 제안 적용")
-        compose.node("suggestion-reject-watering").assertTextEquals("현재 일정 유지")
-        compose.node("suggestion-approve-fertilizing").assertTextEquals("이 제안 적용")
-        compose.node("suggestion-reject-fertilizing").assertTextEquals("현재 일정 유지")
+        compose.node("suggestion-approve-watering").assertContentDescriptionEquals("물주기 제안 적용")
+        compose.node("suggestion-reject-watering").assertContentDescriptionEquals("현재 물주기 일정 유지")
+        compose.node("suggestion-approve-fertilizing").assertContentDescriptionEquals("비료 제안 적용")
+        compose.node("suggestion-reject-fertilizing").assertContentDescriptionEquals("현재 비료 일정 유지")
         assertNoTag("suggestion-change-repotting")
         assertNoTag("suggestions-none")
 
@@ -207,8 +208,9 @@ class CycleSuggestionTest {
 
         // Every suggestion is answered: the page shows the schedules as they are now.
         compose.node("suggestions-answered").assertIsDisplayed()
-        compose.node("suggestions-schedules")
-            .assertTextEquals("물주기는 7일마다 · 다음은 1월 12일 (화)\n비료는 60일마다 · 다음은 2월 16일 (화)\n분갈이는 9일마다 · 다음은 1월 12일 (화)")
+        for ((kind, now) in listOf("watering" to "7일마다 · 1월 12일 (화)", "fertilizing" to "60일마다 · 2월 16일 (화)", "repotting" to "9일마다 · 1월 12일 (화)")) {
+            assertEquals(listOf(now), compose.textsOf("suggestions-schedule-$kind"))
+        }
         assertNoTag("suggestions-none")
         compose.tap("dismiss")
         assertCare("detail-care-interval-repotting", "9일마다", "detail-care-repotting", "오늘 분갈이")
@@ -273,7 +275,7 @@ class CycleSuggestionTest {
 
         // The notice leads to the schedule as it is now.
         compose.tap("suggestion-open-schedule")
-        compose.awaitText("schedule-next-day", "1월 20일 (수)")
+        compose.awaitDay("schedule-next-day", "1월 20일 수요일, 8일 뒤")
         compose.closeSheet()
         compose.awaitGone("suggestion-stale")
         compose.tap("back")

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -33,11 +34,13 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import org.jetbrains.compose.resources.DrawableResource
 
@@ -72,7 +75,7 @@ internal fun Modifier.focusRing(interaction: MutableInteractionSource, shape: Sh
  * A button. While [busy] it shows a turning mark next to [text] and takes no second tap; the caller
  * puts the verb of what is going on into [text] ("저장 중"). [locked] takes no tap for a moment either,
  * without a change of color. [description] replaces [text] for screen readers when the text alone
- * does not say what it acts on.
+ * does not say what it acts on. [trailing] is a small mark after the words.
  */
 @Composable
 internal fun ActionButton(
@@ -85,6 +88,7 @@ internal fun ActionButton(
     busy: Boolean = false,
     locked: Boolean = false,
     description: String? = null,
+    trailing: DrawableResource? = null,
     onClick: () -> Unit,
 ) {
     val look = buttonLook(style, enabled && !busy)
@@ -110,19 +114,21 @@ internal fun ActionButton(
         // Between other buttons the mark covers the words, so the button does not grow.
         val covered = busy && inGroup && icon == null
         if (busy && !covered) TurningMark(look.content) else if (icon != null) AppIcon(icon, tint = look.content, size = 20.dp)
+        val words = if (description != null) Modifier.clearAndSetSemantics {} else Modifier
         Box(Modifier.weight(1f, fill = false), Alignment.Center) {
-            AppText(text, role = TextRole.Strong, color = if (covered) Color.Transparent else look.content, align = TextAlign.Center)
+            AppText(text, words, TextRole.Strong, if (covered) Color.Transparent else look.content, TextAlign.Center)
             if (covered) TurningMark(look.content)
         }
+        if (trailing != null) AppIcon(trailing, tint = look.content, size = 16.dp)
     }
 }
 
 @Composable
-internal fun TurningMark(color: Color) {
-    CircularProgressIndicator(Modifier.size(20.dp), color = color, strokeWidth = Dimens.emphasis, trackColor = Color.Transparent)
+internal fun TurningMark(color: Color, size: Dp = 20.dp) {
+    CircularProgressIndicator(Modifier.size(size), color = color, strokeWidth = Dimens.emphasis, trackColor = Color.Transparent)
 }
 
-/** A 48dp button that is only an icon, so [label] is all a screen reader gets. */
+/** A 48dp button that is only an icon, so [label] is all a screen reader gets. [shift] moves the icon off its middle. */
 @Composable
 internal fun IconAction(
     icon: DrawableResource,
@@ -131,6 +137,7 @@ internal fun IconAction(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     interaction: MutableInteractionSource = remember { MutableInteractionSource() },
+    shift: Dp = 0.dp,
     onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -141,7 +148,7 @@ internal fun IconAction(
             .testTag(tag),
         contentAlignment = Alignment.Center,
     ) {
-        AppIcon(icon, tint = if (enabled) colors.onSurface else colors.outlineVariant)
+        AppIcon(icon, Modifier.offset(x = shift), if (enabled) colors.onSurface else colors.outlineVariant)
     }
 }
 

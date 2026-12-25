@@ -98,7 +98,6 @@ class AppClock(val nowMillis: () -> Long, val zone: () -> TimeZone) {
 }
 
 const val TITLE_NOTIFICATIONS_BLOCKED = "물주기 알림이 꺼져 있어요"
-const val MESSAGE_NOTIFICATIONS_BLOCKED = "오늘 할 일은 앱에서 계속 확인할 수 있어요."
 
 /**
  * Watering reminders as the screens see them (NP-1); the activity owns the Android side.
@@ -227,6 +226,7 @@ fun App(
             )
             is Screen.PlantDetail -> PlantDetailScreen(
                 screen.plantId, plants, schedules, watering, care, growth, conflicts, deletes, photos, reloadKey, today, way, sync, unsent,
+                onlyHere = partition == Partition.Guest,
             )
             is Screen.EditPlant -> EditPlantForm(screen.plantId, plants, recentPlaces, way)
             is Screen.EditSchedule -> ScheduleForm(
@@ -260,6 +260,7 @@ fun App(
             is Screen.EditGrowth -> GrowthForm(screen.plantId, screen.recordId, plants, growth, photos, clock, today, way)
             is Screen.History -> PlantHistoryScreen(
                 screen.plantId, screen.kind, plants, schedules, watering, care, growth, photos, reloadKey, today, way, sync, unsent, clock,
+                onlyHere = partition == Partition.Guest,
             )
             is Screen.GrowthPhoto -> GrowthPhotoScreen(screen.plantId, screen.recordId, plants, growth, photos, reloadKey, today, way, sync)
             is Screen.Conflicts -> ConflictScreen(screen.plantId, plants, growth, conflicts, deletes, photos, today, way)
@@ -270,7 +271,7 @@ fun App(
             Screen.Withdraw -> WithdrawScreen(accounts, google, way, forgetDeleted)
             Screen.Sync -> SyncScreen(accounts, overviews, growth, photos, sync, reloadKey, way)
             Screen.Notifications -> NotificationsScreen(notifications, way)
-            Screen.Backup -> BackupScreen(accounts, exports, exportFileName(LocalDate.fromEpochDays(today.epochDay)), way)
+            Screen.Backup -> BackupScreen(accounts, exports, exportFileName(LocalDate.fromEpochDays(today.epochDay)), overviews, sync, way)
             Screen.About -> AboutScreen(version, way)
             Screen.Licenses -> LicensesScreen(way)
         }
