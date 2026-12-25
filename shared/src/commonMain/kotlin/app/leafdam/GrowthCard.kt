@@ -134,9 +134,7 @@ internal fun GrowthCard(cards: GrowthCards, record: GrowthRecord, index: Int, la
             }
         }
         if (photo != null && upload != null) {
-            // One round sends every waiting photo, one after the other.
-            val sending = unsent.sendingPhoto.collectAsState().value
-            if (sending == photo.id || (sending != null && upload.state == SyncState.WAITING)) {
+            if (unsent.sendingPhoto.collectAsState().value == photo.id) {
                 UploadingLine("photo-sync-$index")
             } else {
                 StatusLine(photoSyncLabel(upload), "photo-sync-$index", failed = upload.state != SyncState.WAITING)

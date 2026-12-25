@@ -795,8 +795,8 @@ class ChangeQueue(
             } ?: break
             tried += item.seq
             if (server.sessionUserId() != userId) break
+            photoUnderWay.value = item.localId.takeIf { item.table == SyncTable.PHOTOS.stored }
             if (item.table == SyncTable.PHOTOS.stored) {
-                photoUnderWay.value = item.localId
                 when (photoStep(item)) {
                     Step.GO -> Unit
                     Step.NEXT -> continue
