@@ -166,8 +166,8 @@ private fun LoadedGrowthForm(
             }
         }
         AppCard {
-            // Picking a photo answers "neither photo nor memo". When it could not be taken, its card says what to do next.
-            val error = memoError.takeUnless { it == ERROR_GROWTH_EMPTY && (draft.photo != null || draft.message != null) }
+            // A photo answers "neither photo nor memo", so that error holds only without one.
+            val error = memoError.takeUnless { it == ERROR_GROWTH_EMPTY && draft.photo != null }
             LabeledField(
                 "메모", memo, "growth-memo", error, placeholder = "예: 새 잎이 한 장 나왔어요.", singleLine = false,
                 enabled = !saving, focus = memoFocus,

@@ -17,6 +17,7 @@ import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
@@ -595,26 +596,27 @@ class MainActivityTest {
     }
 
     @Test
-    fun aPhotoThatCannotBeReadIsTheOnlyAnswerLeftOnAnEmptyRecord() {
+    fun aPhotoThatCannotBeReadIsToldInSightOnASmallScreen() = onSmallScreen {
         launch()
         compose.addPlant("몬스테라")
         compose.openPlant(1)
         compose.tap("add-growth")
         compose.tap("save")
-        compose.node("growth-memo-error").assertTextEquals(ERROR_GROWTH_EMPTY)
+        compose.awaitAboveKeyboard(scenario!!, "growth-memo", "growth-memo-error", "save")
 
-        // The error of the memo would pull the page away from the photo's answer each time the keyboard opens.
         val gone = insertImage()
         context.contentResolver.delete(gone, null, null)
         insertedImages.remove(gone)
         answerPicked(gone)
         pickPhoto()
         compose.awaitText("photo-message", MESSAGE_PHOTO_UNREADABLE)
-        compose.awaitGone("growth-memo-error")
+        compose.onNodeWithTag("growth-memo").assertIsNotFocused() // or its keyboard would push the answer out of sight
+        compose.awaitWhole("photo-message")
 
+        compose.type("growth-memo", "새 잎")
+        compose.awaitGone("growth-memo-error")
         compose.tap("save")
-        compose.node("growth-memo-error").assertTextEquals(ERROR_GROWTH_EMPTY)
-        compose.awaitGone("photo-message")
+        compose.awaitText("growth-0", "새 잎")
     }
 
     @Test
