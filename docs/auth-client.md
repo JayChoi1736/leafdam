@@ -64,7 +64,7 @@
 | `AccountTextTest` (shared) | 같음 | 입력 검사, 실패 문구의 "기록은 그대로" 안내, 설정이 비면 기능·Google 버튼 꺼짐, 키를 출력하지 않음 |
 | `KeystoreSecretStoreTest` (shared, 기기) | `./gradlew :shared:api34AndroidDeviceTest` | 새 인스턴스에서 읽힘, 파일에 평문 없음, 삭제, 파일 바꿔 끼우기·손상·키 분실 → 없음 |
 | `GoogleCredentialsTest` (app, 기기) | `./gradlew :androidApp:api34DebugAndroidTest` | 가짜 Credential Manager로: 웹 클라이언트 ID와 해시 nonce 요청, 토큰 추출, 취소·계정 없음·기타 실패 구별, 상태 지우기 |
-| `AccountScreenTest` (app, 기기) | 같음 | 설정 없으면 입구 없음, 연결 안 되는 서버에서 로그인·가입 실패 후 식물·입력 유지와 재시작 뒤 로그아웃 상태, Google 버튼은 클라이언트 ID가 있을 때만, 취소 안내 |
+| `AccountScreenTest` (app, 기기) | 같음 | 설정 없으면 입구 없음, 연결 안 되는 서버에서 로그인·가입 실패 후 식물·입력 유지와 재시작 뒤 로그아웃 상태, 입력 오류는 값이 맞아질 때까지 남음, Google 버튼은 클라이언트 ID가 있을 때만, 취소 안내 |
 | `AuthLocalSupabaseTest` (app, 기기) | `scripts/auth_e2e_local.sh` | 아래 |
 
 `AuthLocalSupabaseTest`는 실제 앱 화면으로 로컬 Supabase에 붙는다. 서버 설정 없이 빌드하면 건너뛴다(위 Gradle 명령에서는 건너뜀으로 보고된다).

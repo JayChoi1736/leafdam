@@ -286,6 +286,26 @@ internal fun MenuRow(
     onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val picture = @Composable {
+        Box(Modifier.size(40.dp).clip(MaterialTheme.shapes.small).background(colors.primaryContainer), Alignment.Center) {
+            AppIcon(icon, tint = colors.onPrimaryContainer)
+        }
+    }
+    MenuRow(picture, title, tag, supporting, supportingTag, enabled, trailing, onClick)
+}
+
+/** With a [picture] of what the row is about in place of an icon, as in a list of plants. */
+@Composable
+internal fun MenuRow(
+    picture: @Composable () -> Unit,
+    title: String,
+    tag: String,
+    supporting: String? = null,
+    supportingTag: String = "",
+    enabled: Boolean = true,
+    trailing: @Composable () -> Unit = { AppIcon(Res.drawable.leafdam_ic_next, tint = LocalSupportingColor.current) },
+    onClick: () -> Unit,
+) {
     val interaction = remember { MutableInteractionSource() }
     Row(
         Modifier.fillMaxWidth().defaultMinSize(minHeight = 58.dp).clip(MaterialTheme.shapes.small)
@@ -295,9 +315,7 @@ internal fun MenuRow(
         Arrangement.spacedBy(Spacing.md),
         Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(40.dp).clip(MaterialTheme.shapes.small).background(colors.primaryContainer), Alignment.Center) {
-            AppIcon(icon, tint = colors.onPrimaryContainer)
-        }
+        picture()
         Column(Modifier.weight(1f)) {
             AppText(title, role = TextRole.Strong)
             if (supporting != null) AppText(supporting, Modifier.tagged(supportingTag), TextRole.Supporting)

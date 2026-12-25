@@ -42,15 +42,16 @@ data class CredentialsInput(val email: String?, val emailError: String?, val pas
     val valid: Boolean get() = email != null && passwordError == null
 }
 
+/** What is wrong with [email] as it is typed, or null; spaces around it do not count. */
+fun emailProblem(email: String): String? = if (EMAIL.matches(email.trim())) null else ERROR_EMAIL
+
+/** What is wrong with [password] as it is typed, or null; spaces count. */
+fun passwordProblem(password: String): String? = if (password.length >= MIN_PASSWORD_LENGTH) null else ERROR_PASSWORD
+
 /** Trims the email; the password is taken as typed. */
 fun parseCredentials(email: String, password: String): CredentialsInput {
-    val trimmed = email.trim()
-    val emailOk = EMAIL.matches(trimmed)
-    return CredentialsInput(
-        email = trimmed.takeIf { emailOk },
-        emailError = if (emailOk) null else ERROR_EMAIL,
-        passwordError = if (password.length >= MIN_PASSWORD_LENGTH) null else ERROR_PASSWORD,
-    )
+    val emailError = emailProblem(email)
+    return CredentialsInput(email.trim().takeIf { emailError == null }, emailError, passwordProblem(password))
 }
 
 const val TITLE_CONFIRMATION_SENT = "확인 메일을 보냈어요"

@@ -69,7 +69,9 @@ import app.leafdam.ui.WITHDRAW_WARNING
 import app.leafdam.ui.authProblemMessage
 import app.leafdam.ui.confirmationSentMessage
 import app.leafdam.ui.deletedMessage
+import app.leafdam.ui.emailProblem
 import app.leafdam.ui.parseCredentials
+import app.leafdam.ui.passwordProblem
 import app.leafdam.ui.reauthMessage
 import app.leafdam.ui.unsentLeftMessage
 import app.leafdam.ui.unsentNotice
@@ -345,28 +347,24 @@ private fun SignInPage(
         }
         if (expired == null) {
             val modes = listOf(Choice(SignInMode.SIGN_IN, "로그인", "mode-sign-in"), Choice(SignInMode.SIGN_UP, "가입", "mode-sign-up"))
-            SegmentedChoice(modes, mode, enabled = !requests.busy) {
-                emailError = null
-                passwordError = null
-                onMode(it)
-            }
+            SegmentedChoice(modes, mode, enabled = !requests.busy, onMode)
         }
         AppCard {
             LabeledField(
                 "이메일", email, "account-email-input", emailError, placeholder = "name@example.com",
                 keyboardType = KeyboardType.Email, imeAction = ImeAction.Next, onImeAction = { passwordFocus.requestFocus() },
                 autofill = ContentType.EmailAddress, enabled = !requests.busy, focus = emailFocus,
-            ) {
-                emailError = null
-                onEmail(it)
+            ) { typed ->
+                emailError = emailError?.let { emailProblem(typed) }
+                onEmail(typed)
             }
             LabeledField(
                 "비밀번호", password, "account-password", passwordError, helper = if (signingUp) "6자 이상 입력해 주세요." else null,
                 onImeAction = { submit() }, password = true, autofill = if (signingUp) ContentType.NewPassword else ContentType.Password,
                 enabled = !requests.busy, focus = passwordFocus,
-            ) {
-                passwordError = null
-                onPassword(it)
+            ) { typed ->
+                passwordError = passwordError?.let { passwordProblem(typed) }
+                onPassword(typed)
             }
             if (googleEnabled) RequestButton("Google로 로그인", "Google 계정 확인 중", "google-sign-in", requests, ButtonStyle.Outlined, onGoogle)
         }

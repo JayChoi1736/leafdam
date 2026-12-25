@@ -245,7 +245,7 @@ fun App(
                 accounts, google, way, partitions, unsent, overviews, sync, canBackUp = exports != null, forgetDeleted,
             )
             Screen.Withdraw -> WithdrawScreen(accounts, google, way, forgetDeleted)
-            Screen.Sync -> SyncScreen(accounts, overviews, sync, way)
+            Screen.Sync -> SyncScreen(accounts, overviews, growth, photos, sync, reloadKey, way)
             Screen.Notifications -> NotificationsScreen(notifications, way)
             Screen.Backup -> BackupScreen(accounts, exports, exportFileName(LocalDate.fromEpochDays(today.epochDay)), way)
             Screen.About -> AboutScreen(version, way)

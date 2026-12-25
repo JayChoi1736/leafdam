@@ -2,6 +2,7 @@ package app.leafdam
 
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -13,6 +14,8 @@ import androidx.compose.ui.unit.dp
 import app.leafdam.auth.AccountState
 import app.leafdam.auth.Accounts
 import app.leafdam.data.DeleteConflicts
+import app.leafdam.data.GrowthPhotos
+import app.leafdam.data.GrowthRepository
 import app.leafdam.data.PlantRepository
 import app.leafdam.data.SyncConflicts
 import app.leafdam.data.SyncState
@@ -27,11 +30,11 @@ import app.leafdam.design.HeroCard
 import app.leafdam.design.Lead
 import app.leafdam.design.MenuRow
 import app.leafdam.design.Notice
+import app.leafdam.design.PlantPicture
 import app.leafdam.design.ScreenScaffold
 import app.leafdam.design.SectionHead
 import app.leafdam.resources.Res
 import app.leafdam.resources.leafdam_ic_offline
-import app.leafdam.resources.leafdam_ic_plants
 import app.leafdam.resources.leafdam_scene_all_done
 import app.leafdam.resources.leafdam_scene_problem
 import app.leafdam.ui.KEPT_LOCAL
@@ -109,12 +112,25 @@ internal fun syncLine(overview: SyncOverview?): String {
  * when the app is open with a connection (docs/sync-push.md), so nothing here starts that.
  */
 @Composable
-internal fun SyncScreen(accounts: Accounts?, overviews: SyncOverviews, sync: SyncStatuses, navigator: ScreenNavigator) {
+internal fun SyncScreen(
+    accounts: Accounts?,
+    overviews: SyncOverviews,
+    growth: GrowthRepository,
+    photos: GrowthPhotos,
+    sync: SyncStatuses,
+    refreshKey: Int,
+    navigator: ScreenNavigator,
+) {
     if (accounts == null) return NoAccounts("동기화", navigator)
     val state by accounts.state.collectAsState()
     when (val current = state) {
         AccountState.Loading -> ScreenScaffold("동기화", navigator::back, loading = true) {}
-        is AccountState.SignedIn -> SyncPage(syncOverview(overviews, current.userId, sync), current.offline, navigator)
+        is AccountState.SignedIn -> {
+            val covers = produceState<Map<Long, String>?>(null, growth, refreshKey) { value = growth.covers() }.value
+            SyncPage(syncOverview(overviews, current.userId, sync).takeIf { covers != null }, current.offline, navigator) { plantId ->
+                PlantPicture(plantId, covers?.get(plantId), photos, refreshKey, Modifier.size(56.dp))
+            }
+        }
         is AccountState.ReauthRequired ->
             AccountNeeded("동기화", "로그인이 끊겼어요", "다시 로그인하면 다른 기기와 기록을 이어서 맞춰요. $KEPT_LOCAL", "다시 로그인", navigator)
         AccountState.SignedOut, is AccountState.Deleted ->
@@ -131,7 +147,7 @@ internal fun AccountNeeded(bar: String, title: String, text: String, action: Str
 }
 
 @Composable
-private fun SyncPage(overview: SyncOverview?, offline: Boolean, navigator: ScreenNavigator) =
+private fun SyncPage(overview: SyncOverview?, offline: Boolean, navigator: ScreenNavigator, picture: @Composable (plantId: Long) -> Unit) =
     ScreenScaffold("동기화", navigator::back, loading = overview == null) {
         if (overview == null) return@ScreenScaffold
         val unsent = overview.unsent
@@ -156,7 +172,7 @@ private fun SyncPage(overview: SyncOverview?, offline: Boolean, navigator: Scree
                 if (index > 0) Hairline()
                 val picks = check.conflicts > 0
                 MenuRow(
-                    Res.drawable.leafdam_ic_plants,
+                    { picture(check.plantId) },
                     check.name,
                     "sync-check-${check.plantId}",
                     if (picks) "확인이 필요한 기록 ${check.conflicts}건" else "보내지 못한 기록 ${check.stuck}건",

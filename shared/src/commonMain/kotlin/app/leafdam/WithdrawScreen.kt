@@ -29,11 +29,10 @@ import app.leafdam.design.leaveGuard
 import app.leafdam.design.tagged
 import app.leafdam.resources.Res
 import app.leafdam.resources.leafdam_ic_info
-import app.leafdam.ui.ERROR_PASSWORD
-import app.leafdam.ui.MIN_PASSWORD_LENGTH
 import app.leafdam.ui.NO_EMAIL
 import app.leafdam.ui.WITHDRAW_REAUTH
 import app.leafdam.ui.WITHDRAW_REAUTH_GOOGLE
+import app.leafdam.ui.passwordProblem
 import app.leafdam.ui.withdrawProblemMessage
 
 /**
@@ -82,12 +81,8 @@ private fun ConfirmPage(
     }
 
     fun submit() {
-        if (password.length < MIN_PASSWORD_LENGTH) {
-            passwordError = ERROR_PASSWORD
-            focus.requestFocus()
-        } else {
-            request("withdraw-confirm", password, null) { password = "" }
-        }
+        passwordError = passwordProblem(password)
+        if (passwordError != null) focus.requestFocus() else request("withdraw-confirm", password, null) { password = "" }
     }
 
     ScreenScaffold(
@@ -103,9 +98,9 @@ private fun ConfirmPage(
             LabeledField(
                 "비밀번호", password, "withdraw-password", passwordError, onImeAction = { submit() }, password = true,
                 autofill = ContentType.Password, enabled = !requests.busy, focus = focus,
-            ) {
-                passwordError = null
-                password = it
+            ) { typed ->
+                passwordError = passwordError?.let { passwordProblem(typed) }
+                password = typed
             }
             if (google != null) {
                 RequestButton("Google 계정 확인하고 탈퇴", "Google 계정 확인 중", "withdraw-google", requests, ButtonStyle.Outlined) {
