@@ -50,7 +50,7 @@ class AccountTextTest {
             authProblemMessage(AuthProblem.OtherAccount, "로그인", ReauthAccount("u", "a@example.com")),
         )
         assertEquals(
-            "로그인이 만료됐어요. a@example.com으로 다시 로그인해 주세요. 기록은 이 기기에 남아요.",
+            "기존에 쓰던 a@example.com으로 로그인하면 돼요. 기록은 이 기기에 남아요.",
             reauthMessage(ReauthAccount("u", "a@example.com")),
         )
     }
