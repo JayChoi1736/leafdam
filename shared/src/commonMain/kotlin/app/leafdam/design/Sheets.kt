@@ -15,6 +15,8 @@ import androidx.compose.material3.BasicAlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -22,6 +24,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,7 +41,8 @@ internal typealias CloseSheet = (change: () -> Unit) -> Unit
 
 /**
  * A panel from the bottom edge. 닫기, back, a tap outside and a swipe down close it without changing
- * anything. [content] scrolls when it is taller than the screen; [footer] stays in view.
+ * anything. A form in it says when it has [changed]: they all ask first then, and do nothing while
+ * it is [busy] saving. [content] scrolls when it is taller than the screen; [footer] stays in view.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -47,13 +52,24 @@ internal fun BottomSheet(
     onDismiss: () -> Unit,
     supporting: String? = null,
     gutter: Dp = Spacing.xl,
+    changed: Boolean = false,
+    busy: Boolean = false,
     footer: (@Composable (CloseSheet) -> Unit)? = null,
     content: @Composable ColumnScope.(CloseSheet) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
     var closing by remember { mutableStateOf(false) }
+    var asking by rememberSaveable { mutableStateOf(false) }
+    val guarded = changed || busy
+    val mayLeave by rememberUpdatedState {
+        if (guarded && !closing && !busy) asking = true
+        closing || !guarded
+    }
+    val state = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = remember { { it != SheetValue.Hidden || mayLeave() } },
+    )
     val close: CloseSheet = { change ->
         if (!closing) {
             closing = true
@@ -70,7 +86,10 @@ internal fun BottomSheet(
         tonalElevation = 0.dp,
         scrimColor = colors.scrim.copy(alpha = 0.5f),
         dragHandle = null,
+        // Material shrinks a sheet along with the back gesture and leaves it so when it may not close.
+        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = !guarded),
     ) {
+        BackHandler(enabled = guarded) { mayLeave() }
         CompositionLocalProvider(LocalSupportingColor provides colors.onSurfaceVariant) {
             Column(Modifier.fillMaxWidth().tagged(tag)) {
                 Box(
@@ -86,7 +105,7 @@ internal fun BottomSheet(
                             AppText(title, role = TextRole.Section)
                             if (supporting != null) AppText(supporting, role = TextRole.Supporting)
                         }
-                        IconAction(Res.drawable.leafdam_ic_close, "닫기", "sheet-close") { close {} }
+                        IconAction(Res.drawable.leafdam_ic_close, "닫기", "sheet-close", enabled = !busy) { if (mayLeave()) close {} }
                     }
                     content(close)
                 }
@@ -94,6 +113,15 @@ internal fun BottomSheet(
                     Box(Modifier.fillMaxWidth().padding(horizontal = Spacing.xl).padding(top = Spacing.sm, bottom = Spacing.lg)) { footer(close) }
                 }
             }
+        }
+        if (asking) {
+            LeaveQuestion(
+                onDiscard = {
+                    asking = false
+                    close {}
+                },
+                onStay = { asking = false },
+            )
         }
     }
 }

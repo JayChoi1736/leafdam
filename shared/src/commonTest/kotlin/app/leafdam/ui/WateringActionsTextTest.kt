@@ -71,14 +71,32 @@ class WateringActionsTextTest {
 
     @Test
     fun confirmationNamesBothDueDates() {
+        assertEquals("물주기 기록을 건너뛰기로 바꿀까요?", editQuestion(COMPLETED, EventEdit.ChangeKind(SKIPPED)))
         assertEquals(
-            "'완료' 기록을 '건너뛰기'로 정정할까요? 기록 날짜는 그대로예요. 다음 물주기 1월 20일 → 1월 19일",
-            editConfirmation(completed, EventEdit.ChangeKind(SKIPPED), day("2027-01-20"), day("2027-01-19"), today),
+            "기록 날짜는 그대로예요. 다음 물주기가 1월 20일 (수)에서 1월 19일 (화)로 바뀌어요.",
+            editEffect(EventEdit.ChangeKind(SKIPPED), day("2027-01-20"), day("2027-01-19"), today),
         )
+        assertEquals("물주기 완료를 취소할까요?", editQuestion(COMPLETED, EventEdit.Cancel))
         assertEquals(
-            "'완료' 기록을 취소할까요? 기록은 이력에 '취소됨'으로 남고 1월 12일 회차가 다시 열려요. 다음 물주기 1월 20일 → 1월 12일",
-            editConfirmation(completed, EventEdit.Cancel, day("2027-01-20"), day("2027-01-12"), today),
+            "기록은 취소됨으로 남아요. 다음 물주기가 1월 20일 (수)에서 1월 12일 (화)로 돌아가요.",
+            editEffect(EventEdit.Cancel, day("2027-01-20"), day("2027-01-12"), today),
         )
+    }
+
+    @Test
+    fun confirmationNamesTheKindOfTheRecord() {
+        assertEquals("물주기 미루기를 취소할까요?", editQuestion(SNOOZED, EventEdit.Cancel))
+        assertEquals("물주기 기록을 완료로 바꿀까요?", editQuestion(SNOOZED, EventEdit.ChangeKind(COMPLETED)))
+    }
+
+    @Test
+    fun confirmationSaysWhenTheDueDateStays() {
+        val due = day("2027-01-19")
+        assertEquals(
+            "기록 날짜는 그대로예요. 다음 물주기는 1월 19일 (화)로 같아요.",
+            editEffect(EventEdit.ChangeKind(SKIPPED), due, due, today),
+        )
+        assertEquals("기록은 취소됨으로 남아요. 다음 물주기는 1월 19일 (화)로 같아요.", editEffect(EventEdit.Cancel, due, due, today))
     }
 
     @Test

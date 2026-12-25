@@ -20,10 +20,10 @@ sealed interface Screen {
     data object AddPlant : Screen
     data class PlantDetail(val plantId: Long) : Screen
     data class EditPlant(val plantId: Long) : Screen
-    data class EditSchedule(val plantId: Long) : Screen
+    data class EditSchedule(val plantId: Long) : SheetScreen
 
     /** Set or change the plant's fertilizing or repotting schedule. */
-    data class EditCareSchedule(val plantId: Long, val type: CareType) : Screen
+    data class EditCareSchedule(val plantId: Long, val type: CareType) : SheetScreen
 
     /** Correct or cancel the plant's latest editable watering event. */
     data class EditEvent(val plantId: Long) : Screen
@@ -57,6 +57,9 @@ sealed interface Screen {
     data object Licenses : SettingsPage
 }
 
+/** A screen that is a sheet: the page it was opened from stays in sight behind it. */
+sealed interface SheetScreen : Screen
+
 /**
  * A page of the settings that shows none of the records, so it stays open when they switch to
  * another account's ([Navigator.startOver]).
@@ -85,6 +88,9 @@ class Navigator private constructor(tab: Tab, ways: Map<Tab, List<Visit>>, priva
     val current: Visit get() = ways.getValue(tab).last()
     val canGoBack: Boolean get() = current.depth > 0 || tab != Tab.TODAY
 
+    /** What fills the window: [current], or the page behind it while that is a sheet. */
+    val page: Visit get() = ways.getValue(tab).last { it.screen !is SheetScreen }
+
     val visitIds: Set<Int> get() = ways.values.flatten().mapTo(mutableSetOf()) { it.id }
 
     fun rootOf(tab: Tab): Visit = ways.getValue(tab).first()
@@ -95,6 +101,12 @@ class Navigator private constructor(tab: Tab, ways: Map<Tab, List<Visit>>, priva
 
     fun open(screen: Screen) {
         ways = ways + (tab to ways.getValue(tab) + visit(screen, current.depth + 1))
+    }
+
+    /** Opens [screen] in place of the one on top, which no way back leads to any more. */
+    fun replace(screen: Screen) {
+        check(current.depth > 0) { "A tab's root stays" }
+        ways = ways + (tab to ways.getValue(tab).dropLast(1) + visit(screen, current.depth))
     }
 
     fun back(): Boolean {
@@ -222,6 +234,10 @@ internal class ScreenNavigator(private val navigator: Navigator, private val vis
 
     fun open(screen: Screen) {
         if (onTop) navigator.open(screen)
+    }
+
+    fun replace(screen: Screen) {
+        if (onTop) navigator.replace(screen)
     }
 
     fun back() {

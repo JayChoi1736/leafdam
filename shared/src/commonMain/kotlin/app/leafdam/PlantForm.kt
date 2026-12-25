@@ -15,35 +15,49 @@ import app.leafdam.data.PlantRepository
 import app.leafdam.design.ActionButton
 import app.leafdam.design.AppCard
 import app.leafdam.design.ButtonStyle
+import app.leafdam.design.Choice
+import app.leafdam.design.ChoiceChips
 import app.leafdam.design.FocusOnOpen
 import app.leafdam.design.LabeledField
+import app.leafdam.design.Lead
 import app.leafdam.design.LocalSnackbars
 import app.leafdam.design.MainActionBar
 import app.leafdam.design.ScreenScaffold
 import app.leafdam.design.leaveGuard
 import app.leafdam.ui.ERROR_BLANK_NAME
 import app.leafdam.ui.PlantInput
+import app.leafdam.ui.knownPlaces
+import app.leafdam.ui.nameProblem
 import app.leafdam.ui.parsePlantInput
 import kotlinx.coroutines.launch
 
-private class LoadedPlant(val plant: Plant?)
+private class PlantFormData(val plant: Plant?, val places: List<String>)
 
 @Composable
-internal fun EditPlantForm(plantId: Long, plants: PlantRepository, navigator: ScreenNavigator) {
-    val title = "이름·장소 수정"
-    val loaded = produceState<LoadedPlant?>(null, plantId) { value = LoadedPlant(plants.get(plantId)) }.value
-    val plant = loaded?.plant
+internal fun EditPlantForm(plantId: Long, plants: PlantRepository, recentPlaces: RecentPlaces, navigator: ScreenNavigator) {
+    val title = "식물 정보"
+    val data = produceState<PlantFormData?>(null, plantId) {
+        value = PlantFormData(plants.get(plantId), knownPlaces(plants.getAll(), recentPlaces.plantIds))
+    }.value
+    val plant = data?.plant
     if (plant == null) {
-        ScreenScaffold(title, onBack = navigator::back, loading = loaded == null) { Gone(PLANT_GONE, navigator) }
+        ScreenScaffold(title, onBack = navigator::back, loading = data == null) { Gone(PLANT_GONE, navigator) }
     } else {
-        PlantForm(title, plant, onSave = { plants.update(plant.copy(name = it.name, location = it.location)) }, navigator)
+        LoadedPlantForm(title, plant, data.places, plants, recentPlaces, navigator)
     }
 }
 
 @Composable
-internal fun PlantForm(title: String, initial: Plant?, onSave: suspend (PlantInput.Valid) -> Unit, navigator: ScreenNavigator) {
-    var name by rememberSaveable { mutableStateOf(initial?.name ?: "") }
-    var location by rememberSaveable { mutableStateOf(initial?.location ?: "") }
+private fun LoadedPlantForm(
+    title: String,
+    plant: Plant,
+    places: List<String>,
+    plants: PlantRepository,
+    recentPlaces: RecentPlaces,
+    navigator: ScreenNavigator,
+) {
+    var name by rememberSaveable { mutableStateOf(plant.name) }
+    var location by rememberSaveable { mutableStateOf(plant.location ?: "") }
     var nameError by rememberSaveable { mutableStateOf<String?>(null) }
     var saveError by remember { mutableStateOf<Answer?>(null) }
     var saving by remember { mutableStateOf(false) }
@@ -51,11 +65,11 @@ internal fun PlantForm(title: String, initial: Plant?, onSave: suspend (PlantInp
     val locationFocus = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
     val snackbars = LocalSnackbars.current
-    val changed = name != (initial?.name ?: "") || location != (initial?.location ?: "")
+    val changed = name != plant.name || location != (plant.location ?: "")
     val leave = leaveGuard(changed, saving, navigator::back)
 
     fun save() {
-        if (saving) return // a second tap before recomposition must not add a second plant
+        if (saving) return // a second tap before recomposition must not save twice
         when (val input = parsePlantInput(name, location)) {
             PlantInput.BlankName -> {
                 nameError = ERROR_BLANK_NAME
@@ -63,13 +77,15 @@ internal fun PlantForm(title: String, initial: Plant?, onSave: suspend (PlantInp
             }
             is PlantInput.Valid -> {
                 saving = true
+                saveError = null
                 scope.launch {
                     saveError = messageOf {
-                        onSave(input)
+                        plants.update(plant.copy(name = input.name, location = input.location))
                         null
                     }
                     if (saveError == null) {
-                        snackbars.show(if (initial == null) "식물을 추가했어요." else "이름과 장소를 저장했어요.")
+                        if (input.location != null && input.location != plant.location) recentPlaces.chosenFor(plant.id)
+                        snackbars.show("이름과 장소를 저장했어요.")
                         navigator.back()
                     } else {
                         saving = false
@@ -82,22 +98,31 @@ internal fun PlantForm(title: String, initial: Plant?, onSave: suspend (PlantInp
     ScreenScaffold(
         title,
         onBack = leave,
-        bottomBar = { MainActionBar { ActionButton(if (saving) "저장 중" else "저장", "save", it, ButtonStyle.Filled, busy = saving) { save() } } },
+        bottomBar = {
+            MainActionBar { ActionButton(if (saving) "저장 중" else "변경 저장", "save", it, ButtonStyle.Filled, busy = saving) { save() } }
+        },
     ) {
+        Lead("식물 정보 수정", "사진은 성장 기록에서 수정해요.")
         AppCard {
             LabeledField(
-                "식물 이름", name, "plant-name", nameError, placeholder = "예) 거실 몬스테라", imeAction = ImeAction.Next,
+                "식물 이름", name, "plant-name", nameError, placeholder = "예: 몬스테라", imeAction = ImeAction.Next,
                 onImeAction = { locationFocus.requestFocus() }, enabled = !saving, focus = nameFocus,
-            ) {
-                name = it
-                nameError = null
+            ) { typed ->
+                name = typed
+                nameError = nameError?.let { nameProblem(typed) }
             }
             LabeledField(
-                "장소", location, "plant-location", null, placeholder = "예) 거실 창가", helper = "비워 두어도 돼요.",
+                "장소", location, "plant-location", null, placeholder = "예: 책상 한쪽", helper = "비워 두어도 돼요.",
                 onImeAction = { save() }, enabled = !saving, focus = locationFocus,
             ) { location = it }
+            if (places.isNotEmpty()) PlaceChips(places, location.trim(), enabled = !saving) { location = it }
         }
         saveError?.let { AnswerNotice(it, "save-error") }
     }
     FocusOnOpen(nameFocus)
 }
+
+/** Places of the user's plants ([knownPlaces]), to pick instead of typing. */
+@Composable
+internal fun PlaceChips(places: List<String>, picked: String?, enabled: Boolean = true, onPick: (String) -> Unit) =
+    ChoiceChips(places.mapIndexed { index, place -> Choice(place, place, "place-$index") }, picked, enabled, onPick)

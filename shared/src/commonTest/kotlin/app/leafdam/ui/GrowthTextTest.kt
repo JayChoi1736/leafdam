@@ -59,6 +59,15 @@ class GrowthTextTest {
     }
 
     @Test
+    fun failedPicksOfAFirstPhotoOfferToGoOnWithoutOne() {
+        val photo = GrowthPhoto("p-1", "content://media/picker/0/1", "image/jpeg", 10, 1)
+        assertNull(firstPhotoMessage(PhotoPick.Staged(photo)))
+        assertEquals("이 사진을 열 수 없어요. 다른 사진을 고르거나 사진 없이 계속해 주세요.", firstPhotoMessage(PhotoPick.Denied))
+        assertEquals("사진을 열지 못했어요. 다른 사진을 고르거나 사진 없이 계속해 주세요.", firstPhotoMessage(PhotoPick.Unreadable))
+        assertEquals("사진이 너무 커요. 20MB 이하인 사진을 고르거나 사진 없이 계속해 주세요.", firstPhotoMessage(PhotoPick.TooLarge))
+    }
+
+    @Test
     fun summaryShowsDatePhotoAndEditState() {
         val now = Today(today, TimeZone.of("Asia/Seoul"))
         val photo = GrowthPhoto("p-1", "content://x", null, 10, 1)

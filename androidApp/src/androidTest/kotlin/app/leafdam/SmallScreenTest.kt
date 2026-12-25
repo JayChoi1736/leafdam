@@ -185,16 +185,18 @@ class SmallScreenTest {
         launched { app ->
             compose.openTab(Tab.PLANTS)
             compose.tap("add-plant")
-            compose.awaitAboveKeyboard(app, "plant-name", "save")
-            compose.tap("save")
-            compose.awaitAboveKeyboard(app, "plant-name", "plant-name-error", "save")
+            compose.awaitAboveKeyboard(app, "plant-name", "next")
+            compose.tap("next")
+            compose.awaitAboveKeyboard(app, "plant-name", "plant-name-error", "next")
             compose.type("plant-name", "몬스테라")
             compose.onNodeWithTag("plant-name").performImeAction()
-            compose.awaitAboveKeyboard(app, "plant-location", "save")
-            compose.tap("save")
-            compose.awaitTag("tab-plants")
+            compose.awaitTag("step-2")
+            compose.awaitAboveKeyboard(app, "plant-location", "next")
+            compose.goToStep(3)
+            compose.goToStep(4)
+            compose.tap("save-without-schedule")
 
-            compose.openPlant(1)
+            compose.awaitTag("detail-name")
             compose.tap("add-growth")
             compose.tap("save")
             compose.awaitAboveKeyboard(app, "growth-memo", "growth-memo-error", "save")
@@ -260,7 +262,7 @@ class SmallScreenTest {
             }
             compose.node("interval-14").assertIsSelected()
             compose.node("schedule-next-day").assertTextEquals("1월 15일 (금)", "3일 뒤")
-            compose.tap("save")
+            compose.submitSchedule()
             compose.awaitText("detail-interval", "14일마다")
 
             compose.tapInPlantMenu("edit-plant")
@@ -278,7 +280,7 @@ class SmallScreenTest {
             compose.type("growth-memo", memo)
             whileWritesFail("growth_records") {
                 compose.tap("save")
-                compose.awaitWhole("growth-message")
+                compose.awaitWhole("save-error")
             }
             compose.node("growth-memo").assertTextEquals(memo)
             compose.tap("save")

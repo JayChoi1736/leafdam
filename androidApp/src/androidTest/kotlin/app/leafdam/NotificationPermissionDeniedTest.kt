@@ -13,6 +13,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
@@ -105,7 +106,12 @@ class NotificationPermissionDeniedTest {
         compose.tap("edit-schedule")
         compose.pickInterval(3)
         compose.pickDay("schedule-next-day", LeafdamEnvironment.clock.todayEpochDay())
-        compose.tap("save") // not saveSchedule: the system dialog covers the app before the detail is back
+        compose.tap("save")
+        // Not saveSchedule: the permission is asked for once the sheet is gone, and under the system dialog the
+        // app has no nodes to look at. The sheet moves on the test's clock, so without this wait it never leaves.
+        compose.waitUntil("the schedule form closing", 20_000) {
+            compose.onAllNodesWithTag("schedule").fetchSemanticsNodes(atLeastOneRootRequired = false).isEmpty()
+        }
         denyInTheSystemDialog()
 
         // N-2: the denial neither blocks nor undoes the save.

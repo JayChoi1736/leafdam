@@ -148,6 +148,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val theme = ThemePreferences.open(this)
+        val recentPlaces = PlacePreferences.open(this)
         fitSystemBars(theme)
         val database = LeafdamEnvironment.database(this)
         val photos = AndroidGrowthPhotos(this)
@@ -220,6 +221,7 @@ class MainActivity : ComponentActivity() {
                 refreshCount,
                 today.value,
                 theme,
+                recentPlaces,
                 NotificationUi(notificationsBlocked, ::openNotificationSettings, ::onScheduleSaved, notificationSettingsMissing),
                 accounts,
                 google,

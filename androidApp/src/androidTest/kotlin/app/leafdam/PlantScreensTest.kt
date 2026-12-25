@@ -378,7 +378,7 @@ class PlantScreensTest {
 
         compose.tap("next-care-schedule")
         compose.awaitTag("schedule-next-day")
-        compose.onNode(isHeading() and hasText("비료 일정 수정")).assertIsDisplayed()
+        compose.onNode(isHeading() and hasText("비료 일정 편집")).assertIsDisplayed()
         assertEquals(listOf("1월 10일 (일)", "2일 지남"), compose.textsOf("schedule-next-day"))
     }
 

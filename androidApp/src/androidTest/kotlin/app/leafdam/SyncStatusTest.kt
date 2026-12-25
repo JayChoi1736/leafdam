@@ -199,6 +199,7 @@ class SyncStatusTest {
         compose.awaitText("sync-history-0", syncLabel(SyncState.WAITING))
         compose.tap("edit-event")
         compose.tap("choose-skipped")
+        compose.tap("change-event")
         compose.tap("confirm")
         compose.awaitText("sync-history-0", syncLabel(SyncState.WAITING))
         assertEquals("nothing goes out without a connection", emptyList<String>(), tables())

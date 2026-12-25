@@ -1,6 +1,5 @@
 package app.leafdam
 
-import android.accessibilityservice.AccessibilityService
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toPixelMap
@@ -87,11 +86,6 @@ class AppShellTest {
         }
     }
 
-    private fun systemBack() {
-        compose.waitForIdle()
-        instrumentation.uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
-    }
-
     private fun background(): Int = compose.onNodeWithTag(APP_ROOT_TAG).captureToImage().toPixelMap().let { it[2, it.height / 2] }.toArgb()
 
     /** Waits for [tag] to be drawn without scrolling to it, unlike awaitTag: where the list stands is what is under test. */
@@ -129,7 +123,7 @@ class AppShellTest {
 
         compose.tap(last)
         compose.awaitTag("detail-name")
-        systemBack()
+        compose.systemBack()
         awaitDrawn(last)
         compose.onNodeWithTag(last).assertIsDisplayed()
 
@@ -144,7 +138,7 @@ class AppShellTest {
         compose.onNodeWithTag("tab-plants").assertIsSelected()
         compose.onNodeWithTag(last).assertIsDisplayed()
 
-        systemBack()
+        compose.systemBack()
         compose.awaitTag("today-date")
         compose.onNodeWithTag("tab-today").assertIsSelected()
     }
@@ -157,7 +151,7 @@ class AppShellTest {
         compose.tap("edit-schedule")
         compose.tap("schedule-next-day")
         compose.tap("day-${TODAY + 3}")
-        systemBack()
+        compose.systemBack()
         compose.awaitGone("calendar")
         assertEquals(listOf("1월 12일 (화)", "오늘"), compose.textsOf("schedule-next-day"))
         assertFalse(compose.isShown("schedule-keep-day"))
@@ -168,14 +162,17 @@ class AppShellTest {
         compose.awaitTag("schedule-keep-day")
         assertEquals(listOf("1월 15일 (금)", "3일 뒤"), compose.textsOf("schedule-next-day"))
 
-        systemBack()
+        compose.systemBack()
         compose.awaitTag("leave-question")
-        systemBack() // answers like "계속 편집"
+        compose.systemBack() // answers like "계속 편집"
         compose.awaitGone("leave-question")
         assertEquals(listOf("1월 15일 (금)", "3일 뒤"), compose.textsOf("schedule-next-day"))
-        compose.tap("back")
+        compose.tap("sheet-close")
         compose.tap("leave-discard")
+        compose.awaitGone("schedule")
         compose.node("detail-next-due").assertTextEquals("오늘 물주기")
+        val stored = runBlocking { WateringScheduleRepository(LeafdamEnvironment.database(context)).scheduleFor(1) }
+        assertEquals(WateringSchedule(1, 3, TODAY), stored)
     }
 
     @Test

@@ -53,7 +53,7 @@ class CareTextTest {
     @Test
     fun questionsNameTheDatesThatChange() {
         assertEquals(
-            "1월 12일 비료 완료 기록을 취소할까요? 기록은 이력에 '취소됨'으로 남고 1월 11일 회차가 다시 열려요. 다음 비료 2월 10일 → 1월 11일",
+            "1월 12일에 남긴 비료 완료 기록은 취소됨으로 남아요. 다음 비료가 2월 10일 (수)에서 1월 11일 (월)로 돌아가요.",
             careCancelQuestion(done, jan12 + 29, today),
         )
         val day = CareSameDay(CareType.FERTILIZING, jan12, listOf(done.copy(id = "c-0", occurredAtEpochMillis = 1799708400000), done))

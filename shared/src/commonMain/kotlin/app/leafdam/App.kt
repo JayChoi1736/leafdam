@@ -55,6 +55,7 @@ import app.leafdam.data.WateringSchedule
 import app.leafdam.data.WateringScheduleRepository
 import app.leafdam.data.exportFileName
 import app.leafdam.data.syncStatuses
+import app.leafdam.data.write
 import app.leafdam.design.BackHandler
 import app.leafdam.design.LeafdamTheme
 import app.leafdam.design.LocalSnackbars
@@ -147,6 +148,7 @@ fun App(
     refreshKey: Int,
     today: Today,
     theme: ThemeSetting,
+    recentPlaces: RecentPlaces,
     notifications: NotificationUi = NotificationUi.None,
     accounts: Accounts? = null,
     google: GoogleIdTokens? = null,
@@ -211,11 +213,22 @@ fun App(
             )
             Screen.Plants -> PlantsScreen(plants, schedules, growth, deletes, photos, reloadKey, today, way, sync)
             Screen.Settings -> SettingsScreen(accounts, notifications, theme, way, overviews, sync, canBackUp = exports != null, forgetDeleted)
-            Screen.AddPlant -> PlantForm("식물 추가", initial = null, onSave = { plants.add(it.name, it.location) }, way)
+            Screen.AddPlant -> AddPlantForm(
+                plants, recentPlaces, growth, photos,
+                save = { plant, watering ->
+                    // Both or neither: a retry must not leave a second plant behind.
+                    database.write {
+                        plants.add(plant.name, plant.location).also {
+                            if (watering != null) schedules.save(WateringSchedule(it.id, watering.intervalDays, watering.nextDueEpochDay))
+                        }
+                    }
+                },
+                clock, today, way, notifications.onScheduleSaved,
+            )
             is Screen.PlantDetail -> PlantDetailScreen(
                 screen.plantId, plants, schedules, watering, care, growth, conflicts, deletes, photos, reloadKey, today, way, sync, unsent,
             )
-            is Screen.EditPlant -> EditPlantForm(screen.plantId, plants, way)
+            is Screen.EditPlant -> EditPlantForm(screen.plantId, plants, recentPlaces, way)
             is Screen.EditSchedule -> ScheduleForm(
                 screen.plantId,
                 WATERING_INTERVALS,
@@ -223,7 +236,10 @@ fun App(
                     val saved = schedules.scheduleFor(screen.plantId)
                     ScheduleFormData(plants.get(screen.plantId), saved?.intervalDays, saved?.nextDueEpochDay)
                 },
-                save = { interval, nextDue -> schedules.save(WateringSchedule(screen.plantId, interval, nextDue)) },
+                save = { interval, nextDue ->
+                    schedules.save(WateringSchedule(screen.plantId, interval, nextDue))
+                    changes++ // the plant is still on screen behind the sheet
+                },
                 clock, today, way, notifications.onScheduleSaved,
             )
             // No reminders for these yet: today's list shows them (docs/care-schedules.md).
@@ -234,7 +250,10 @@ fun App(
                     val saved = care.scheduleFor(screen.plantId, screen.type)
                     ScheduleFormData(plants.get(screen.plantId), saved?.intervalDays, saved?.nextDueEpochDay)
                 },
-                save = { interval, nextDue -> care.saveSchedule(CareSchedule(screen.plantId, screen.type, interval, nextDue)) },
+                save = { interval, nextDue ->
+                    care.saveSchedule(CareSchedule(screen.plantId, screen.type, interval, nextDue))
+                    changes++
+                },
                 clock, today, way, onSaved = {},
             )
             is Screen.EditEvent -> EditEventScreen(screen.plantId, plants, schedules, watering, clock, today, way)
@@ -290,8 +309,8 @@ private fun tabIcon(tab: Tab): DrawableResource = when (tab) {
 }
 
 /**
- * Draws where [navigator] is: a tab's root over the tab bar, or a screen above it without one. What
- * a screen keeps stays with its visit until that is off every way back.
+ * Draws where [navigator] is: a tab's root over the tab bar, or a screen above it without one, and a
+ * sheet over either. What a screen keeps stays with its visit until that is off every way back.
  */
 @Composable
 private fun NavigationHost(navigator: Navigator, screen: @Composable (Visit) -> Unit) {
@@ -304,14 +323,16 @@ private fun NavigationHost(navigator: Navigator, screen: @Composable (Visit) -> 
     }
     BackHandler(enabled = navigator.canGoBack) { navigator.back() }
     val distance = with(LocalDensity.current) { Motion.slide.roundToPx() }
+    val page = navigator.page
     AnimatedContent(
-        navigator.current,
+        page,
         Modifier.fillMaxSize(),
         transitionSpec = {
             val anotherPartitionsRoot = targetState.depth == 0 && targetState.id > initialState.id
+            val replaced = targetState.depth == initialState.depth && targetState.id > initialState.id
             when {
                 anotherPartitionsRoot -> EnterTransition.None togetherWith ExitTransition.None
-                targetState.depth > initialState.depth -> slide(distance)
+                targetState.depth > initialState.depth || replaced -> slide(distance)
                 else -> slide(-distance)
             }
         },
@@ -338,9 +359,11 @@ private fun NavigationHost(navigator: Navigator, screen: @Composable (Visit) -> 
             }
         }
     }
+    val sheet = navigator.current.takeIf { it != page } ?: return
+    kept.SaveableStateProvider(sheet.id) { screen(sheet) }
 }
 
 private const val ROOTS = "roots"
 
-private fun slide(offset: Int): ContentTransform =
+internal fun slide(offset: Int): ContentTransform =
     fadeIn(tween(Motion.CONTENT)) + slideInHorizontally(tween(Motion.CONTENT)) { offset } togetherWith fadeOut(tween(Motion.CONTENT))

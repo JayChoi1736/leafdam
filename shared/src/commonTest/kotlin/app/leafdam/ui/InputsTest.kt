@@ -1,5 +1,7 @@
 package app.leafdam.ui
 
+import app.leafdam.RecentPlaces
+import app.leafdam.data.Plant
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -12,6 +14,44 @@ class InputsTest {
         assertEquals(PlantInput.BlankName, parsePlantInput(" \t ", ""))
         assertEquals(PlantInput.Valid("몬스테라", "거실 창가"), parsePlantInput("  몬스테라 ", " 거실 창가 "))
         assertEquals(PlantInput.Valid("스투키 🌵", null), parsePlantInput("스투키 🌵", "   "))
+    }
+
+    @Test
+    fun theThreeLatestPlacesAreOfferedOnceEach() {
+        val plants = listOf("현관", "거실", null, "베란다", "거실", "침실", "주방", null, "서재", "욕실")
+            .mapIndexed { index, place -> Plant(index + 1L, "식물 ${index + 1}", place) }
+        assertEquals(listOf("욕실", "서재", "주방"), knownPlaces(plants, emptyList()))
+        assertEquals(listOf("거실", "현관"), knownPlaces(plants.take(3), emptyList()))
+        // Plants 5 and 2 stand in the same place; 3 has none and 99 is gone.
+        assertEquals(listOf("거실", "현관", "욕실"), knownPlaces(plants, listOf(5, 2, 3, 99, 1)))
+    }
+
+    @Test
+    fun theNewPlaceOfAnOldPlantIsOfferedFirstAndItsLastPlaceNoLonger() {
+        val recent = RecentPlaces(emptyList()) {}
+        val added = listOf("거실", "침실", "베란다", "서재").mapIndexed { index, place -> Plant(index + 1L, "식물 ${index + 1}", place) }
+        added.forEach { recent.chosenFor(it.id) }
+        assertEquals(listOf("서재", "베란다", "침실"), knownPlaces(added, recent.plantIds))
+
+        val moved = added.map { if (it.id == 1L) it.copy(location = "욕실") else it }
+        recent.chosenFor(1)
+        assertEquals(listOf("욕실", "서재", "베란다"), knownPlaces(moved, recent.plantIds))
+    }
+
+    @Test
+    fun recentPlantsAreStoredOnceEachWithTheLatestFirst() {
+        val stored = mutableListOf<List<Long>>()
+        val recent = RecentPlaces(listOf(2, 1)) { stored += it }
+        recent.chosenFor(3)
+        recent.chosenFor(1)
+        assertEquals(listOf(1L, 3L, 2L), recent.plantIds)
+        assertEquals(listOf(listOf(3L, 2L, 1L), listOf(1L, 3L, 2L)), stored)
+    }
+
+    @Test
+    fun noPlaceIsOfferedBeforeOneWasGiven() {
+        assertEquals(emptyList(), knownPlaces(emptyList(), listOf(1)))
+        assertEquals(emptyList(), knownPlaces(listOf(Plant(1, "몬스테라")), listOf(1)))
     }
 
     @Test

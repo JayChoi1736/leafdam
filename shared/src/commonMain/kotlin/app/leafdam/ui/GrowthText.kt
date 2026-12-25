@@ -6,7 +6,7 @@ import app.leafdam.data.MAX_GROWTH_MEMO_LENGTH
 import app.leafdam.data.PhotoPick
 
 const val ERROR_GROWTH_FUTURE = "오늘이나 지난 날짜만 기록할 수 있어요."
-const val ERROR_GROWTH_EMPTY = "메모를 쓰거나 사진을 골라 주세요."
+const val ERROR_GROWTH_EMPTY = "사진이나 메모 중 하나를 남겨 주세요."
 const val ERROR_GROWTH_MEMO_LONG = "메모는 ${MAX_GROWTH_MEMO_LENGTH}자까지 쓸 수 있어요."
 const val MESSAGE_PHOTO_DENIED = "이 사진을 열 수 없어요. 메모는 그대로 저장할 수 있어요."
 const val MESSAGE_PHOTO_UNREADABLE = "사진을 열지 못했어요. 다른 사진을 고르거나 메모만 저장해 주세요."
@@ -20,19 +20,24 @@ data class GrowthInput(val epochDay: Long, val memo: String)
 
 data class GrowthInputResult(val input: GrowthInput?, val dateError: String?, val memoError: String?)
 
+/** What is wrong with a growth record's memo, or null when it can be stored. It may be blank only when the record [hasPhoto]. */
+fun memoProblem(memo: String, hasPhoto: Boolean): String? {
+    val length = memo.trim().length
+    return when {
+        length > MAX_GROWTH_MEMO_LENGTH -> ERROR_GROWTH_MEMO_LONG
+        length == 0 && !hasPhoto -> ERROR_GROWTH_EMPTY
+        else -> null
+    }
+}
+
 /**
  * Checks the growth form at the moment of saving. [epochDay] may not be after [todayEpochDay]. The
- * memo is trimmed and may be blank only when [hasPhoto].
+ * memo is trimmed and has to pass [memoProblem].
  */
 fun checkGrowth(epochDay: Long, memo: String, hasPhoto: Boolean, todayEpochDay: Long): GrowthInputResult {
     val dateError = if (epochDay in growthDays(todayEpochDay)) null else ERROR_GROWTH_FUTURE
-    val trimmed = memo.trim()
-    val memoError = when {
-        trimmed.length > MAX_GROWTH_MEMO_LENGTH -> ERROR_GROWTH_MEMO_LONG
-        trimmed.isEmpty() && !hasPhoto -> ERROR_GROWTH_EMPTY
-        else -> null
-    }
-    val input = if (dateError == null && memoError == null) GrowthInput(epochDay, trimmed) else null
+    val memoError = memoProblem(memo, hasPhoto)
+    val input = if (dateError == null && memoError == null) GrowthInput(epochDay, memo.trim()) else null
     return GrowthInputResult(input, dateError, memoError)
 }
 
@@ -42,6 +47,14 @@ fun pickMessage(pick: PhotoPick): String? = when (pick) {
     PhotoPick.Denied -> MESSAGE_PHOTO_DENIED
     PhotoPick.Unreadable -> MESSAGE_PHOTO_UNREADABLE
     PhotoPick.TooLarge -> MESSAGE_PHOTO_TOO_LARGE
+}
+
+/** [pickMessage] while a plant is being added, which has no memo to go on with. */
+fun firstPhotoMessage(pick: PhotoPick): String? = when (pick) {
+    is PhotoPick.Staged -> null
+    PhotoPick.Denied -> "이 사진을 열 수 없어요. 다른 사진을 고르거나 사진 없이 계속해 주세요."
+    PhotoPick.Unreadable -> "사진을 열지 못했어요. 다른 사진을 고르거나 사진 없이 계속해 주세요."
+    PhotoPick.TooLarge -> "사진이 너무 커요. 20MB 이하인 사진을 고르거나 사진 없이 계속해 주세요."
 }
 
 /** One growth record without its memo, as a screen reader hears it: the day, whether it has a photo and was changed. */

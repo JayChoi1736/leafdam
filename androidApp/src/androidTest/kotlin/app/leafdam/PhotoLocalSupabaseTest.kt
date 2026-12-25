@@ -245,7 +245,7 @@ class PhotoLocalSupabaseTest {
         picker.answer = Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().setData(insertImage()))
         compose.tap("pick-photo")
         compose.tap("photo-gallery")
-        compose.awaitTag("growth-form-photo", WAIT)
+        compose.awaitTag("form-photo", WAIT)
         compose.tap("save")
         compose.awaitTag("growth-photo-0", WAIT)
 
