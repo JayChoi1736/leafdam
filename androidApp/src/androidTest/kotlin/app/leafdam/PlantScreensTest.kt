@@ -3,12 +3,14 @@ package app.leafdam
 import android.accessibilityservice.AccessibilityService
 import android.graphics.Bitmap
 import android.graphics.Color
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -16,6 +18,7 @@ import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.pinch
 import androidx.compose.ui.test.swipeLeft
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
@@ -228,6 +231,28 @@ class PlantScreensTest {
         compose.tap("back")
         compose.awaitTag("detail-name")
         compose.awaitGone("full-photo")
+    }
+
+    @Test
+    fun aPhotoUpCloseMovesUnderTheFingerAndTheNextOneWaitsUntilItIsWholeAgain() {
+        val plant = storePlant("몬스테라")
+        storeGrowth(plant, "g-new", day("2027-01-12"), "새 잎", storePhoto("p-new", Color.GREEN))
+        storeGrowth(plant, "g-old", day("2027-01-10"), "첫 잎", storePhoto("p-old", Color.YELLOW))
+        launch()
+        compose.openPlant(plant)
+        compose.tap("growth-photo-0")
+        val photo = fullPhoto("1월 12일 몬스테라 성장 사진")
+
+        photo.performTouchInput {
+            pinch(center - Offset(0f, 100f), center - Offset(0f, 400f), center + Offset(0f, 100f), center + Offset(0f, 400f))
+        }
+        photo.performTouchInput { swipeLeft() }
+        compose.waitForIdle()
+        compose.node("photo-place").assertTextEquals("1 / 2")
+
+        photo.performTouchInput { doubleClick() }
+        photo.performTouchInput { swipeLeft() }
+        compose.awaitText("photo-place", "2 / 2")
     }
 
     @Test
