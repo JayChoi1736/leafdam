@@ -59,6 +59,7 @@ import app.leafdam.design.Lead
 import app.leafdam.design.LocalSnackbars
 import app.leafdam.design.MenuAction
 import app.leafdam.design.Notice
+import app.leafdam.design.NoticeAction
 import app.leafdam.design.OverflowMenu
 import app.leafdam.design.PHOTO_SIDE
 import app.leafdam.design.PlantPicture
@@ -202,8 +203,8 @@ internal fun PlantDetailScreen(
         }
         PlantCard(plant, data.growth.firstOrNull { it.photo != null }, photos, refreshKey, sync, navigator)
         if (conflictCount > 0) {
-            Notice("이 식물에 확인할 기록이 있어요. 어느 기기의 기록을 남길지 골라 주세요.", Res.drawable.leafdam_ic_info) {
-                ActionButton(conflictButtonLabel(conflictCount), "open-conflicts", style = ButtonStyle.Outlined) { navigator.open(Screen.Conflicts(plantId)) }
+            Notice("어느 기기의 기록을 남길지 골라 주세요.", Res.drawable.leafdam_ic_info, title = "이 식물에 확인할 기록이 있어요") {
+                NoticeAction(conflictButtonLabel(conflictCount), "open-conflicts") { navigator.open(Screen.Conflicts(plantId)) }
             }
         }
         NextCareCard(nextCare(data.planned), today) { navigator.open(scheduleScreen(plantId, it)) }
@@ -211,8 +212,8 @@ internal fun PlantDetailScreen(
         UnsentSchedules(plantId, sync)
         data.repeated.forEach { kind ->
             // CF-4: both completions stay; the user may delete one of them on the history page.
-            Notice("같은 날 두 번 기록한 ${kind.label}가 있어요. 한 건만 지울 수 있고 다음 일정은 그대로예요.", Res.drawable.leafdam_ic_info, textTag = "repeated-${kind.name.lowercase()}") {
-                ActionButton("중복 기록 확인", "open-repeated-${kind.name.lowercase()}", style = ButtonStyle.Outlined) { navigator.open(Screen.History(plantId, kind)) }
+            Notice("한 건만 지울 수 있고 다음 일정은 그대로예요.", Res.drawable.leafdam_ic_info, textTag = "repeated-${kind.name.lowercase()}", title = "같은 날 두 번 기록한 ${kind.label}가 있어요") {
+                NoticeAction("중복 기록 확인", "open-repeated-${kind.name.lowercase()}") { navigator.open(Screen.History(plantId, kind)) }
             }
         }
         ActionButton("관리 주기 제안 받기", "open-suggestions") { navigator.open(Screen.Suggestions(plantId)) }
@@ -386,8 +387,8 @@ private fun GrowthPreview(cards: GrowthCards, records: List<GrowthRecord>) {
     }
     val older = records.drop(PREVIEWED_RECORDS)
     if (older.any { record -> record.photo?.let { cards.sync.photo(it.id) }?.let(::photoRetryable) == true }) {
-        Notice("지난 기록에 보내지 못한 사진이 있어요. 이 기기에서는 계속 볼 수 있어요.", Res.drawable.leafdam_ic_info, textTag = "older-photo-failed", problem = true) {
-            ActionButton("성장 기록 보기", "open-failed-photos", style = ButtonStyle.Outlined) { cards.navigator.open(Screen.History(plantId, RecordKind.GROWTH)) }
+        Notice("이 기기에서는 계속 볼 수 있어요.", Res.drawable.leafdam_ic_info, textTag = "older-photo-failed", title = "지난 기록에 보내지 못한 사진이 있어요", problem = true) {
+            NoticeAction("성장 기록 보기", "open-failed-photos") { cards.navigator.open(Screen.History(plantId, RecordKind.GROWTH)) }
         }
     }
     records.take(PREVIEWED_RECORDS).forEachIndexed { index, record -> GrowthCard(cards, record, index, large = false) }
