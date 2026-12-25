@@ -33,6 +33,16 @@ class SyncTextTest {
     }
 
     @Test
+    fun todayNamesThePlantWhoseRecordsWaitOrCountsThePlants() {
+        assertEquals("확인이 필요한 기록 2건", conflictNoticeTitle(2))
+        assertEquals("몬스테라의 기록이 다른 기기에서도 바뀌었어요. 남길 내용을 골라 주세요.", conflictNoticeText(listOf("몬스테라")))
+        assertEquals(
+            "식물 2개의 기록이 다른 기기에서도 바뀌었어요. 남길 내용을 하나씩 골라 주세요.",
+            conflictNoticeText(listOf("몬스테라", "스투키")),
+        )
+    }
+
+    @Test
     fun eachSideOfAConflictShowsTheWholeRecord() {
         assertEquals("동기화 충돌 해결 (2건)", conflictButtonLabel(2))
         val plant = RecordValues.PlantValues("몬스테라", null)
