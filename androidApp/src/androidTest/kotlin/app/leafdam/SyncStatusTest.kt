@@ -3,6 +3,7 @@ package app.leafdam
 import android.graphics.Bitmap
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.room.useReaderConnection
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import app.leafdam.auth.SECRET_STORE_DIR
@@ -78,6 +79,16 @@ class SyncStatusTest {
     @Volatile
     private var uploadGate: CompletableDeferred<Unit>? = null
 
+    /** The server id of every photo whose upload reached the fake server, in order. */
+    private val uploads = CopyOnWriteArrayList<String>()
+
+    /** Holds the answer to a sync_write back until it completes; [writesHeld] counts the held ones. */
+    @Volatile
+    private var writeGate: CompletableDeferred<Unit>? = null
+
+    @Volatile
+    private var writesHeld = 0
+
     private fun jwt(userId: String): String {
         val encoder = Base64.getUrlEncoder().withoutPadding()
         val header = encoder.encodeToString("""{"alg":"HS256","typ":"JWT"}""".toByteArray())
@@ -97,6 +108,10 @@ class SyncStatusTest {
                 json,
             )
             request.url.encodedPath.endsWith("/rpc/sync_write") -> {
+                writeGate?.let {
+                    writesHeld++
+                    it.await()
+                }
                 if (serverDown) {
                     respond("""{"message":"unavailable"}""", HttpStatusCode.ServiceUnavailable, json)
                 } else {
@@ -114,6 +129,7 @@ class SyncStatusTest {
                 json,
             )
             "/storage/v1/object/growth-photos/" in request.url.encodedPath -> {
+                uploads += request.url.encodedPath.substringAfterLast('/')
                 uploadGate?.await()
                 respond("{}", uploadAnswer, json)
             }
@@ -176,6 +192,16 @@ class SyncStatusTest {
 
     private fun awaitQueued(photoId: String, state: String) = compose.waitUntil("$photoId $state", 20_000) {
         countRows(context, "SELECT COUNT(*) FROM sync_queue WHERE local_id = '$photoId' AND state = '$state'") == 1
+    }
+
+    /** What the server calls photo [photoId]. */
+    private fun serverId(photoId: String): String = runBlocking {
+        LeafdamEnvironment.database(context).useReaderConnection { connection ->
+            connection.usePrepared("SELECT server_id FROM sync_rows WHERE local_id = '$photoId'") {
+                it.step()
+                it.getText(0)
+            }
+        }
     }
 
     /** The photo of card [index] says [text] on its way to the server, and not that it is there. */
@@ -307,5 +333,54 @@ class SyncStatusTest {
         // The way on for the refused one is its record, where another photo can be picked.
         compose.tap("change-photo-1")
         compose.awaitTag("pick-photo")
+    }
+
+    @Test
+    fun onlyThePhotoOnItsWaySaysSoWhileAnotherWaitsItsTurn() {
+        val waiting = "사진은 이 기기에 저장했어요. 아직 보내지 않았어요."
+        scenario = ActivityScenario.launch(MainActivity::class.java)
+        compose.signInAs(EMAIL_A, "local-only-pw", USER_A)
+        val plant = storePlant("몬스테라")
+        storePhoto(plant, "p-first", "2027-01-09") // card 1
+        storePhoto(plant, "p-second", "2027-01-10") // card 0
+        compose.openPlant(plant)
+        assertOnItsWay(1, waiting)
+        assertOnItsWay(0, waiting)
+
+        // The connection is back, and the server holds its answer to the first photo.
+        val first = CompletableDeferred<Unit>().also { uploadGate = it }
+        online.value = true
+        repeat(2) { page ->
+            if (page == 1) compose.openHistory()
+            assertOnItsWay(1, MESSAGE_PHOTO_UPLOADING)
+            compose.waitForIdle()
+            assertOnItsWay(0, waiting)
+            assertEquals("the second photo is not asked for yet", listOf(serverId("p-first")), uploads.toList())
+        }
+
+        // Its turn comes once the first one is there.
+        val second = CompletableDeferred<Unit>().also { uploadGate = it }
+        first.complete(Unit)
+        assertUploaded(1)
+        assertOnItsWay(0, MESSAGE_PHOTO_UPLOADING)
+        assertEquals(listOf(serverId("p-first"), serverId("p-second")), uploads.toList())
+        second.complete(Unit)
+        assertUploaded(0)
+
+        // A refused photo is no longer on its way while the words saved meanwhile go out.
+        val third = CompletableDeferred<Unit>().also { uploadGate = it }
+        uploadAnswer = HttpStatusCode.PayloadTooLarge
+        storePhoto(plant, "p-third", "2027-01-11")
+        compose.tap("back") // the plant's page reads its records anew
+        compose.awaitTag("detail-name")
+        assertOnItsWay(0, MESSAGE_PHOTO_UPLOADING)
+        val words = CompletableDeferred<Unit>().also { writeGate = it }
+        storePlant("스투키")
+        third.complete(Unit)
+        awaitQueued("p-third", "rejected")
+        compose.waitUntil("the new plant on its way", 20_000) { writesHeld == 1 }
+        assertOnItsWay(0, "사진이 너무 커서 보낼 수 없어요. 20MB 이하인 사진을 골라 주세요.")
+        compose.node("change-photo-0")
+        words.complete(Unit)
     }
 }
