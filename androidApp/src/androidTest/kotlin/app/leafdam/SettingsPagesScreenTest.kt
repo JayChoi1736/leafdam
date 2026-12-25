@@ -23,7 +23,13 @@ import app.leafdam.data.GrowthPhoto
 import app.leafdam.data.GrowthRepository
 import app.leafdam.data.LEAFDAM_DATABASE_FILE
 import app.leafdam.data.PlantRepository
+import app.leafdam.data.RecordedDate
+import app.leafdam.data.SyncState
 import app.leafdam.data.UnsentChanges
+import app.leafdam.data.WateringEvent
+import app.leafdam.data.WateringEventKind
+import app.leafdam.data.WateringRepository
+import app.leafdam.ui.syncLabel
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
@@ -173,6 +179,25 @@ class SettingsPagesScreenTest {
         }
         compose.waitUntil("the photo of plant 1", 20_000) { picture(1).let { it.getPixel(it.width / 2, it.height / 2) } == Color.RED }
         assertFalse("plants 2 and 3 look the same", picture(2).sameAs(picture(3)))
+    }
+
+    /** What was recorded about a plant stands in its history, and so does why the server refused it. */
+    @Test
+    fun aRefusedRecordLeadsToItsReasonInTheHistory() {
+        compose.signInAs(EMAIL, PASSWORD, USER)
+        runBlocking {
+            val database = LeafdamEnvironment.database(context)
+            val plant = PlantRepository(database).add("몬스테라", null)
+            val watered = WateringEvent("w-1", plant.id, WateringEventKind.COMPLETED, 1_700_000_000_000, RecordedDate.Fixed(19_676, "Asia/Seoul"))
+            assertTrue(WateringRepository(database).record(watered))
+        }
+        sql("UPDATE sync_queue SET state = 'rejected' WHERE table_name = 'care_events'")
+        compose.tap("open-sync")
+        compose.awaitText("sync-check-1", "보내지 못한 기록 1건")
+        compose.tap("sync-check-1")
+        compose.awaitText("sync-history-0", syncLabel(SyncState.REJECTED))
+        compose.tap("back")
+        compose.awaitTag("sync-state")
     }
 
     @Test

@@ -3,12 +3,13 @@ package app.leafdam
 import app.leafdam.data.SyncStateRow
 import app.leafdam.data.SyncStatuses
 import app.leafdam.data.SyncTable
+import app.leafdam.ui.RecordKind
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
 class SettingsPagesTest {
-    private val pick = PlantCheck(plantId = 1, name = "몬스테라", conflicts = 2, stuck = 0)
-    private val refused = PlantCheck(plantId = 2, name = "스투키", conflicts = 0, stuck = 1)
+    private val pick = PlantCheck(plantId = 1, name = "몬스테라", conflicts = 2, stuck = 0, stuckIn = emptySet())
+    private val refused = PlantCheck(plantId = 2, name = "스투키", conflicts = 0, stuck = 1, stuckIn = setOf(SyncTable.PHOTOS))
 
     @Test
     fun theSyncRowSaysWhatNeedsTheUserBeforeWhatOnlyWaits() {
@@ -34,6 +35,21 @@ class SettingsPagesTest {
             ),
         )
         assertEquals(listOf(3, 0, 0), listOf(1L, 2L, 3L).map(statuses::stuckOfPlant))
+        assertEquals(setOf(SyncTable.PHOTOS, SyncTable.GROWTH_RECORDS), statuses.stuckTablesOfPlant(1))
+        assertEquals(emptySet(), statuses.stuckTablesOfPlant(2))
+    }
+
+    /** The plant's own page says why the plant or a schedule was refused; a record's reason stands with the record in the history. */
+    @Test
+    fun aPlantToCheckOpensWhereTheReasonStands() {
+        fun opened(vararg stuckIn: SyncTable) = refused.copy(stuckIn = stuckIn.toSet()).opens
+        assertEquals(Screen.Conflicts(1), pick.opens)
+        assertEquals(Screen.Conflicts(1), pick.copy(stuck = 1, stuckIn = setOf(SyncTable.PLANTS)).opens)
+        assertEquals(Screen.PlantDetail(2), opened(SyncTable.PLANTS))
+        assertEquals(Screen.PlantDetail(2), opened(SyncTable.REPOTTING_SCHEDULES, SyncTable.CARE_EVENTS))
+        assertEquals(Screen.History(2), opened(SyncTable.CARE_EVENTS))
+        assertEquals(Screen.History(2), opened(SyncTable.CARE_COMPLETIONS, SyncTable.PHOTOS))
+        assertEquals(Screen.History(2, RecordKind.GROWTH), opened(SyncTable.GROWTH_RECORDS, SyncTable.PHOTOS))
     }
 
     /** Nothing is said about the records until they were counted: an unread count is not "nothing to send". */

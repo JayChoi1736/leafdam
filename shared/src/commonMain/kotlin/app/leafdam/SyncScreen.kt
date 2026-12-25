@@ -20,6 +20,7 @@ import app.leafdam.data.PlantRepository
 import app.leafdam.data.SyncConflicts
 import app.leafdam.data.SyncState
 import app.leafdam.data.SyncStatuses
+import app.leafdam.data.SyncTable
 import app.leafdam.data.UnsentChanges
 import app.leafdam.design.ActionButton
 import app.leafdam.design.Artwork
@@ -39,12 +40,25 @@ import app.leafdam.resources.leafdam_scene_all_done
 import app.leafdam.resources.leafdam_scene_problem
 import app.leafdam.ui.KEPT_LOCAL
 import app.leafdam.ui.MESSAGE_ACCOUNT_OFFLINE
+import app.leafdam.ui.RecordKind
 import app.leafdam.ui.unsentNotice
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.flow.conflate
 
-/** A plant with something only the user can settle: [conflicts] to pick (CF-1 to CF-3), [stuck] records and photos the server did not take. */
-internal data class PlantCheck(val plantId: Long, val name: String, val conflicts: Int, val stuck: Int)
+/**
+ * A plant with something only the user can settle: [conflicts] to pick (CF-1 to CF-3), and [stuck]
+ * records and photos, of the tables [stuckIn], that the server did not take.
+ */
+internal data class PlantCheck(val plantId: Long, val name: String, val conflicts: Int, val stuck: Int, val stuckIn: Set<SyncTable>) {
+    /** Where to pick, or where the reason stands: with the plant and its schedules, else in its history. */
+    val opens: Screen
+        get() = when {
+            conflicts > 0 -> Screen.Conflicts(plantId)
+            stuckIn.any { it == SyncTable.PLANTS || it.isSchedule } -> Screen.PlantDetail(plantId)
+            stuckIn.all { it == SyncTable.GROWTH_RECORDS || it == SyncTable.PHOTOS } -> Screen.History(plantId, RecordKind.GROWTH)
+            else -> Screen.History(plantId)
+        }
+}
 
 /** What of an account has not reached the server. [unsent] counts what is in [checks] too; null when it could not be read. */
 internal data class SyncOverview(val unsent: Int?, val checks: List<PlantCheck>) {
@@ -66,9 +80,10 @@ internal class SyncOverviews(
         val waiting = plants.getAll().map {
             // A rejected record outranks a conflict in the plant's state, so both may hold one to pick.
             val asks = sync.anyOfPlant(it.id).let { state -> state == SyncState.CONFLICT || state == SyncState.REJECTED }
-            PlantCheck(it.id, it.name, if (asks) conflicts.forPlant(it.id).size + deletes.forPlant(it.id).size else 0, sync.stuckOfPlant(it.id))
+            val picks = if (asks) conflicts.forPlant(it.id).size + deletes.forPlant(it.id).size else 0
+            PlantCheck(it.id, it.name, picks, sync.stuckOfPlant(it.id), sync.stuckTablesOfPlant(it.id))
         }
-        val deleted = deletes.deletedPlants().map { PlantCheck(it.plantId, it.plantName, conflicts = 1, stuck = 0) }
+        val deleted = deletes.deletedPlants().map { PlantCheck(it.plantId, it.plantName, conflicts = 1, stuck = 0, stuckIn = emptySet()) }
         return SyncOverview(count(userId), (waiting + deleted).filter { it.conflicts + it.stuck > 0 })
     }
 
@@ -156,7 +171,7 @@ private fun SyncPage(overview: SyncOverview?, offline: Boolean, navigator: Scree
             overview.conflicts > 0 ->
                 "확인이 필요한 기록이 ${overview.conflicts}건 있어요" to "다른 기기에서도 바뀐 기록이에요. 남길 내용을 고르면 모든 기기에 반영해요."
             overview.onlyStuck ->
-                "보내지 못한 기록이 ${overview.stuck}건 있어요" to "자동으로 다시 보내지 않아요. 식물 화면에서 이유를 확인해 주세요."
+                "보내지 못한 기록이 ${overview.stuck}건 있어요" to "자동으로 다시 보내지 않아요. 아래에서 식물을 눌러 이유를 확인해 주세요."
             unsent > 0 -> unsentNotice(unsent) to "이 기기에 저장했어요. 인터넷에 연결되면 자동으로 보내요."
             else -> "보낼 기록이 없어요" to "이 기기의 기록을 모두 보냈어요. 새 기록도 이 기기에 먼저 저장하고 자동으로 보내요."
         }
@@ -170,13 +185,12 @@ private fun SyncPage(overview: SyncOverview?, offline: Boolean, navigator: Scree
         RowsCard {
             overview.checks.forEachIndexed { index, check ->
                 if (index > 0) Hairline()
-                val picks = check.conflicts > 0
                 MenuRow(
                     { picture(check.plantId) },
                     check.name,
                     "sync-check-${check.plantId}",
-                    if (picks) "확인이 필요한 기록 ${check.conflicts}건" else "보내지 못한 기록 ${check.stuck}건",
-                ) { navigator.open(if (picks) Screen.Conflicts(check.plantId) else Screen.PlantDetail(check.plantId)) }
+                    if (check.conflicts > 0) "확인이 필요한 기록 ${check.conflicts}건" else "보내지 못한 기록 ${check.stuck}건",
+                ) { navigator.open(check.opens) }
             }
         }
     }
