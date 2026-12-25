@@ -5,11 +5,13 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.room.useWriterConnection
@@ -33,15 +35,27 @@ private fun SemanticsNode.allTexts(): List<String> =
     config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } +
         listOfNotNull(config.getOrNull(SemanticsProperties.EditableText)?.text) + children.flatMap { it.allTexts() }
 
+/** A long page also composes the item it would show next; that one has no place on the page yet and is not shown. */
 internal fun ComposeTestRule.isShown(tag: String): Boolean =
-    onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+    onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().any { it.layoutInfo.isPlaced }
 
 /**
  * Screens read Room on IO after they compose, and Compose's idle sync does not wait for that. So
  * every helper waits for [tag] first.
  */
 internal fun ComposeTestRule.awaitTag(tag: String, timeoutMillis: Long = WAIT_MILLIS) {
-    waitUntil("a node tagged '$tag'", timeoutMillis) { isShown(tag) }
+    waitUntil("a node tagged '$tag'", timeoutMillis) { isShown(tag) || scrollPageTo(tag) }
+}
+
+/** A long page draws only what is on screen, so what is further down has to be scrolled to before it is there. */
+private fun ComposeTestRule.scrollPageTo(tag: String): Boolean {
+    if (!isShown("page-list")) return false
+    return try {
+        onNodeWithTag("page-list", useUnmergedTree = true).performScrollToNode(hasTestTag(tag))
+        true
+    } catch (e: AssertionError) {
+        false
+    }
 }
 
 internal fun ComposeTestRule.awaitGone(tag: String, timeoutMillis: Long = WAIT_MILLIS) {
@@ -61,10 +75,10 @@ internal fun ComposeTestRule.awaitText(tag: String, value: String, timeoutMillis
     }
 }
 
-/** The node tagged [tag], scrolled into view when it is on a page that scrolls. */
+/** The node tagged [tag], scrolled into view when it is on a page that scrolls; a part of a card when it is no node of its own. */
 internal fun ComposeTestRule.node(tag: String): SemanticsNodeInteraction {
     awaitTag(tag)
-    val node = onNodeWithTag(tag)
+    val node = onNodeWithTag(tag, useUnmergedTree = onAllNodesWithTag(tag).fetchSemanticsNodes().isEmpty())
     val scrolls = generateSequence(node.fetchSemanticsNode().parent) { it.parent }.any { SemanticsActions.ScrollBy in it.config }
     return if (scrolls) node.performScrollTo() else node
 }
@@ -103,6 +117,18 @@ internal fun ComposeTestRule.openPlant(plantId: Long) {
     openTab(Tab.PLANTS)
     tap("plant-item-$plantId")
     awaitTag("detail-name")
+}
+
+/** Opens 전체 기록 from the open plant's detail. */
+internal fun ComposeTestRule.openHistory() {
+    tap("open-history")
+    waitUntil("the history", WAIT_MILLIS) { isShown("history-title") || isShown("history-empty") }
+}
+
+/** Taps [action] in the menu of the open plant's detail: `edit-plant`, `menu-history` or `delete-plant`. */
+internal fun ComposeTestRule.tapInPlantMenu(action: String) {
+    tap("plant-menu")
+    tap(action)
 }
 
 /** Adds a plant from 내 식물 and waits until the list is back. */

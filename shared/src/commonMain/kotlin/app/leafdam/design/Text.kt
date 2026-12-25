@@ -14,6 +14,7 @@ import androidx.compose.ui.graphics.takeOrElse
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -84,3 +85,6 @@ internal fun Modifier.tagged(tag: String): Modifier = if (tag.isEmpty()) this el
 
 /** A screen reader reads this text out when it appears or changes. */
 internal fun Modifier.announced(): Modifier = semantics { liveRegion = LiveRegionMode.Polite }
+
+/** A screen reader gets the full sentence [text] where the screen draws it short or in pieces. */
+internal fun Modifier.spokenAs(text: String): Modifier = clearAndSetSemantics { this.text = AnnotatedString(text) }

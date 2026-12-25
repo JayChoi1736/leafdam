@@ -186,7 +186,11 @@ class PullLocalSupabaseTest {
         compose.type("growth-memo", "새 잎")
         compose.tap("save")
         compose.awaitText("growth-0", "새 잎", WAIT)
-        listOf("sync-detail-plant", "sync-schedule", "sync-history-0", "sync-growth-0").forEach { compose.awaitGone(it, 60_000) }
+        listOf("sync-detail-plant", "sync-schedule", "sync-growth-0").forEach { compose.awaitGone(it, 60_000) }
+        compose.openHistory()
+        compose.awaitTag("history-0", WAIT)
+        compose.awaitGone("sync-history-0", 60_000)
+        compose.tap("back")
         val server = LocalSupabase.ownRows(token)
         listOf("plants", "watering_schedules", "care_events", "growth_records").forEach { assertEquals(it, 1, server.getJSONArray(it).length()) }
 

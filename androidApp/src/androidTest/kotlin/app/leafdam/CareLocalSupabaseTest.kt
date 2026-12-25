@@ -251,9 +251,11 @@ class CareLocalSupabaseTest {
         compose.awaitText("snackbar", "비료를 줬어요", 20_000)
         compose.awaitGone("today-care-fertilizing-1", 20_000)
         compose.openPlant(1)
-        compose.awaitText("care-history-0", "비료 완료", 20_000)
-        listOf("sync-detail-plant", "sync-care-schedule-fertilizing", "sync-care-schedule-repotting", "sync-care-history-0")
+        listOf("sync-detail-plant", "sync-care-schedule-fertilizing", "sync-care-schedule-repotting")
             .forEach { compose.awaitGone(it, 60_000) }
+        compose.openHistory()
+        compose.awaitText("care-history-0", "비료 줌", 20_000)
+        compose.awaitGone("sync-care-history-0", 60_000)
 
         // The server has one row in each new table; both schedules share the plant's id, as watering's does.
         val server = LocalSupabase.ownRows(token)
@@ -297,6 +299,7 @@ class CareLocalSupabaseTest {
         scenario!!.moveToState(Lifecycle.State.CREATED)
         scenario!!.moveToState(Lifecycle.State.RESUMED)
         compose.awaitText("care-history-0", "취소됨", 60_000)
+        compose.tap("back")
         compose.awaitText("detail-care-fertilizing", "오늘 비료", 20_000)
         compose.openTab(Tab.TODAY)
         compose.awaitText("today-care-fertilizing-1", "오늘 비료", 20_000)

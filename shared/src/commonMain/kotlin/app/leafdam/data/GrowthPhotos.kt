@@ -60,8 +60,12 @@ interface GrowthPhotos : PhotoFiles {
     suspend fun discardStaged(photoId: String)
 
     /**
-     * The image of [photoId] (kept, else staged), or null when the file is missing or not an image.
-     * Its longer side is less than twice [maxSide] px, unless the photo itself is smaller.
+     * The image of [photoId] (kept, else staged) the way up it was taken, or null when the file is
+     * missing or not an image. Its longer side is less than twice [maxSide] px, unless the photo
+     * itself is smaller. Read and decoded off the main thread.
      */
     suspend fun load(photoId: String, maxSide: Int = 1024): ImageBitmap?
+
+    /** What [load] gave lately for the same arguments, if it is still in memory; reads no file. */
+    fun recent(photoId: String, maxSide: Int): ImageBitmap?
 }

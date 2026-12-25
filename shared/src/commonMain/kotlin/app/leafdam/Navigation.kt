@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.setValue
 import app.leafdam.data.CareType
+import app.leafdam.ui.RecordKind
 
 enum class Tab(val root: Screen) {
     TODAY(Screen.Today),
@@ -29,6 +30,12 @@ sealed interface Screen {
 
     /** Write a growth record of the plant, or edit its record [recordId]. */
     data class EditGrowth(val plantId: Long, val recordId: String?) : Screen
+
+    /** Everything recorded about the plant, only [kind] at first; null shows all kinds. */
+    data class History(val plantId: Long, val kind: RecordKind? = null) : Screen
+
+    /** The photo of growth record [recordId] across the screen. */
+    data class GrowthPhoto(val plantId: Long, val recordId: String) : Screen
 
     /** Pick one of the two values of each record of the plant that conflicts with another device's change (CF-1). */
     data class Conflicts(val plantId: Long) : Screen
@@ -158,6 +165,8 @@ class Navigator private constructor(tab: Tab, ways: Map<Tab, List<Visit>>, priva
             is Screen.EditCareSchedule -> "care-schedule:${screen.plantId}:${screen.type.name}"
             is Screen.EditEvent -> "event:${screen.plantId}"
             is Screen.EditGrowth -> "growth:${screen.plantId}" + (screen.recordId?.let { ":$it" } ?: "")
+            is Screen.History -> "history:${screen.plantId}" + (screen.kind?.let { ":${it.name}" } ?: "")
+            is Screen.GrowthPhoto -> "photo:${screen.plantId}:${screen.recordId}"
             is Screen.Conflicts -> "conflicts:${screen.plantId}"
             is Screen.Suggestions -> "suggest:${screen.plantId}"
             Screen.Account -> "account"
@@ -193,6 +202,8 @@ class Navigator private constructor(tab: Tab, ways: Map<Tab, List<Visit>>, priva
                 "care-schedule" -> CareType.entries.firstOrNull { it.name == detail }?.let { Screen.EditCareSchedule(plantId, it) }
                 "event" -> Screen.EditEvent(plantId)
                 "growth" -> Screen.EditGrowth(plantId, detail)
+                "history" -> Screen.History(plantId, RecordKind.entries.firstOrNull { it.name == detail })
+                "photo" -> detail?.let { Screen.GrowthPhoto(plantId, it) }
                 "conflicts" -> Screen.Conflicts(plantId)
                 "suggest" -> Screen.Suggestions(plantId)
                 else -> null

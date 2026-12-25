@@ -271,7 +271,9 @@ class AccountSwitchTest {
         assertPlantsShown(1, 2)
         compose.openPlant(2)
         compose.awaitText("detail-name", "몬스테라")
+        compose.openHistory()
         compose.awaitTag("history-0")
+        compose.tap("back")
         compose.tap("back")
 
         // A restart restores A's session and opens on A's records, never B's.

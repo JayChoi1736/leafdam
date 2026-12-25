@@ -2,6 +2,7 @@ package app.leafdam
 
 import androidx.compose.runtime.saveable.SaverScope
 import app.leafdam.data.CareType
+import app.leafdam.ui.RecordKind
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -217,6 +218,13 @@ class NavigatorTest {
             Screen.EditGrowth(9, "a:b|c"),
             Screen.Conflicts(10),
             Screen.Suggestions(Long.MAX_VALUE),
+            Screen.History(11),
+            Screen.History(12, RecordKind.WATERING),
+            Screen.History(13, RecordKind.FERTILIZING),
+            Screen.History(14, RecordKind.REPOTTING),
+            Screen.History(15, RecordKind.GROWTH),
+            Screen.GrowthPhoto(16, "g-1799708700000-ab12"),
+            Screen.GrowthPhoto(17, "a:b|c"),
             Screen.Account,
             Screen.Withdraw,
             Screen.Sync,

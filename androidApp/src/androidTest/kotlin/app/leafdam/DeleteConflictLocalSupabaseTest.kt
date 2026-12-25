@@ -246,7 +246,7 @@ class DeleteConflictLocalSupabaseTest {
 
     /**
      * X signs a new account in and adds 몬스테라 in 거실, due today every 7 days; Y signs in, reads
-     * it and records E1 (completed 3 days ago) and E2 (snoozed yesterday); X reads them.
+     * it and records E1 (completed 3 days ago) and E2 (snoozed yesterday); X reads them on 전체 기록.
      * Returns (token, user id, Y).
      */
     private fun twoDevicesWithHistory(prefix: String): Triple<String, String, Device> {
@@ -275,6 +275,7 @@ class DeleteConflictLocalSupabaseTest {
         }
         assertEquals(2, live(token, "care_events").size)
         // X reads E1 and E2 on its next connection.
+        compose.openHistory()
         airplaneMode(true)
         airplaneMode(false)
         afterReconnect { compose.isShown("history-1") }
@@ -300,7 +301,7 @@ class DeleteConflictLocalSupabaseTest {
         compose.tap("done-1")
         compose.awaitTag("today-empty", 20_000)
         compose.openPlant(1)
-        compose.tap("edit-plant")
+        compose.tapInPlantMenu("edit-plant")
         compose.type("plant-name", "몬스테라 큰 화분")
         compose.tap("save")
         compose.awaitText("detail-name", "몬스테라 큰 화분", 20_000)
@@ -311,9 +312,12 @@ class DeleteConflictLocalSupabaseTest {
         // E9 (the newest, first in the history) may wait for a retry if the first send met the
         // network still coming up; it joins the plant's conflict once sent.
         val conflictLine = "다른 기기에서 바뀐 기록은 보내지 않았어요."
-        afterReconnect { has("sync-history-0", conflictLine) && has("sync-detail-plant", conflictLine) }
-        compose.awaitText("open-conflicts", "동기화 충돌 해결 (1건)", 20_000)
+        afterReconnect { has("sync-detail-plant", conflictLine) }
+        compose.openHistory()
+        afterReconnect { has("sync-history-0", conflictLine) }
         compose.awaitTag("history-2", 20_000)
+        compose.tap("back")
+        compose.awaitText("open-conflicts", "동기화 충돌 해결 (1건)", 20_000)
         assertEquals(before.map { it.getString("id") }.sorted(), ids(rows(token, "care_events")))
         runBlocking {
             assertEquals("the device that synced first has nothing to pick", 0, y.queue.count(userId))
@@ -359,9 +363,13 @@ class DeleteConflictLocalSupabaseTest {
         val history = ids(rows(token, "care_events"))
         compose.tap("deletion-keep-0")
         compose.awaitText("detail-name", "몬스테라 큰 화분", 20_000)
-        listOf("sync-detail-plant", "sync-schedule", "sync-history-0", "sync-history-1", "sync-history-2").forEach { compose.awaitGone(it, 60_000) }
-        compose.awaitTag("history-2", 20_000)
+        listOf("sync-detail-plant", "sync-schedule").forEach { compose.awaitGone(it, 60_000) }
         assertFalse(compose.isShown("open-conflicts"))
+        compose.openHistory()
+        (0..2).forEach {
+            compose.awaitTag("history-$it", 20_000)
+            compose.awaitGone("sync-history-$it", 60_000)
+        }
 
         // The server has P1 back with its id, its schedule, E1, E2 and E9: three live records, no copy.
         compose.waitUntil(60_000) { live(token, "care_events").size == 3 }
@@ -400,7 +408,7 @@ class DeleteConflictLocalSupabaseTest {
         }
         airplaneMode(true)
         compose.openPlant(1)
-        compose.tap("delete-plant")
+        compose.tapInPlantMenu("delete-plant")
         compose.tap("confirm-delete-plant")
         compose.awaitTag("plants-empty", 20_000)
         airplaneMode(false)
@@ -506,7 +514,7 @@ class DeleteConflictLocalSupabaseTest {
 
         // X deletes the plant offline before its photo goes again; back online, the photo gets 409.
         airplaneMode(true)
-        compose.tap("delete-plant")
+        compose.tapInPlantMenu("delete-plant")
         compose.tap("confirm-delete-plant")
         compose.awaitTag("plants-empty", 20_000)
         val before = photoWriteStatuses.size
