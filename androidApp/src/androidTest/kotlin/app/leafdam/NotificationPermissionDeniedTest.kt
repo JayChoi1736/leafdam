@@ -1,14 +1,12 @@
 package app.leafdam
 
 import android.Manifest
-import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Activity
 import android.app.Instrumentation
 import android.app.NotificationManager
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.provider.Settings
-import android.view.accessibility.AccessibilityNodeInfo
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
@@ -16,6 +14,7 @@ import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.core.app.ActivityScenario
+import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import app.leafdam.data.LEAFDAM_DATABASE_FILE
 import kotlinx.coroutines.runBlocking
@@ -39,6 +38,7 @@ import org.junit.Test
  * so this needs a process in which the permission was never granted: scripts/e2e_local.sh runs this
  * class first on a fresh install. Anywhere else (another class granted it first) it is skipped.
  */
+@SdkSuppress(minSdkVersion = 33) // the first version with a notification permission
 class NotificationPermissionDeniedTest {
     @get:Rule
     val compose = createEmptyComposeRule()
@@ -79,23 +79,7 @@ class NotificationPermissionDeniedTest {
         compose.node("today-item-1").assertTextContains("몬스테라")
     }
 
-    /** Presses "Don't allow" in the system permission dialog, as the user would. */
-    private fun denyInTheSystemDialog() {
-        val automation = instrumentation.uiAutomation
-        automation.serviceInfo = automation.serviceInfo.apply { flags = flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS }
-        val deadline = System.currentTimeMillis() + 20_000
-        while (System.currentTimeMillis() < deadline) {
-            val deny = automation.rootInActiveWindow
-                ?.findAccessibilityNodeInfosByViewId("com.android.permissioncontroller:id/permission_deny_button")
-                ?.firstOrNull()
-            if (deny != null) {
-                assertTrue("pressing Don't allow", deny.performAction(AccessibilityNodeInfo.ACTION_CLICK))
-                return
-            }
-            Thread.sleep(200)
-        }
-        throw AssertionError("no permission dialog; active window: ${automation.rootInActiveWindow?.packageName}")
-    }
+    private fun denyInTheSystemDialog() = answerPermissionDialog("permission_deny_button")
 
     @Test
     fun deniedAtTheFirstScheduleSaveTodayStillShowsThePlantWithTheNotice() {

@@ -92,8 +92,7 @@ class MainActivityTest {
     @Before
     fun freshInstall() {
         // Reminders are not under test here; granting keeps the first-save permission dialog out of the way.
-        InstrumentationRegistry.getInstrumentation().uiAutomation
-            .grantRuntimePermission(context.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
+        allowNotifications()
         LeafdamEnvironment.closeDatabase()
         context.deleteDatabase(LEAFDAM_DATABASE_FILE)
         context.deleteSharedPreferences(PlacePreferences.PREFS_NAME)
