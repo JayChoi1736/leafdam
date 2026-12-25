@@ -30,6 +30,8 @@ import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performTextClearance
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -904,6 +906,38 @@ class MainActivityTest {
         compose.awaitGone("leave-question")
         for (step in 2..4) compose.goToStep(step)
         assertScheduleKept()
+    }
+
+    @Test
+    fun anErrorUnderANameOrAMemoStaysUntilTheValueIsRight() {
+        fun assertStaysUntilRight(field: String, error: String, right: String) {
+            compose.node("$field-error").assertTextEquals(error)
+            compose.onNodeWithTag(field).performTextInput(" ")
+            compose.node("$field-error").assertTextEquals(error)
+            compose.type(field, right)
+            compose.awaitGone("$field-error")
+        }
+        launch()
+        compose.openTab(Tab.PLANTS)
+        compose.tap("add-plant")
+        compose.tap("next")
+        assertStaysUntilRight("plant-name", ERROR_BLANK_NAME, "몬스테라")
+        for (step in 2..4) compose.goToStep(step)
+        compose.tap("save-without-schedule")
+        compose.awaitText("detail-name", "몬스테라")
+
+        compose.tapInPlantMenu("edit-plant")
+        compose.node("plant-name").performTextClearance()
+        compose.tap("save")
+        assertStaysUntilRight("plant-name", ERROR_BLANK_NAME, "스투키")
+        compose.tap("save")
+        compose.awaitText("detail-name", "스투키")
+
+        compose.tap("add-growth")
+        compose.tap("save")
+        assertStaysUntilRight("growth-memo", ERROR_GROWTH_EMPTY, "새 잎")
+        compose.tap("save")
+        compose.awaitText("growth-0", "새 잎")
     }
 
     @Test

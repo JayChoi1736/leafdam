@@ -20,19 +20,24 @@ data class GrowthInput(val epochDay: Long, val memo: String)
 
 data class GrowthInputResult(val input: GrowthInput?, val dateError: String?, val memoError: String?)
 
+/** What is wrong with a growth record's memo, or null when it can be stored. It may be blank only when the record [hasPhoto]. */
+fun memoProblem(memo: String, hasPhoto: Boolean): String? {
+    val length = memo.trim().length
+    return when {
+        length > MAX_GROWTH_MEMO_LENGTH -> ERROR_GROWTH_MEMO_LONG
+        length == 0 && !hasPhoto -> ERROR_GROWTH_EMPTY
+        else -> null
+    }
+}
+
 /**
  * Checks the growth form at the moment of saving. [epochDay] may not be after [todayEpochDay]. The
- * memo is trimmed and may be blank only when [hasPhoto].
+ * memo is trimmed and has to pass [memoProblem].
  */
 fun checkGrowth(epochDay: Long, memo: String, hasPhoto: Boolean, todayEpochDay: Long): GrowthInputResult {
     val dateError = if (epochDay in growthDays(todayEpochDay)) null else ERROR_GROWTH_FUTURE
-    val trimmed = memo.trim()
-    val memoError = when {
-        trimmed.length > MAX_GROWTH_MEMO_LENGTH -> ERROR_GROWTH_MEMO_LONG
-        trimmed.isEmpty() && !hasPhoto -> ERROR_GROWTH_EMPTY
-        else -> null
-    }
-    val input = if (dateError == null && memoError == null) GrowthInput(epochDay, trimmed) else null
+    val memoError = memoProblem(memo, hasPhoto)
+    val input = if (dateError == null && memoError == null) GrowthInput(epochDay, memo.trim()) else null
     return GrowthInputResult(input, dateError, memoError)
 }
 

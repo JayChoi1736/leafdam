@@ -51,6 +51,7 @@ import app.leafdam.ui.ScheduleInput
 import app.leafdam.ui.WATERING_INTERVALS
 import app.leafdam.ui.firstPhotoMessage
 import app.leafdam.ui.knownPlaces
+import app.leafdam.ui.nameProblem
 import app.leafdam.ui.parsePlantInput
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.launch
@@ -113,12 +114,8 @@ internal fun AddPlantForm(
     BackHandler(enabled = step != AddStep.NAME, onBack = ::back)
 
     fun leaveName() {
-        if (name.isBlank()) {
-            nameError = ERROR_BLANK_NAME
-            nameFocus.requestFocus()
-        } else {
-            step = AddStep.PLACE
-        }
+        nameError = nameProblem(name)
+        if (nameError != null) nameFocus.requestFocus() else step = AddStep.PLACE
     }
 
     fun submit(scheduled: Boolean) {
@@ -170,9 +167,9 @@ internal fun AddPlantForm(
                         LabeledField(
                             "식물 이름", name, "plant-name", nameError, placeholder = "예: 몬스테라", imeAction = ImeAction.Next,
                             onImeAction = { leaveName() }, focus = nameFocus,
-                        ) {
-                            name = it
-                            nameError = null
+                        ) { typed ->
+                            name = typed
+                            nameError = nameError?.let { nameProblem(typed) }
                         }
                     }
                     FocusOnOpen(nameFocus)

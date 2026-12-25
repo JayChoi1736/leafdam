@@ -19,11 +19,13 @@ sealed interface PlantInput {
     data object BlankName : PlantInput
 }
 
+/** What is wrong with a plant's name, or null when it can be stored. */
+fun nameProblem(name: String): String? = if (name.isBlank()) ERROR_BLANK_NAME else null
+
 /** Trims both fields. A blank name is an error; a blank location means "not given" (null). */
 fun parsePlantInput(name: String, location: String): PlantInput {
-    val trimmedName = name.trim()
-    if (trimmedName.isEmpty()) return PlantInput.BlankName
-    return PlantInput.Valid(trimmedName, location.trim().ifEmpty { null })
+    if (nameProblem(name) != null) return PlantInput.BlankName
+    return PlantInput.Valid(name.trim(), location.trim().ifEmpty { null })
 }
 
 private const val OFFERED_PLACES = 3

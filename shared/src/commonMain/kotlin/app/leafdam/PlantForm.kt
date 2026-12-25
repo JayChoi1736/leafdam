@@ -27,6 +27,7 @@ import app.leafdam.design.leaveGuard
 import app.leafdam.ui.ERROR_BLANK_NAME
 import app.leafdam.ui.PlantInput
 import app.leafdam.ui.knownPlaces
+import app.leafdam.ui.nameProblem
 import app.leafdam.ui.parsePlantInput
 import kotlinx.coroutines.launch
 
@@ -106,9 +107,9 @@ private fun LoadedPlantForm(
             LabeledField(
                 "식물 이름", name, "plant-name", nameError, placeholder = "예: 몬스테라", imeAction = ImeAction.Next,
                 onImeAction = { locationFocus.requestFocus() }, enabled = !saving, focus = nameFocus,
-            ) {
-                name = it
-                nameError = null
+            ) { typed ->
+                name = typed
+                nameError = nameError?.let { nameProblem(typed) }
             }
             LabeledField(
                 "장소", location, "plant-location", null, placeholder = "예: 책상 한쪽", helper = "비워 두어도 돼요.",

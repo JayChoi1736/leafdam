@@ -39,6 +39,7 @@ import app.leafdam.ui.MESSAGE_SAVE_FAILED
 import app.leafdam.ui.checkGrowth
 import app.leafdam.ui.growthDays
 import app.leafdam.ui.growthQuickDays
+import app.leafdam.ui.memoProblem
 import app.leafdam.ui.pastDayLabel
 import app.leafdam.ui.pickMessage
 import kotlinx.coroutines.launch
@@ -171,9 +172,9 @@ private fun LoadedGrowthForm(
             LabeledField(
                 "메모", memo, "growth-memo", error, placeholder = "예: 새 잎이 한 장 나왔어요.", singleLine = false,
                 enabled = !saving, focus = memoFocus,
-            ) {
-                memo = it
-                memoError = null
+            ) { typed ->
+                memo = typed
+                memoError = memoError?.let { memoProblem(typed, hasPhoto = draft.photo != null) }
             }
         }
         saveError?.let { AnswerNotice(it, "save-error") }
