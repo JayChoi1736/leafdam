@@ -202,6 +202,19 @@ class SyncConflictTest {
         compose.awaitText("detail-name", "몬스테라")
     }
 
+    /** Two devices completed today's watering offline, at 08:00 and 08:05 in Seoul (SYNC-05). */
+    private fun wateredTwiceToday() {
+        for ((id, at) in listOf(WATERED_A to "2027-01-11T23:00:00+00:00", WATERED_B to "2027-01-11T23:05:00+00:00")) {
+            put(
+                "care_events",
+                JSONObject().put("id", id).put("plant_id", PLANT).put("request_id", id).put("kind", "completed")
+                    .put("occurred_at", at).put("recorded_on", "2027-01-12").put("recorded_zone_id", "Asia/Seoul")
+                    .put("closed_due_on", "2027-01-12").put("due_after_on", "2027-01-19").put("canceled_at", JSONObject.NULL)
+                    .put("corrected_at", JSONObject.NULL).put("server_version", 1),
+            )
+        }
+    }
+
     @Synchronized
     private fun serverRow(table: String, id: String): JSONObject = JSONObject(rows.getValue(table to id).toString())
 
@@ -408,14 +421,49 @@ class SyncConflictTest {
     }
 
     @Test
+    fun aRecordDeletedHereAndChangedElsewhereWaitsForThePick() {
+        wateredTwiceToday()
+        signInAndOpenThePlant()
+        fun changeItElsewhereAndDeleteItHere(at: String) {
+            changeElsewhere("care_events", WATERED_B, "corrected_at", at)
+            compose.tap("open-repeated-watering")
+            compose.tap("delete-repeat-0")
+            compose.tap("confirm-delete-repeat")
+            compose.awaitGone("same-day-0")
+            compose.tap("back")
+            compose.tap("open-conflicts")
+            compose.awaitText("conflict-title", "다른 기기에서 기록을 바꿨어요")
+            compose.awaitConflict(
+                mine = listOf("물주기 기록", "삭제 대기"),
+                theirs = listOf("날짜", "1월 12일 (화)", "기록", "물 줌", "상태", "바뀜"),
+            )
+        }
+
+        // 삭제 취소 brings the record back here as the other device has it, and sends nothing.
+        changeItElsewhereAndDeleteItHere("2027-01-12T00:10:00+00:00")
+        val sent = writes.size
+        compose.settleConflict("deletion-keep")
+        compose.awaitGone("open-conflicts")
+        compose.awaitTag("open-repeated-watering") // both completions are there again
+        assertEquals(sent, writes.size)
+        assertTrue("the server keeps it", serverRow("care_events", WATERED_B).isNull("deleted_at"))
+
+        // 그래도 삭제 asks first; the server loses the record only after the yes, and only that one.
+        changeItElsewhereAndDeleteItHere("2027-01-12T00:20:00+00:00")
+        compose.settleConflict("deletion-delete")
+        compose.awaitText("deletion-question", "이 물주기 기록이 모든 기기에서 지워져요.")
+        assertTrue("the server keeps it until the user says yes", serverRow("care_events", WATERED_B).isNull("deleted_at"))
+        compose.tap("confirm-deletion")
+        compose.awaitGone("open-conflicts")
+        compose.waitUntil(10_000) { !serverRow("care_events", WATERED_B).isNull("deleted_at") }
+        assertTrue("the other one stays", serverRow("care_events", WATERED_A).isNull("deleted_at"))
+        compose.awaitText("detail-next-due", "1월 19일")
+        assertNoTag("open-repeated-watering")
+    }
+
+    @Test
     fun twoCompletionsOfOneDayShowTheNoticeAndOneIsDeletedHereAndOnTheServer() {
-        fun watered(id: String, at: String) = JSONObject().put("id", id).put("plant_id", PLANT).put("request_id", id).put("kind", "completed")
-            .put("occurred_at", at).put("recorded_on", "2027-01-12").put("recorded_zone_id", "Asia/Seoul")
-            .put("closed_due_on", "2027-01-12").put("due_after_on", "2027-01-19").put("canceled_at", JSONObject.NULL)
-            .put("corrected_at", JSONObject.NULL).put("server_version", 1)
-        // Two devices completed today's watering offline, at 08:00 and 08:05 in Seoul (SYNC-05).
-        put("care_events", watered(WATERED_A, "2027-01-11T23:00:00+00:00"))
-        put("care_events", watered(WATERED_B, "2027-01-11T23:05:00+00:00"))
+        wateredTwiceToday()
         signInAndOpenThePlant()
         assertNoTag("open-conflicts")
         compose.openHistory()
