@@ -355,8 +355,12 @@ class AccountRestoreScreenTest {
         compose.awaitText("detail-name", "몬스테라")
         compose.awaitText("detail-location", "거실")
         compose.awaitText("detail-next-due", "다음 물주기 1월 15일 · 3일 뒤")
-        compose.awaitText("history-0", "1월 12일 · 완료")
+        compose.openHistory()
+        compose.tap("history-kind-watering")
+        compose.awaitText("history-0", "1월 12일 (화)")
+        compose.awaitText("history-0", "물 줌")
         compose.onNodeWithTag("history-1").assertDoesNotExist()
+        compose.tap("back")
         compose.node("growth-0").assertTextContains("1월 12일 · 사진 1장").assertTextContains("새 잎")
         compose.waitUntil(10_000) { compose.isShown("growth-photo-0") || compose.isShown("growth-photo-0-missing") }
         compose.onNodeWithTag("growth-photo-0-missing", useUnmergedTree = true).assertDoesNotExist()

@@ -263,7 +263,7 @@ class SmallScreenTest {
             compose.tap("save")
             compose.awaitText("detail-interval", "14일마다")
 
-            compose.tap("edit-plant")
+            compose.tapInPlantMenu("edit-plant")
             compose.type("plant-location", "거실")
             whileWritesFail("plants") {
                 compose.tap("save")
@@ -310,12 +310,11 @@ class SmallScreenTest {
             compose.tap("back")
 
             whileWritesFail("plants") {
-                compose.tap("delete-plant")
+                compose.tapInPlantMenu("delete-plant")
                 compose.tap("confirm-delete-plant")
                 compose.awaitWhole("plant-message")
             }
-            compose.tap("delete-plant")
-            compose.tap("confirm-delete-plant")
+            compose.tap("confirm-delete-plant") // the question stays open with what went wrong
             compose.awaitTag("plants-empty")
         }
     }

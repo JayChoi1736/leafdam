@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -56,7 +57,7 @@ import org.jetbrains.compose.resources.DrawableResource
 private const val PLACEHOLDER_DELAY_MILLIS = 150L
 
 @Composable
-private fun gutter(): Dp {
+internal fun gutter(): Dp {
     val density = LocalDensity.current
     val width = with(density) { LocalWindowInfo.current.containerSize.width.toDp() }
     return when {
@@ -82,20 +83,34 @@ internal fun ScreenScaffold(
     bottomBar: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    ScreenFrame(title, onBack, actions, bottomBar) {
+        val body = Modifier.widthIn(max = Dimens.maxContentWidth).fillMaxWidth()
+            .padding(start = gutter(), end = gutter(), top = Dimens.contentTop, bottom = Dimens.snackbarClearance)
+        if (loading) {
+            Placeholders(body)
+        } else {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(body, Arrangement.spacedBy(Spacing.lg), content = content)
+            }
+        }
+    }
+}
+
+/** What every screen has around its content: the app bar, the app's messages and [bottomBar]. */
+@Composable
+internal fun ScreenFrame(
+    title: String,
+    onBack: (() -> Unit)?,
+    actions: @Composable RowScope.() -> Unit = {},
+    bottomBar: (@Composable () -> Unit)? = null,
+    content: @Composable BoxScope.() -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
     val sides = WindowInsets.safeDrawing.only(if (bottomBar == null) WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom else WindowInsetsSides.Horizontal)
     Column(Modifier.fillMaxSize().background(colors.background)) {
         AppBar(title, onBack, actions)
         Box(Modifier.weight(1f).fillMaxWidth().windowInsetsPadding(sides), contentAlignment = Alignment.TopCenter) {
-            val body = Modifier.widthIn(max = Dimens.maxContentWidth).fillMaxWidth()
-                .padding(start = gutter(), end = gutter(), top = 18.dp, bottom = Dimens.snackbarClearance)
-            if (loading) {
-                Placeholders(body)
-            } else {
-                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Column(body, Arrangement.spacedBy(Spacing.lg), content = content)
-                }
-            }
+            content()
             SnackbarHost(LocalSnackbars.current, Modifier.align(Alignment.BottomCenter))
         }
         if (bottomBar != null) {
@@ -314,22 +329,24 @@ internal fun EmptyState(
     }
 }
 
+/** Stands in for content that takes longer than a blink to load; [content] has the shape of what is coming. */
 @Composable
-private fun Placeholders(modifier: Modifier) {
+internal fun Placeholders(modifier: Modifier, content: @Composable ColumnScope.() -> Unit = { repeat(2) { PlaceholderCard() } }) {
     val visible by produceState(false) {
         delay(PLACEHOLDER_DELAY_MILLIS)
         value = true
     }
     if (!visible) return
-    Column(modifier.tagged("loading").semantics { contentDescription = "불러오는 중" }, Arrangement.spacedBy(Spacing.lg)) {
-        repeat(2) {
-            AppCard {
-                PlaceholderBar(0.6f, 30.dp)
-                PlaceholderBar(1f, 120.dp)
-                PlaceholderBar(1f, 15.dp)
-                PlaceholderBar(0.68f, 15.dp)
-            }
-        }
+    Column(modifier.tagged("loading").semantics { contentDescription = "불러오는 중" }, Arrangement.spacedBy(Spacing.lg), content = content)
+}
+
+@Composable
+private fun PlaceholderCard() {
+    AppCard {
+        PlaceholderBar(0.6f, 30.dp)
+        PlaceholderBar(1f, 120.dp)
+        PlaceholderBar(1f, 15.dp)
+        PlaceholderBar(0.68f, 15.dp)
     }
 }
 

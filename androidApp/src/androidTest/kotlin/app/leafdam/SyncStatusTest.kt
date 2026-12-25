@@ -146,6 +146,7 @@ class SyncStatusTest {
         compose.tap("done-1")
         compose.awaitTag("today-empty")
         compose.openPlant(1)
+        compose.openHistory()
         compose.awaitText("sync-history-0", syncLabel(SyncState.WAITING))
         compose.tap("edit-event")
         compose.tap("choose-skipped")
@@ -156,6 +157,8 @@ class SyncStatusTest {
         // The connection is back: everything goes out once and the lines go away.
         online.value = true
         compose.awaitGone("sync-history-0")
+        compose.tap("back")
+        compose.awaitTag("detail-name")
         compose.awaitGone("sync-schedule")
         compose.awaitGone("sync-detail-plant")
         assertEquals(listOf("plants", "watering_schedules", "care_events"), tables())
@@ -163,7 +166,7 @@ class SyncStatusTest {
 
         // The server fails: the change stays on the device and says so.
         serverDown = true
-        compose.tap("edit-plant")
+        compose.tapInPlantMenu("edit-plant")
         compose.type("plant-name", "몬스테라 큰 화분")
         compose.tap("save")
         compose.awaitText("detail-name", "몬스테라 큰 화분")
