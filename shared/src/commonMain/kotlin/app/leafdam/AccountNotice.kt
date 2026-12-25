@@ -38,8 +38,14 @@ internal fun AccountNotice(accounts: Accounts, navigator: ScreenNavigator, forge
         is AccountState.Deleted -> {
             var filesLeft by remember(current.account.userId) { mutableStateOf(false) }
             var busy by remember(current.account.userId) { mutableStateOf(false) }
-            Notice(deletedMessage(current.account), Res.drawable.leafdam_ic_info, textTag = "account-deleted-notice", title = TITLE_DELETED) {
-                if (filesLeft) StatusLine(MESSAGE_DELETED_FILES_LEFT, "deleted-files-left", failed = true)
+            Notice(
+                if (filesLeft) MESSAGE_DELETED_FILES_LEFT else deletedMessage(current.account),
+                Res.drawable.leafdam_ic_info,
+                textTag = if (filesLeft) "deleted-files-left" else "account-deleted-notice",
+                title = TITLE_DELETED,
+                problem = filesLeft,
+                news = filesLeft,
+            ) {
                 NoticeAction("확인", "deleted-ack", busy) {
                     if (busy) return@NoticeAction
                     busy = true

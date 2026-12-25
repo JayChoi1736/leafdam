@@ -69,6 +69,10 @@ private const val EMAIL_B = "b@leafdam.test"
 private val NOW = Instant.parse("2027-01-11T23:00:00Z").toEpochMilliseconds()
 private val SEOUL = TimeZone.of("Asia/Seoul")
 private val TODAY = LocalDate.parse("2027-01-12").toEpochDays()
+private val RESTORED = "기록을 복원했어요" to "식물 1개와 사진 1장을 더했어요."
+private val NOTHING_NEW = "새로 더할 기록이 없어요" to "기존 기록은 그대로예요."
+private val OTHER_ACCOUNT = "다른 계정의 백업 파일이에요" to "아무것도 복원하지 않았어요. 백업을 만든 계정으로 로그인한 뒤 다시 시도해 주세요."
+private val DAMAGED = "백업 파일을 읽을 수 없어요" to "잎담 백업 파일이 아니거나 읽을 수 없는 파일이에요. 아무것도 복원하지 않았어요."
 private val NEXT_DUE = LocalDate.parse("2027-01-15").toEpochDays()
 
 /** The tables a restore writes, for "nothing restored" and "nothing added" checks. */
@@ -270,20 +274,20 @@ class AccountRestoreScreenTest {
         makeRecords()
         val target = newDownload()
         saver.answer = ok(target)
-        compose.openAccount()
+        compose.openBackup()
         compose.tap("export")
-        compose.awaitText("account-message", "식물 1개, 사진 1장을 내보냈어요.")
+        compose.awaitBackupResult("백업 파일을 저장했어요", "식물 1개와 사진 1장이 들어 있어요.")
         return target
     }
 
-    /** On the account screen: picks [source] in the stubbed "open" picker and waits for [message]. */
-    private fun restore(source: Uri, message: String) {
+    /** On the backup page: picks [source] in the stubbed "open" picker and waits for [result]. */
+    private fun restore(source: Uri, result: Pair<String, String>) {
         opener.answer = ok(source)
         val launches = opener.launches.size
         compose.awaitTag("restore")
         compose.onNodeWithTag("account-message").assertDoesNotExist()
-        compose.tap("restore")
-        compose.awaitText("account-message", message)
+        compose.askRestore()
+        compose.awaitBackupResult(result.first, result.second)
         assertEquals(launches + 1, opener.launches.size)
     }
 
@@ -331,16 +335,20 @@ class AccountRestoreScreenTest {
         assertArrayEquals(png, photoFile().readBytes())
 
         reinstall()
-        compose.openAccount()
-        compose.awaitTag("sign-in")
+        compose.openBackup()
+        compose.awaitTag("account-needed")
         compose.onNodeWithTag("restore").assertDoesNotExist()
         compose.tap("back")
         signIn(EMAIL_A)
         assertPlantsShown()
 
-        compose.openAccount()
+        compose.openBackup()
+        compose.tap("restore")
         compose.awaitText("restore-note", NOTE_RESTORE)
-        restore(export, "식물 1개, 사진 1장을 복원했어요.")
+        compose.tap("restore-dismiss")
+        compose.awaitGone("restore-note")
+        assertEquals("no picker without a yes", 0, opener.launches.size)
+        restore(export, RESTORED)
         val intent = opener.launches.single()
         assertEquals(Intent.ACTION_OPEN_DOCUMENT, intent.action)
         assertEquals(
@@ -375,8 +383,8 @@ class AccountRestoreScreenTest {
         assertEquals(mapOf("plants" to 1, "watering_schedules" to 1, "watering_events" to 1, "growth_records" to 1, "growth_photos" to 1, "sync_rows" to 5, "sync_queue" to 5), once)
 
         compose.tap("back")
-        compose.openAccount()
-        restore(export, "새로 복원할 기록이 없어 기존 기록을 유지했어요.")
+        compose.openBackup()
+        restore(export, NOTHING_NEW)
         assertEquals(once, counts())
         assertEquals(5, countRows(context, "SELECT COUNT(*) FROM sync_queue WHERE user_id = '$USER_A'"))
         assertEquals(before, recordValues())
@@ -389,8 +397,8 @@ class AccountRestoreScreenTest {
         val export = exportA()
         reinstall()
         signIn(EMAIL_B)
-        compose.openAccount()
-        restore(export, "다른 계정에서 내보낸 파일이에요. 아무것도 복원하지 않았어요. 내보낸 계정으로 로그인한 뒤 다시 시도해 주세요.")
+        compose.openBackup()
+        restore(export, OTHER_ACCOUNT)
         assertNothingRestored()
     }
 
@@ -404,19 +412,18 @@ class AccountRestoreScreenTest {
 
         reinstall()
         signIn(EMAIL_A)
-        val damaged = "잎담에서 내보낸 파일이 아니거나 손상된 파일이에요. 아무것도 복원하지 않았어요."
-        for ((source, message) in listOf(
-            changedData to damaged,
-            cutInHalf to damaged,
-            version2 to "이 앱이 읽을 수 없는 버전의 파일이에요. 아무것도 복원하지 않았어요. 앱을 업데이트한 뒤 다시 시도해 주세요.",
+        for ((source, result) in listOf(
+            changedData to DAMAGED,
+            cutInHalf to DAMAGED,
+            version2 to ("이 버전에서는 열 수 없어요" to "이 버전의 잎담에서는 파일을 읽을 수 없어요. 아무것도 복원하지 않았어요. 앱을 업데이트한 뒤 다시 시도해 주세요."),
         )) {
-            compose.openAccount()
-            restore(source, message)
+            compose.openBackup()
+            restore(source, result)
             assertNothingRestored()
         }
 
-        compose.openAccount()
-        restore(export, "식물 1개, 사진 1장을 복원했어요.")
+        compose.openBackup()
+        restore(export, RESTORED)
         compose.tap("back")
         assertPlantsShown(1)
     }
@@ -452,16 +459,16 @@ class AccountRestoreScreenTest {
         assertEquals(5, before.getValue("sync_queue").size)
 
         for (source in cut) {
-            compose.openAccount()
-            restore(source, "잎담에서 내보낸 파일이 아니거나 손상된 파일이에요. 아무것도 복원하지 않았어요.")
+            compose.openBackup()
+            restore(source, DAMAGED)
             assertEquals(before, held())
             assertEquals(emptyList<String>(), context.cacheDir.walkTopDown().filter { it.isFile && it.extension == "zip" }.map { it.name }.toList())
             compose.tap("back")
             assertPlantsShown(1)
         }
 
-        compose.openAccount()
-        restore(export, "식물 1개, 사진 1장을 복원했어요.")
+        compose.openBackup()
+        restore(export, RESTORED)
         assertEquals(emptyList<String>(), context.cacheDir.walkTopDown().filter { it.isFile && it.extension == "zip" }.map { it.name }.toList())
         compose.tap("back")
         assertPlantsShown(1, 2)
@@ -473,8 +480,8 @@ class AccountRestoreScreenTest {
         launch()
         signIn(EMAIL_A)
         opener.answer = Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
-        compose.openAccount()
-        compose.tap("restore")
+        compose.openBackup()
+        compose.askRestore()
         compose.waitUntil(5_000) { opener.launches.size == 1 }
         instrumentation.waitForIdleSync()
         compose.waitForIdle()

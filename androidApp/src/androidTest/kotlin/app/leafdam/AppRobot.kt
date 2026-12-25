@@ -237,6 +237,31 @@ internal fun ComposeTestRule.openAccount(timeoutMillis: Long = WAIT_MILLIS) {
     tap("open-account")
 }
 
+internal fun ComposeTestRule.openBackup(timeoutMillis: Long = WAIT_MILLIS) {
+    openTab(Tab.SETTINGS)
+    awaitTag("open-backup", timeoutMillis)
+    tap("open-backup")
+}
+
+/** On the open backup page: says yes to the question before a restore, which opens the file picker. */
+internal fun ComposeTestRule.askRestore() {
+    tap("restore")
+    tap("restore-pick")
+}
+
+/** Waits for how the backup or restore of the open page ended. */
+internal fun ComposeTestRule.awaitBackupResult(title: String, text: String, timeoutMillis: Long = WAIT_MILLIS) {
+    awaitText("backup-result", title, timeoutMillis)
+    awaitText("account-message", text, timeoutMillis)
+}
+
+/** On the open account screen: says yes to the question before a withdrawal, which asks who it is. */
+internal fun ComposeTestRule.openWithdrawal() {
+    tap("withdraw-open")
+    tap("withdraw-continue")
+    awaitTag("withdraw-password")
+}
+
 internal fun ComposeTestRule.typeAccount(email: String, password: String) {
     type("account-email-input", email)
     type("account-password", password)
@@ -249,21 +274,21 @@ internal fun ComposeTestRule.submitSignIn(timeoutMillis: Long = WAIT_MILLIS) {
 }
 
 internal fun ComposeTestRule.awaitSignedIn(email: String, timeoutMillis: Long = WAIT_MILLIS) =
-    awaitAccountRow(email, "로그인되어 있어요", timeoutMillis)
+    awaitAccountRow(email, timeoutMillis)
 
 internal fun ComposeTestRule.awaitSignedOut(timeoutMillis: Long = WAIT_MILLIS) =
-    awaitAccountRow("로그인 · 가입", "로그인하면 다른 기기에서도 기록을 볼 수 있어요", timeoutMillis)
+    awaitAccountRow("로그인 또는 가입", timeoutMillis)
 
 /**
  * The screens start over a moment after the account and the stored partition changed. A test that
  * opened another tab before that would lose its screen, so the row has to stay for a while.
  */
-private fun ComposeTestRule.awaitAccountRow(title: String, state: String, timeoutMillis: Long) {
+private fun ComposeTestRule.awaitAccountRow(state: String, timeoutMillis: Long) {
     openTab(Tab.SETTINGS)
     var since: Long? = null
-    waitUntil("설정 saying '$title', '$state'", timeoutMillis) {
+    waitUntil("설정 saying '$state'", timeoutMillis) {
         val now = System.currentTimeMillis()
-        val start = if (textsOf("open-account") == listOf(title, state)) since ?: now else null
+        val start = if (textsOf("account-summary") == listOf(state)) since ?: now else null
         since = start
         start != null && now - start >= SETTLED_MILLIS
     }

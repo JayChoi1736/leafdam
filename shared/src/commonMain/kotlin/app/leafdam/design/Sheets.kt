@@ -131,7 +131,8 @@ internal class DialogAction(val text: String, val tag: String, val run: () -> Un
 /**
  * A question before something that cannot be taken back lightly. [title] names what it is about,
  * [text] says what is lost and what stays. Back and a tap outside answer like [dismiss]; while
- * [busy] nothing does. [problem] is why the last try did not work.
+ * [busy] nothing does. [other] is a second way to go on, below the first. [problem] is why the last
+ * try did not work.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -146,11 +147,14 @@ internal fun ConfirmDialog(
     busy: Boolean = false,
     problem: String? = null,
     problemTag: String = "",
+    other: DialogAction? = null,
+    otherBusy: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
+    val locked = busy || otherBusy
     BasicAlertDialog(
         onDismissRequest = dismiss.run,
-        properties = DialogProperties(dismissOnBackPress = !busy, dismissOnClickOutside = !busy),
+        properties = DialogProperties(dismissOnBackPress = !locked, dismissOnClickOutside = !locked),
     ) {
         CompositionLocalProvider(LocalSupportingColor provides colors.onSurfaceVariant) {
             Column(
@@ -166,10 +170,14 @@ internal fun ConfirmDialog(
                     confirm.tag,
                     Modifier.fillMaxWidth(),
                     if (destructive) ButtonStyle.Destructive else ButtonStyle.Filled,
+                    enabled = !otherBusy,
                     busy = busy,
                     onClick = confirm.run,
                 )
-                ActionButton(dismiss.text, dismiss.tag, Modifier.fillMaxWidth(), enabled = !busy, onClick = dismiss.run)
+                if (other != null) {
+                    ActionButton(other.text, other.tag, Modifier.fillMaxWidth(), ButtonStyle.Outlined, enabled = !busy, busy = otherBusy, onClick = other.run)
+                }
+                ActionButton(dismiss.text, dismiss.tag, Modifier.fillMaxWidth(), enabled = !locked, onClick = dismiss.run)
             }
         }
     }

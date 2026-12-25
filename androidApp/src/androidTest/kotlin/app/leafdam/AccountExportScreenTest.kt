@@ -31,7 +31,7 @@ import app.leafdam.data.WateringEvent
 import app.leafdam.data.WateringEventKind
 import app.leafdam.data.WateringRepository
 import app.leafdam.schedule.recordedDateAt
-import app.leafdam.ui.MESSAGE_EXPORT_FAILED
+
 import app.leafdam.ui.MESSAGE_SIGNED_OUT
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -232,8 +232,8 @@ class AccountExportScreenTest {
         val photoA = ByteArray(48) { (it * 3 + 1).toByte() }
         val photoB = ByteArray(48) { (250 - it * 5).toByte() }
         launch()
-        compose.openAccount()
-        compose.awaitTag("sign-in")
+        compose.openBackup()
+        compose.awaitTag("account-needed")
         compose.onNodeWithTag("export").assertDoesNotExist()
         compose.tap("back")
 
@@ -248,9 +248,9 @@ class AccountExportScreenTest {
 
         val target = newTarget()
         answer(target)
-        compose.openAccount()
+        compose.openBackup()
         compose.tap("export")
-        compose.awaitText("account-message", "식물 1개, 사진 1장을 내보냈어요.")
+        compose.awaitBackupResult("백업 파일을 저장했어요", "식물 1개와 사진 1장이 들어 있어요.")
         assertEquals(1, saver.launches.size)
         val intent = saver.launches.single()
         assertEquals(Intent.ACTION_CREATE_DOCUMENT, intent.action)
@@ -293,7 +293,7 @@ class AccountExportScreenTest {
         signIn(EMAIL_A)
         makeRecords("몬스테라", "a", photoBytes = null)
         saver.answer = Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
-        compose.openAccount()
+        compose.openBackup()
         compose.tap("export")
         compose.waitUntil(5_000) { saver.launches.size == 1 }
         instrumentation.waitForIdleSync()
@@ -309,9 +309,9 @@ class AccountExportScreenTest {
         signIn(EMAIL_A)
         makeRecords("몬스테라", "a", photoBytes = null)
         answer(Uri.parse("content://app.leafdam.test.missing/export.zip"))
-        compose.openAccount()
+        compose.openBackup()
         compose.tap("export")
-        compose.awaitText("account-message", MESSAGE_EXPORT_FAILED)
+        compose.awaitBackupResult("백업 파일을 저장하지 못했어요", "기록은 그대로예요. 다시 시도해 주세요.")
         assertEquals(1, saver.launches.size)
         compose.tap("back")
         assertPlantsShown(1)
@@ -346,10 +346,10 @@ class AccountExportScreenTest {
             launch()
             signIn(EMAIL_A)
             makeRecords("몬스테라", "a", photoBytes = null)
-            compose.openAccount()
+            compose.openBackup()
             compose.tap("export") // no answer set: the real picker opens, in Downloads, with the suggested name
             saveInTheSystemPicker()
-            compose.awaitText("account-message", "식물 1개, 사진 0장을 내보냈어요.")
+            compose.awaitBackupResult("백업 파일을 저장했어요", "식물 1개와 사진 0장이 들어 있어요.")
 
             val entries = ZipInputStream(shell("cat $saved").inputStream()).use { zip ->
                 generateSequence { zip.nextEntry }.map { it.name to zip.readBytes() }.toList()

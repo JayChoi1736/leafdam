@@ -22,7 +22,7 @@
 - 시스템 뒤로는 키보드, 시트나 확인 창, 폼의 단계, 화면, 탭의 루트, **오늘** 순서로 닫고 그다음 앱을 나간다.
 - 물주기, 비료, 분갈이 일정 폼은 `SheetScreen`이다. 열었던 화면이 시트 뒤에 그대로 보이고, 뒤로 가면 시트만 닫힌다. `Navigator.current`는 시트, `Navigator.page`는 그 뒤의 화면이다.
 - 식물을 추가하면 폼이 있던 자리에 그 식물의 상세가 열린다(`replace`). 거기서 뒤로 가면 폼을 열었던 화면이다.
-- 계정 구획이 바뀌면 모든 탭의 길과 화면 상태를 버리고 **오늘**로 간다. **설정**과 계정 화면은 기록을 보여 주지 않으므로 그 자리에 남는다. 로그인 결과를 보던 사용자가 다른 화면으로 밀려나지 않는다.
+- 계정 구획이 바뀌면 모든 탭의 길과 화면 상태를 버리고 **오늘**로 간다. **설정**과 그 위의 화면 가운데 기록을 보여 주지 않는 것(`SettingsPage`)은 그 자리에 남는다. 로그인 결과를 보던 사용자가 다른 화면으로 밀려나지 않는다.
 - 화면은 `ScreenNavigator`로만 이동한다. 맨 위에 있는 화면의 요청만 받으므로 두 번 눌러도 한 번 열리고, 늦게 끝난 저장이 다른 화면을 닫지 않는다.
 
 | 파일 (`shared/src/commonMain/kotlin/app/leafdam/`) | 화면 |
@@ -31,13 +31,16 @@
 | `TodayScreen.kt` | 오늘 |
 | `PlantsScreen.kt`, `PlantDetailScreen.kt` | 내 식물, 식물 상세 |
 | `PlantHistoryScreen.kt`, `GrowthPhotoScreen.kt`, `GrowthCard.kt` | 전체 기록, 사진 크게 보기, 두 화면이 쓰는 성장 기록 카드 |
-| `SettingsScreen.kt`, `AccountScreen.kt` | 설정, 계정 |
+| `SettingsScreen.kt` | 설정, 알림 |
+| `AccountScreen.kt`, `WithdrawScreen.kt` | 계정(로그인, 가입, 로그아웃), 계정 탈퇴 |
+| `SyncScreen.kt`, `BackupScreen.kt`, `AboutScreen.kt` | 동기화, 백업 및 복원, 앱 정보와 오픈소스 라이선스 |
 | `AddPlantForm.kt`, `PlantForm.kt` | 식물 추가, 식물 정보 수정과 장소 칩(`PlaceChips`) |
 | `ScheduleForm.kt` | 일정 시트. 입력(`ScheduleDraft`, `ScheduleFields`)은 식물 추가도 쓴다 |
 | `GrowthForm.kt`, `EditEventScreen.kt` | 성장 기록, 기록 정정 |
 | `PhotoDraft.kt` | 성장 기록과 식물 추가에서 고르는 사진 한 장(`PhotoDraft`, `PhotoSlot`) |
 | `SuggestionScreen.kt`, `ConflictScreen.kt` | 관리 주기 제안, 충돌 해결 |
 | `Components.kt`, `AccountNotice.kt` | 버튼을 누른 답(`AnswerNotice`, `AnswerLine`), 기록 상태 줄, 없어진 기록 안내, 재로그인과 계정 삭제 안내 |
+| `Requests.kt` | 한 번에 하나만 도는 요청과 그 버튼(`RequestButton`), 화면 안의 단계 전환(`PageSwitch`) |
 
 ## 테마
 
@@ -128,8 +131,8 @@ Noto Sans KR 400과 700을 앱에 넣었다(`shared/src/commonMain/composeResour
 - `Lead`는 화면에서 가장 큰 글자다. 화면마다 하나만 둔다.
 - `SectionHead` 아래에 `AppCard`를 놓는다. `HeroCard`는 화면이 다루는 하나를 강조할 때 쓴다.
 - `Notice`는 사용자가 알아야 할 일과 할 수 있는 행동 하나(`NoticeAction`)다. 설명이 길면 `title`로 짧게 먼저 말한다. 채운 버튼은 화면의 할 일에 남겨 둔다.
-- `Badge`는 짧은 상태, `MenuRow`는 다른 곳을 여는 카드 안의 행이다.
-- `EmptyState`는 그림, 제목, 설명, 다음 행동을 함께 보인다.
+- `Badge`는 짧은 상태, `MenuRow`는 다른 곳을 여는 카드 안의 행이다. 식물마다 한 행이면 아이콘 대신 `PlantPicture`를 넣는다.
+- `EmptyState`는 그림, 제목, 설명, 다음 행동을 함께 보인다. 버튼을 누른 결과가 화면 전체를 대신할 때도 쓰고, 그때는 `news`로 화면 낭독기가 읽게 한다.
 - 화면의 주된 일이 아닌 행동은 앱 바의 `OverflowMenu`에 모은다. 식물 상세의 수정과 삭제가 그렇다.
 
 ## 누르는 것
@@ -150,7 +153,7 @@ Noto Sans KR 400과 700을 앱에 넣었다(`shared/src/commonMain/composeResour
 
 ### 선택
 
-값 가운데 하나는 `ChoiceChips`나 설명이 붙는 `ChoiceRows`로 고른다. 켜고 끄는 것은 `SwitchRow`다. 지금 값이 항상 표시돼 있어야 한다. 고른 것은 색, 테두리, 확인 표시로 함께 나타낸다. `SwitchRow`는 실제 상태만 보이고 먼저 바뀌지 않는다.
+값 가운데 하나는 `ChoiceChips`나 설명이 붙는 `ChoiceRows`로 고른다. 고르면 화면의 나머지가 바뀌는 두세 가지는 `SegmentedChoice`에 나란히 둔다(로그인과 가입). 켜고 끄는 것은 `SwitchRow`다. 지금 값이 항상 표시돼 있어야 한다. 고른 것은 색, 테두리, 확인 표시로 함께 나타낸다. `SwitchRow`는 실제 상태만 보이고 먼저 바뀌지 않는다.
 
 장소는 직접 쓰거나 칩으로 고른다(`PlaceChips`). 칩은 사용자의 식물에 적힌 장소다. 마지막에 저장한 장소부터 겹치지 않게 세 개까지 보인다(`knownPlaces`, [plant-screens.md](plant-screens.md)의 "전에 쓴 장소"). 식물 추가에서는 고른 칩과 직접 쓴 장소 가운데 하나만 남고, 고른 칩을 다시 누르면 선택이 풀린다. 식물 정보 수정에서는 칩이 장소 입력을 채운다.
 
@@ -163,7 +166,7 @@ Noto Sans KR 400과 700을 앱에 넣었다(`shared/src/commonMain/composeResour
 - 이메일과 비밀번호에는 `autofill`을 준다.
 - 화면을 열면 `FocusOnOpen`으로 첫 입력에 포커스를 준다. 성장 기록처럼 날짜와 사진이 위에 있어도 글을 쓰는 첫 입력이 대상이다. 단계로 나뉜 폼은 단계마다 같다. 입력 앞에 칩이 있는 단계에서는 포커스를 주지 않는다. 키보드가 칩을 가리기 때문이다. 회전하거나 시트에서 돌아왔을 때는 포커스를 옮기지 않는다.
 - 글을 쓰거나 커서를 옮기거나 키보드가 올라오면 커서가 있는 줄이 키보드와 주 버튼 위에 보이도록 스크롤한다. 시트나 사진 선택기에서 돌아왔을 때는 고른 것이 보이게 그 자리에 둔다. 화면이 스스로 글을 바꿨을 때도 따라가지 않는다. 탈퇴가 거절되어 비밀번호를 비우면 커서가 아니라 안내가 보여야 한다.
-- 오류는 입력 아래에 쓰고, 값을 고치면 지운다.
+- 오류는 입력 아래에 쓰고, 값이 맞아지면 지운다. 고쳤어도 아직 틀리면 남긴다.
 - 주 버튼을 눌렀을 때 값이 틀리면 첫 번째로 틀린 입력에 포커스를 준다. 포커스를 받은 입력은 오류까지 키보드와 주 버튼 위에 보이도록 스크롤한다.
 - 일정의 주기와 날짜는 포커스를 받지 않는다. 오류가 나타나면 첫 번째로 틀린 카드로 스크롤한다(`Modifier.scrolledTo`). 주기를 고른 뒤에도 날짜 오류가 남아 있으면 날짜 카드로 스크롤한다. 같은 오류로 다시 저장을 눌러도 스크롤한다.
 
@@ -207,8 +210,12 @@ Noto Sans KR 400과 700을 앱에 넣었다(`shared/src/commonMain/composeResour
 - **폼과 상세 화면의 실패는 화면에 남긴다.** `messageOf`가 돌려준 `Answer`를 `AnswerNotice`로 보인다. 버튼이 카드 안에 있으면 같은 카드에 `AnswerLine`으로 쓴다. 둘 다 새 답이 나타나면 그 자리로 스크롤한다. 같은 실패가 되풀이되어도 다시 스크롤한다. 입력과 고른 값은 그대로 두고, 같은 버튼으로 다시 시도할 수 있게 한다.
 - **되돌리기는 기존 규칙을 따른다.** 물주기와 돌봄 완료는 상세 화면의 취소와 같은 규칙으로 되돌리고, 이력에는 취소된 기록으로 남는다. 되돌리면 값이 바뀌는 화면은 열릴 때 `dropUndo()`로 버튼을 거둔다.
 - **시트는 고르는 곳이다.** **닫기** 버튼, 뒤로, 아래로 밀기, 바깥 누르기로 닫히고 아무것도 바꾸지 않는다(`BottomSheet`). 폼이 든 시트는 `changed`와 `busy`를 넘긴다. 바꾼 것이 있으면 어느 방법으로 닫아도 먼저 묻고, 저장하는 동안에는 닫히지 않는다.
-- **잃는 것이 있으면 `ConfirmDialog`로 묻는다.** 제목에 대상(`몬스테라를 삭제할까요?`), 본문에 잃는 것과 남는 것, 버튼에 동사를 쓴다. **확인**과 **취소**만으로 묻지 않는다.
+- **잃는 것이 있으면 `ConfirmDialog`로 묻는다.** 제목에 대상(`몬스테라를 삭제할까요?`), 본문에 잃는 것과 남는 것, 버튼에 동사를 쓴다. **확인**과 **취소**만으로 묻지 않는다. 나아갈 길이 둘이면 `other`에 두 번째를 둔다(**기록을 보내고 로그아웃**, **그래도 로그아웃**).
 - **저장하지 않은 입력이 있으면 나가기 전에 묻는다.** 화면을 채우는 폼은 `leaveGuard`를 쓰고, 시트의 폼은 `BottomSheet`가 같은 질문을 한다. 값이 처음과 같으면 묻지 않는다.
+
+## 라이선스
+
+**앱 정보**의 **오픈소스 라이선스**는 APK에 들어가는 것의 이용 조건을 보인다. 전문을 싣고, 웹에서만 제공하는 Google SDK 약관은 주소를 적는다. 목록은 `AboutScreen.kt`의 `License`, 전문은 `composeResources/files/`에 있다. 라이브러리를 더하면 `./gradlew :androidApp:dependencies --configuration releaseRuntimeClasspath`로 새로 들어오는 것을 확인하고 목록에 더한다.
 
 ## 그림과 아이콘
 

@@ -99,6 +99,8 @@ class AccountScreenTest {
         compose.awaitText("account-message", authProblemMessage(AuthProblem.Network, "로그인"))
         compose.onNodeWithTag("account-email-input").assertTextEquals("plant@leafdam.test")
 
+        compose.tap("mode-sign-up")
+        compose.onNodeWithTag("account-email-input").assertTextEquals("plant@leafdam.test")
         compose.tap("sign-up")
         compose.awaitText("account-message", authProblemMessage(AuthProblem.Network, "가입"))
 
@@ -110,6 +112,37 @@ class AccountScreenTest {
         compose.awaitTag("plant-item-1")
         compose.awaitSignedOut()
         assertEquals(emptyList<String>(), File(context.filesDir, SECRET_STORE_DIR).list()?.toList().orEmpty())
+    }
+
+    @Test
+    fun anErrorComesWithTheButtonAndStaysUntilTheValueIsRight() {
+        LeafdamEnvironment.serverConfig = unreachable
+        launch()
+        compose.openAccount()
+        for (button in listOf("sign-in", "sign-up")) {
+            compose.tap("mode-$button")
+            compose.typeAccount("leaf", "12")
+            compose.onNodeWithTag("account-email-input-error").assertDoesNotExist()
+            compose.onNodeWithTag("account-password-error").assertDoesNotExist()
+            compose.tap(button)
+
+            compose.type("account-email-input", "leaf@")
+            compose.onNodeWithTag("account-email-input-error").assertTextEquals(ERROR_EMAIL)
+            compose.type("account-email-input", "leaf@example.com")
+            compose.onNodeWithTag("account-email-input-error").assertDoesNotExist()
+
+            compose.type("account-password", "12345")
+            compose.onNodeWithTag("account-password-error").assertTextEquals(ERROR_PASSWORD)
+            compose.type("account-password", "123456")
+            compose.onNodeWithTag("account-password-error").assertDoesNotExist()
+        }
+
+        // Signing in and signing up ask for the same, so what is wrong for one is wrong for the other.
+        compose.typeAccount("leaf", "12")
+        compose.tap("sign-up")
+        compose.tap("mode-sign-in")
+        compose.onNodeWithTag("account-email-input-error").assertTextEquals(ERROR_EMAIL)
+        compose.onNodeWithTag("account-password-error").assertTextEquals(ERROR_PASSWORD)
     }
 
     @Test

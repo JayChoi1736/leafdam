@@ -203,6 +203,42 @@ class NavigatorTest {
         assertFalse(navigator.back())
     }
 
+    /** Signing in from the backup page leads back to it; the page with plants' names on it does not stay. */
+    @Test
+    fun startingOverKeepsTheOpenPagesThatShowNoRecord() {
+        val navigator = Navigator()
+        navigator.select(Tab.SETTINGS)
+        navigator.open(Screen.Sync)
+        navigator.open(Screen.Backup)
+        navigator.open(Screen.Account)
+        val account = navigator.current
+
+        navigator.startOver()
+        assertEquals(account.id, navigator.current.id)
+        assertEquals(listOf(Screen.Account, Screen.Backup, Screen.Settings), navigator.wayFrom(Tab.SETTINGS).map { it.screen })
+
+        navigator.open(Screen.Backup)
+        navigator.open(Screen.Sync)
+        navigator.startOver()
+        assertEquals(navigator.rootOf(Tab.SETTINGS), navigator.current)
+    }
+
+    @Test
+    fun backToRootLeavesTheOtherTabsAlone() {
+        val navigator = Navigator()
+        navigator.open(Screen.PlantDetail(1))
+        navigator.select(Tab.SETTINGS)
+        navigator.open(Screen.Account)
+        navigator.open(Screen.Withdraw)
+
+        ScreenNavigator(navigator, navigator.rootOf(Tab.SETTINGS)).backToRoot() // not the screen on top
+        assertEquals(Screen.Withdraw, navigator.current.screen)
+        ScreenNavigator(navigator, navigator.current).backToRoot()
+        assertEquals(navigator.rootOf(Tab.SETTINGS), navigator.current)
+        navigator.select(Tab.TODAY)
+        assertEquals(Screen.PlantDetail(1), navigator.current.screen)
+    }
+
     @Test
     fun everyScreenComesBackFromSavedState() {
         val navigator = Navigator()
@@ -231,6 +267,12 @@ class NavigatorTest {
             Screen.GrowthPhoto(16, "g-1799708700000-ab12"),
             Screen.GrowthPhoto(17, "a:b|c"),
             Screen.Account,
+            Screen.Withdraw,
+            Screen.Sync,
+            Screen.Notifications,
+            Screen.Backup,
+            Screen.About,
+            Screen.Licenses,
         )
         screens.forEach(navigator::open)
 

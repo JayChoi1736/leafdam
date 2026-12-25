@@ -1158,6 +1158,10 @@ class SyncStatuses internal constructor(rows: List<SyncStateRow>, private val ph
         val worst = items.maxBy { stateOf(it.state).ordinal }
         PhotoSyncStatus(stateOf(worst.state), PhotoRefusal.of(worst.reason))
     }
+    private val stuckByPlant = rows.filter {
+        val state = stateOf(it.state)
+        state == SyncState.REJECTED || (state == SyncState.CONFLICT && it.table == SyncTable.PHOTOS.stored)
+    }.groupBy({ it.plantId }, { it.table to it.localId }).mapValues { (_, stuck) -> stuck.toSet() }
 
     fun plant(id: Long): SyncState? = byRow[SyncTable.PLANTS.stored to id.toString()]
 
@@ -1176,6 +1180,15 @@ class SyncStatuses internal constructor(rows: List<SyncStateRow>, private val ph
 
     /** Where photo [id]'s upload or removal stands; null when nothing of it waits. */
     fun photo(id: String): PhotoSyncStatus? = byPhoto[id]
+
+    /** How many records and photos of plant [plantId] the server did not take and that nothing sends again by itself. */
+    fun stuckOfPlant(plantId: Long): Int = stuckByPlant[plantId]?.size ?: 0
+
+    /** The tables [stuckOfPlant] counts them in. */
+    internal fun stuckTablesOfPlant(plantId: Long): Set<SyncTable> {
+        val tables = stuckByPlant[plantId].orEmpty().map { (table, _) -> table }
+        return SyncTable.entries.filterTo(mutableSetOf()) { it.stored in tables }
+    }
 
     /** Whether the server keeps photo [id] with nothing of it waiting: its file can come from the server. */
     fun photoOnServer(id: String): Boolean = id in photosOnServer && id !in byPhoto

@@ -1,0 +1,5 @@
+Google Play services
+Google ID
+
+Android Software Development Kit License
+https://developer.android.com/studio/terms.html

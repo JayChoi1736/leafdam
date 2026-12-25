@@ -108,8 +108,10 @@ class AuthLocalSupabaseTest {
     private fun signUpAndConfirm(email: String) {
         compose.openAccount(WAIT)
         compose.typeAccount(email, password)
+        compose.tap("mode-sign-up")
         compose.tap("sign-up")
         compose.awaitText("account-message", confirmationSentMessage(email), WAIT)
+        compose.tap("go-sign-in")
 
         // Before the mail is confirmed the server refuses the sign-in.
         compose.tap("sign-in")
@@ -144,7 +146,7 @@ class AuthLocalSupabaseTest {
         compose.onNodeWithTag("account-email").assertTextEquals(email)
         compose.tap("sign-out")
         compose.awaitText("account-message", MESSAGE_SIGNED_OUT, WAIT)
-        compose.onNodeWithTag("sign-in").assertExists()
+        compose.onNodeWithTag("go-sign-in").assertExists()
         assertNull("no session after sign-out", storedSession())
         assertNull("no re-auth notice after a chosen sign-out", runBlocking { KeystoreSecretStore(context).read("reauth") })
         val (status, answer) = http("POST", "$api/auth/v1/token?grant_type=refresh_token", """{"refresh_token":"$refreshToken"}""")
@@ -242,7 +244,7 @@ class AuthLocalSupabaseTest {
         compose.tap("open-account")
         compose.onNodeWithTag("reauth-message").assertTextEquals(reauthMessage(account))
         compose.onNodeWithTag("account-email-input").assertTextEquals(email)
-        compose.onNodeWithTag("sign-up").assertDoesNotExist()
+        compose.onNodeWithTag("mode-sign-up").assertDoesNotExist()
 
         // Another confirmed account on this screen is refused: its session is never stored, used or shown (ACC-02).
         val otherEmail = "other-${UUID.randomUUID().toString().take(8)}@leafdam.test"
