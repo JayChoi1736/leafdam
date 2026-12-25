@@ -114,6 +114,7 @@ private fun LoadedGrowthForm(
     fun save() {
         if (draft.copying || saving) return // a second tap before recomposition must not save twice
         saveError = null
+        draft.message = null
         val photo = draft.photo
         val result = checkGrowth(day, memo, hasPhoto = photo != null, todayEpochDay = clock.todayEpochDay())
         dateError = result.dateError
@@ -121,7 +122,6 @@ private fun LoadedGrowthForm(
         if (memoError != null) memoFocus.requestFocus()
         val input = result.input ?: return
         saving = true
-        draft.message = null
         scope.launch {
             val answer = messageOf {
                 if (photo != null && !photos.keep(photo.id)) return@messageOf MESSAGE_PHOTO_LOST
@@ -166,8 +166,8 @@ private fun LoadedGrowthForm(
             }
         }
         AppCard {
-            // A photo answers "neither photo nor memo", so that error holds only without one.
-            val error = memoError.takeUnless { it == ERROR_GROWTH_EMPTY && draft.photo != null }
+            // Picking a photo answers "neither photo nor memo". When it could not be taken, its card says what to do next.
+            val error = memoError.takeUnless { it == ERROR_GROWTH_EMPTY && (draft.photo != null || draft.message != null) }
             LabeledField(
                 "메모", memo, "growth-memo", error, placeholder = "예: 새 잎이 한 장 나왔어요.", singleLine = false,
                 enabled = !saving, focus = memoFocus,
