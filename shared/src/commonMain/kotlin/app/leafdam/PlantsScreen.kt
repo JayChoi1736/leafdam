@@ -26,6 +26,7 @@ import app.leafdam.data.GrowthPhotos
 import app.leafdam.data.GrowthRepository
 import app.leafdam.data.Plant
 import app.leafdam.data.PlantRepository
+import app.leafdam.data.SyncState
 import app.leafdam.data.SyncStatuses
 import app.leafdam.data.WateringScheduleRepository
 import app.leafdam.design.ActionButton
@@ -48,6 +49,7 @@ import app.leafdam.resources.Res
 import app.leafdam.resources.leafdam_ic_add
 import app.leafdam.resources.leafdam_ic_next
 import app.leafdam.ui.nextDueText
+import app.leafdam.ui.syncBadge
 import app.leafdam.ui.wateringBadge
 
 private data class PlantsData(
@@ -135,7 +137,7 @@ private fun PlantTile(
                     .spokenAs(if (nextDue == null) "물주기 일정 없음" else nextDueText("물주기", nextDue, today.epochDay)),
                 problem = nextDue != null && nextDue < today.epochDay,
             )
-            SyncLine(sync.anyOfPlant(plant.id), "sync-plant-${plant.id}")
+            sync.anyOfPlant(plant.id)?.let { StatusLine(syncBadge(it), "sync-plant-${plant.id}", failed = it == SyncState.FAILED || it == SyncState.REJECTED) }
         }
     }
 }

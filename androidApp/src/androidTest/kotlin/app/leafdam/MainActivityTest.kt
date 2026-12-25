@@ -48,6 +48,7 @@ import app.leafdam.ui.MESSAGE_PHOTO_UNREADABLE
 import app.leafdam.ui.MESSAGE_PLANT_ADDED
 import app.leafdam.ui.MESSAGE_PLANT_ADDED_WITHOUT_PHOTO
 import app.leafdam.ui.MESSAGE_SAVE_FAILED
+import app.leafdam.ui.PLANT_DELETE_LOSS
 import app.leafdam.ui.plantDeleteQuestion
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
@@ -733,7 +734,8 @@ class MainActivityTest {
 
         // The question names the plant and what goes with it; 식물 남기기 keeps everything.
         compose.tapInPlantMenu("delete-plant")
-        compose.node("delete-plant-question").assertTextEquals(plantDeleteQuestion("몬스테라"))
+        compose.node("delete-plant-title").assertTextEquals(plantDeleteQuestion("몬스테라"))
+        compose.node("delete-plant-question").assertTextEquals(PLANT_DELETE_LOSS)
         compose.tap("dismiss-delete-plant")
         compose.openHistory()
         compose.awaitTag("history-0")

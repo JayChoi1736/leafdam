@@ -82,18 +82,18 @@ class PhotoRulesTest {
         assertTrue(statuses.photoOnServer("p-4"))
         assertFalse(statuses.photoOnServer("p-5"))
 
-        assertEquals("업로드 대기 · 사진은 이 기기에 저장됨", photoSyncLabel(PhotoSyncStatus(SyncState.WAITING)))
-        assertEquals("업로드 실패 · 연결되면 자동으로 다시 올려요", photoSyncLabel(PhotoSyncStatus(SyncState.FAILED)))
+        assertEquals("사진은 이 기기에 저장했어요. 아직 보내지 않았어요.", photoSyncLabel(PhotoSyncStatus(SyncState.WAITING)))
+        assertEquals("사진을 보내지 못했어요. 연결되면 자동으로 다시 보내요.", photoSyncLabel(PhotoSyncStatus(SyncState.FAILED)))
         assertEquals(
-            "업로드 실패 · 사진이 너무 커서 올릴 수 없어요(최대 20MB)",
+            "사진이 너무 커서 보낼 수 없어요. 20MB 이하인 사진을 골라 주세요.",
             photoSyncLabel(PhotoSyncStatus(SyncState.REJECTED, PhotoRefusal.TOO_LARGE)),
         )
-        assertEquals("업로드 실패 · 올릴 수 없는 사진 형식이에요", photoSyncLabel(PhotoSyncStatus(SyncState.REJECTED, PhotoRefusal.NOT_AN_IMAGE)))
+        assertEquals("보낼 수 없는 사진이에요. 다른 사진을 골라 주세요.", photoSyncLabel(PhotoSyncStatus(SyncState.REJECTED, PhotoRefusal.NOT_AN_IMAGE)))
         assertEquals(
-            "업로드 실패 · 이 기기에서 사진 파일을 찾을 수 없어요",
+            "이 기기에 사진이 없어 보내지 못했어요.",
             photoSyncLabel(PhotoSyncStatus(SyncState.REJECTED, PhotoRefusal.FILE_MISSING)),
         )
-        SyncState.entries.forEach { assertTrue(photoSyncLabel(PhotoSyncStatus(it)).startsWith("업로드 "), it.name) }
+        SyncState.entries.forEach { assertTrue("사진" in photoSyncLabel(PhotoSyncStatus(it)), it.name) }
         assertEquals(
             listOf(SyncState.FAILED, SyncState.REJECTED),
             SyncState.entries.filter { photoRetryable(PhotoSyncStatus(it)) },

@@ -11,6 +11,7 @@ import app.leafdam.data.LEAFDAM_DATABASE_FILE
 import app.leafdam.data.Partition
 import app.leafdam.data.SyncState
 import app.leafdam.data.WateringScheduleRepository
+import app.leafdam.ui.syncBadge
 import app.leafdam.ui.syncLabel
 import io.ktor.client.engine.okhttp.OkHttp
 import java.io.File
@@ -37,9 +38,9 @@ private const val WAIT = 20_000L
 /**
  * The change queue end to end against the local Supabase (docs/sync-push.md), on the emulator in
  * real airplane mode: a watering completed and corrected and a plant renamed while offline stay on
- * the device as "동기화 대기" through a restart, and go to the server once each when the
+ * the device as "아직 보내지 않았어요" through a restart, and go to the server once each when the
  * connection is back (SYNC-01). Then an answer lost on the way back (SYNC-03a): the server wrote
- * the change, the app shows "동기화 실패", resends the same request after the wait, and the server
+ * the change, the app shows "보내지 못했어요", resends the same request after the wait, and the server
  * writes nothing twice. Needs server settings in the build; scripts/e2e_local.sh provides them and
  * fails on a skip.
  */
@@ -179,7 +180,7 @@ class SyncLocalSupabaseTest {
         // Still offline after the app is closed and opened again: the records and their state are kept.
         restart()
         compose.openTab(Tab.PLANTS)
-        compose.awaitText("sync-plant-1", syncLabel(SyncState.WAITING), WAIT)
+        compose.awaitText("sync-plant-1", syncBadge(SyncState.WAITING), WAIT)
         compose.openPlant(1)
         compose.openHistory()
         compose.awaitText("sync-history-0", syncLabel(SyncState.WAITING), WAIT)

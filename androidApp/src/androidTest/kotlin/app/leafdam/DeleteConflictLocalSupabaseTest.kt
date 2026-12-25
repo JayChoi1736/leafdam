@@ -24,15 +24,20 @@ import app.leafdam.data.ChangeQueue
 import app.leafdam.data.DeleteConflicts
 import app.leafdam.data.LEAFDAM_DATABASE_FILE
 import app.leafdam.data.LeafdamDatabase
+import app.leafdam.data.PhotoSyncStatus
 import app.leafdam.data.PlantDeleteResult
 import app.leafdam.data.PlantRepository
 import app.leafdam.data.PullResult
 import app.leafdam.data.RecordedDate
 import app.leafdam.data.SupabaseSyncServer
+import app.leafdam.data.SyncState
 import app.leafdam.data.WateringEvent
 import app.leafdam.data.WateringEventKind
 import app.leafdam.data.WateringRepository
 import app.leafdam.data.buildLeafdamDatabase
+import app.leafdam.ui.conflictButtonLabel
+import app.leafdam.ui.photoSyncLabel
+import app.leafdam.ui.syncLabel
 import io.ktor.client.engine.okhttp.OkHttp
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -305,26 +310,26 @@ class DeleteConflictLocalSupabaseTest {
         compose.type("plant-name", "몬스테라 큰 화분")
         compose.tap("save")
         compose.awaitText("detail-name", "몬스테라 큰 화분", 20_000)
-        compose.awaitText("sync-detail-plant", "동기화 대기", 20_000)
+        compose.awaitText("sync-detail-plant", syncLabel(SyncState.WAITING), 20_000)
         airplaneMode(false)
 
         // Only X is asked; until it picks it keeps P1 with E1, E2 and E9, and the server has no E9.
         // E9 (the newest, first in the history) may wait for a retry if the first send met the
         // network still coming up; it joins the plant's conflict once sent.
-        val conflictLine = "다른 기기에서 바뀐 기록은 보내지 않았어요."
+        val conflictLine = syncLabel(SyncState.CONFLICT)
         afterReconnect { has("sync-detail-plant", conflictLine) }
         compose.openHistory()
         afterReconnect { has("sync-history-0", conflictLine) }
         compose.awaitTag("history-2", 20_000)
         compose.tap("back")
-        compose.awaitText("open-conflicts", "동기화 충돌 해결 (1건)", 20_000)
+        compose.awaitText("open-conflicts", conflictButtonLabel(1), 20_000)
         assertEquals(before.map { it.getString("id") }.sorted(), ids(rows(token, "care_events")))
         runBlocking {
             assertEquals("the device that synced first has nothing to pick", 0, y.queue.count(userId))
             assertEquals(emptyList<Any>(), DeleteConflicts(y.db).deletedPlants())
         }
         compose.tap("open-conflicts")
-        compose.awaitText("deletion-0", "몬스테라 큰 화분 · 이 기기에서 보내지 못한 기록 2건", 20_000)
+        compose.awaitConflict(mine = listOf("식물", "몬스테라 큰 화분", "보내지 못한 내용", "기록 2건"), theirs = listOf("식물", "삭제됨"))
         return Triple(token, userId, y)
     }
 
@@ -333,7 +338,7 @@ class DeleteConflictLocalSupabaseTest {
         val (token, userId, y) = plantDeletedWhileTheAppRecordsOffline("delete-keep")
         val versions = { rows(token, "care_events").map { it.getString("id") + "@" + it.get("server_version") }.sorted() }
         val writes = versions()
-        compose.tap("deletion-delete-0")
+        compose.settleByDeleting()
         compose.awaitTag("plants-empty", 20_000)
         assertFalse(compose.isShown("plant-item-1"))
         // Nothing was sent: the tombstones are as Y left them, and E9 never reached the server.
@@ -361,7 +366,7 @@ class DeleteConflictLocalSupabaseTest {
         val (token, userId, y) = plantDeletedWhileTheAppRecordsOffline("delete-revive")
         val plantId = rows(token, "plants").single().getString("id")
         val history = ids(rows(token, "care_events"))
-        compose.tap("deletion-keep-0")
+        compose.settleConflict("deletion-keep")
         compose.awaitText("detail-name", "몬스테라 큰 화분", 20_000)
         listOf("sync-detail-plant", "sync-schedule").forEach { compose.awaitGone(it, 60_000) }
         assertFalse(compose.isShown("open-conflicts"))
@@ -419,8 +424,8 @@ class DeleteConflictLocalSupabaseTest {
         assertEquals(listOf(plantId), ids(live(token, "plants")))
         runBlocking { assertEquals(0, y.queue.count(userId)) }
         compose.tap("held-delete-1")
-        compose.awaitText("deletion-0", "다른 기기의 식물: 몬스테라 · 기록 4건", 20_000)
-        compose.tap("deletion-delete-0")
+        compose.awaitConflict(mine = listOf("식물", "삭제 대기"), theirs = listOf("식물", "몬스테라", "기록", "4건"))
+        compose.settleByDeleting()
         compose.awaitGone("held-delete-1", 60_000)
         compose.awaitTag("plants-empty", 20_000)
         compose.waitUntil(60_000) { live(token, "plants").isEmpty() }
@@ -504,7 +509,7 @@ class DeleteConflictLocalSupabaseTest {
         compose.awaitTag("growth-photo-0", 20_000)
         compose.awaitGone("sync-growth-0", 60_000)
         compose.waitUntil(60_000) { 503 in photoWriteStatuses }
-        compose.awaitText("photo-sync-0", "업로드 실패", 60_000)
+        compose.awaitText("photo-sync-0", photoSyncLabel(PhotoSyncStatus(SyncState.FAILED)), 60_000)
         val note = live(token, "growth_records").single()
         assertEquals(emptyList<JSONObject>(), rows(token, "growth_photos"))
 
@@ -528,8 +533,8 @@ class DeleteConflictLocalSupabaseTest {
         assertEquals(listOf(other), ids(live(token, "growth_photos")))
         assertEquals(1, live(token, "plants").size)
         compose.tap("held-delete-1")
-        compose.awaitText("deletion-0", "다른 기기의 식물: 몬스테라", 20_000)
-        compose.tap("deletion-delete-0")
+        compose.awaitText("conflict-theirs", "몬스테라", 20_000)
+        compose.settleByDeleting()
         compose.awaitGone("held-delete-1", 60_000)
         compose.awaitTag("plants-empty", 20_000)
         compose.waitUntil(60_000) { live(token, "plants").isEmpty() }

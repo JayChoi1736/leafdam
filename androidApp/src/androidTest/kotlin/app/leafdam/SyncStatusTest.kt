@@ -14,6 +14,7 @@ import app.leafdam.data.GrowthSaveResult
 import app.leafdam.data.LEAFDAM_DATABASE_FILE
 import app.leafdam.data.PlantRepository
 import app.leafdam.data.SyncState
+import app.leafdam.ui.syncBadge
 import app.leafdam.ui.syncLabel
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -43,8 +44,8 @@ private const val EMAIL_A = "a@leafdam.test"
 
 /**
  * The real activity, Room file and change queue against a fake account server (docs/sync-push.md):
- * records saved without a connection say "동기화 대기" under them, a refused send says
- * "동기화 실패", and the lines go away once a new connection sends everything. Airplane mode is
+ * records saved without a connection say "아직 보내지 않았어요" under them, a refused send says
+ * "보내지 못했어요", and the lines go away once a new connection sends everything. Airplane mode is
  * simulated by [online] (what the system reports) while the fake server stays reachable, so only
  * the app's own rule keeps requests from going out. Photos have a line of their own, which says
  * "사진 업로드됨" once the server has them (docs/photo-storage.md).
@@ -187,7 +188,7 @@ class SyncStatusTest {
 
         // Airplane mode: add a plant, give it a schedule due today, water it and correct that to skipped.
         compose.addPlant("몬스테라")
-        compose.awaitText("sync-plant-1", syncLabel(SyncState.WAITING))
+        compose.awaitText("sync-plant-1", syncBadge(SyncState.WAITING))
         compose.setWatering(1, 7, LocalDate.parse("2027-01-12").toEpochDays())
         compose.awaitText("sync-schedule", syncLabel(SyncState.WAITING))
         compose.onNodeWithTag("sync-detail-plant").assertExists()
@@ -267,9 +268,9 @@ class SyncStatusTest {
         repeat(2) { page ->
             if (page == 1) compose.openHistory()
             compose.node("retry-photo-0")
-            assertOnItsWay(0, "업로드 실패 · 연결되면 자동으로 다시 올려요")
+            assertOnItsWay(0, "사진을 보내지 못했어요. 연결되면 자동으로 다시 보내요.")
             compose.node("retry-photo-1")
-            assertOnItsWay(1, "업로드 실패 · 사진이 너무 커서 올릴 수 없어요(최대 20MB)")
+            assertOnItsWay(1, "사진이 너무 커서 보낼 수 없어요. 20MB 이하인 사진을 골라 주세요.")
             assertUploaded(2)
         }
 
@@ -278,12 +279,12 @@ class SyncStatusTest {
         compose.waitForIdle()
         Thread.sleep(1_000) // the app sees the drop before the user asks
         compose.tap("retry-photo-0")
-        assertOnItsWay(0, "업로드 대기 · 사진은 이 기기에 저장됨")
+        assertOnItsWay(0, "사진은 이 기기에 저장했어요. 아직 보내지 않았어요.")
         uploadAnswer = HttpStatusCode.OK
         online.value = true
         assertUploaded(0)
         compose.node("retry-photo-1")
-        assertOnItsWay(1, "업로드 실패")
+        assertOnItsWay(1, "사진이 너무 커서 보낼 수 없어요.")
         compose.tap("back")
         compose.awaitTag("detail-name")
         assertUploaded(0)

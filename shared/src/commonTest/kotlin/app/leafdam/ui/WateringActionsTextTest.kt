@@ -4,6 +4,7 @@ import app.leafdam.Today
 import app.leafdam.data.CloseResult
 import app.leafdam.data.EditRefusal
 import app.leafdam.data.EditResult
+import app.leafdam.data.RecordValues
 import app.leafdam.data.RecordedDate
 import app.leafdam.data.WateringEvent
 import app.leafdam.data.WateringEventKind.COMPLETED
@@ -59,14 +60,15 @@ class WateringActionsTextTest {
     @Test
     fun historyLineShowsFixedDateKindAndState() {
         val la = Today(day("2027-01-12"), TimeZone.of("America/Los_Angeles"))
-        assertEquals("1월 13일 · 완료", historyLine(completed, la))
-        assertEquals("1월 13일 · 건너뛰기 · 정정됨", historyLine(completed.copy(kind = SKIPPED, correctedAtEpochMillis = 1), la))
-        assertEquals("1월 13일 · 미루기 · 취소됨", historyLine(completed.copy(kind = SNOOZED, canceledAtEpochMillis = 1), la))
-        assertEquals("2027년 1월 13일 · 완료", historyLine(completed, today.copy(epochDay = day("2028-01-01"))))
+        fun shown(event: WateringEvent, today: Today) = recordFields(RecordValues.EventValues(event), today).map { it.value }
+        assertEquals(listOf("1월 13일 (수)", "물 줌", "그대로"), shown(completed, la))
+        assertEquals(listOf("1월 13일 (수)", "물주기 건너뜀", "바뀜"), shown(completed.copy(kind = SKIPPED, correctedAtEpochMillis = 1), la))
+        assertEquals(listOf("1월 13일 (수)", "물주기 미룸", "취소됨"), shown(completed.copy(kind = SNOOZED, canceledAtEpochMillis = 1), la))
+        assertEquals("2027년 1월 13일 (수)", shown(completed, today.copy(epochDay = day("2028-01-01"))).first())
         // Legacy: date of the instant in the current zone, marked not fixed.
         val legacy = completed.copy(recordedDate = RecordedDate.Legacy)
-        assertEquals("1월 12일 $LEGACY_DATE_NOTE · 완료", historyLine(legacy, la))
-        assertEquals("1월 13일 $LEGACY_DATE_NOTE · 완료", historyLine(legacy, today))
+        assertEquals("1월 12일 (화)\n$NOTE_DAY_NOT_FIXED", shown(legacy, la).first())
+        assertEquals("1월 13일 (수)\n$NOTE_DAY_NOT_FIXED", shown(legacy, today).first())
     }
 
     @Test

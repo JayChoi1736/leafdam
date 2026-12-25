@@ -80,6 +80,7 @@ import app.leafdam.resources.leafdam_ic_photo
 import app.leafdam.resources.leafdam_ic_repot
 import app.leafdam.resources.leafdam_ic_water
 import app.leafdam.ui.MESSAGE_PLANT_WAITS_FOR_CONFLICT
+import app.leafdam.ui.PLANT_DELETE_LOSS
 import app.leafdam.ui.PlannedCare
 import app.leafdam.ui.RecordKind
 import app.leafdam.ui.conflictButtonLabel
@@ -224,14 +225,23 @@ internal fun PlantDetailScreen(
         if (askingToDelete) {
             // CF-3: the plant goes with everything under it, here and on the account's other devices.
             ConfirmDialog(
-                "${plant.name}${objectParticle(plant.name)} 삭제할까요?",
                 plantDeleteQuestion(plant.name),
+                PLANT_DELETE_LOSS,
                 DialogAction("식물 삭제하기", "confirm-delete-plant") { deletePlant(plant) },
                 DialogAction("식물 남기기", "dismiss-delete-plant") { askingToDelete = false },
+                titleTag = "delete-plant-title",
                 textTag = "delete-plant-question",
                 busy = deleting,
                 problem = deleteProblem,
                 problemTag = "plant-message",
+                other = if (deleteProblem == MESSAGE_PLANT_WAITS_FOR_CONFLICT) {
+                    DialogAction("기록 비교하기", "compare-before-delete") {
+                        askingToDelete = false
+                        navigator.open(Screen.Conflicts(plantId))
+                    }
+                } else {
+                    null
+                },
             )
         }
     }

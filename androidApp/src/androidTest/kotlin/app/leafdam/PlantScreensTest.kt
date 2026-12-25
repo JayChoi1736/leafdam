@@ -38,6 +38,7 @@ import app.leafdam.data.WateringEventKind
 import app.leafdam.data.WateringRepository
 import app.leafdam.data.WateringSchedule
 import app.leafdam.data.WateringScheduleRepository
+import app.leafdam.ui.PLANT_DELETE_LOSS
 import app.leafdam.ui.plantDeleteQuestion
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -325,7 +326,8 @@ class PlantScreensTest {
         compose.tap("back")
 
         compose.tapInPlantMenu("delete-plant")
-        compose.node("delete-plant-question").assertTextEquals(plantDeleteQuestion("몬스테라"))
+        compose.node("delete-plant-title").assertTextEquals(plantDeleteQuestion("몬스테라"))
+        compose.node("delete-plant-question").assertTextEquals(PLANT_DELETE_LOSS)
         compose.tap("dismiss-delete-plant")
         compose.awaitGone("delete-plant-question")
         compose.openTab(Tab.PLANTS)

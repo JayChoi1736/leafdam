@@ -262,8 +262,8 @@ fun App(
                 screen.plantId, screen.kind, plants, schedules, watering, care, growth, photos, reloadKey, today, way, sync, unsent, clock,
             )
             is Screen.GrowthPhoto -> GrowthPhotoScreen(screen.plantId, screen.recordId, plants, growth, photos, reloadKey, today, way, sync)
-            is Screen.Conflicts -> ConflictScreen(screen.plantId, plants, conflicts, deletes, photos, today, way)
-            is Screen.Suggestions -> SuggestionScreen(screen.plantId, plants, schedules, watering, care, reloadKey, today, way)
+            is Screen.Conflicts -> ConflictScreen(screen.plantId, plants, growth, conflicts, deletes, photos, today, way)
+            is Screen.Suggestions -> SuggestionScreen(screen.plantId, plants, schedules, watering, care, growth, photos, reloadKey, today, way)
             Screen.Account -> AccountScreen(
                 accounts, google, way, partitions, unsent, overviews, sync, canBackUp = exports != null, forgetDeleted,
             )

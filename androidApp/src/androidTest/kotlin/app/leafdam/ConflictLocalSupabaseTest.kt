@@ -1,7 +1,6 @@
 package app.leafdam
 
 import android.net.ConnectivityManager
-import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.lifecycle.Lifecycle
 import androidx.room.Room
@@ -25,10 +24,13 @@ import app.leafdam.data.PlantRepository
 import app.leafdam.data.PullResult
 import app.leafdam.data.SupabaseSyncServer
 import app.leafdam.data.SyncConflicts
+import app.leafdam.data.SyncState
 import app.leafdam.data.WateringEventKind
 import app.leafdam.data.WateringRepository
 import app.leafdam.data.WateringScheduleRepository
 import app.leafdam.data.buildLeafdamDatabase
+import app.leafdam.ui.conflictButtonLabel
+import app.leafdam.ui.syncLabel
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -191,11 +193,11 @@ class ConflictLocalSupabaseTest {
         compose.tap("growth-0")
         compose.type("growth-memo", "물 300ml")
         compose.tap("save")
-        compose.awaitText("sync-growth-0", "동기화 대기", 20_000)
+        compose.awaitText("sync-growth-0", syncLabel(SyncState.WAITING), 20_000)
         airplaneMode(false)
-        compose.awaitText("sync-growth-0", "다른 기기에서 바뀐 기록은 보내지 않았어요.", 60_000)
+        compose.awaitText("sync-growth-0", syncLabel(SyncState.CONFLICT), 60_000)
         compose.awaitText("growth-0", "물 300ml", 20_000)
-        compose.awaitText("open-conflicts", "동기화 충돌 해결 (1건)", 20_000)
+        compose.awaitText("open-conflicts", conflictButtonLabel(1), 20_000)
         val serverNote = { LocalSupabase.ownRows(token).getJSONArray("growth_records").getJSONObject(0) }
         assertEquals(listOf("물 500ml", "2"), serverNote().let { listOf(it.getString("memo"), it.get("server_version").toString()) })
         runBlocking {
@@ -205,9 +207,9 @@ class ConflictLocalSupabaseTest {
 
         // 5a: X takes the other device's value. Nothing is written; X, Y and the server all say 물 500ml.
         compose.tap("open-conflicts")
-        compose.awaitText("conflict-mine-0", "물 300ml", 20_000)
-        compose.awaitText("conflict-theirs-0", "물 500ml", 20_000)
-        compose.tap("take-theirs-0")
+        compose.awaitText("conflict-mine", "물 300ml", 20_000)
+        compose.awaitText("conflict-theirs", "물 500ml", 20_000)
+        compose.settleConflict("take-theirs")
         compose.awaitText("growth-0", "물 500ml", 20_000)
         compose.awaitGone("sync-growth-0", 20_000)
         assertEquals(listOf("물 500ml", "2"), serverNote().let { listOf(it.getString("memo"), it.get("server_version").toString()) })
@@ -226,13 +228,13 @@ class ConflictLocalSupabaseTest {
         compose.tapInPlantMenu("edit-plant")
         compose.type("plant-name", "몬스테라 작은 화분")
         compose.tap("save")
-        compose.awaitText("sync-detail-plant", "동기화 대기", 20_000)
+        compose.awaitText("sync-detail-plant", syncLabel(SyncState.WAITING), 20_000)
         airplaneMode(false)
-        compose.awaitText("sync-detail-plant", "다른 기기에서 바뀐 기록은 보내지 않았어요.", 60_000)
+        compose.awaitText("sync-detail-plant", syncLabel(SyncState.CONFLICT), 60_000)
         compose.awaitText("detail-name", "몬스테라 작은 화분", 20_000)
         compose.tap("open-conflicts")
-        compose.awaitConflict(mine = "몬스테라 작은 화분, 거실", theirs = "몬스테라 큰 화분, 거실")
-        compose.tap("keep-mine-0")
+        compose.awaitConflict(mine = listOf("이름", "몬스테라 작은 화분", "장소", "거실"), theirs = listOf("이름", "몬스테라 큰 화분", "장소", "거실"))
+        compose.settleConflict("keep-mine")
         compose.awaitText("detail-name", "몬스테라 작은 화분", 20_000)
         compose.awaitGone("sync-detail-plant", 60_000)
         val serverPlant = LocalSupabase.ownRows(token).getJSONArray("plants").getJSONObject(0)
@@ -291,7 +293,7 @@ class ConflictLocalSupabaseTest {
         compose.awaitTag("repeated-watering", 60_000)
         assertFalse(compose.isShown("open-conflicts"))
         compose.openHistory()
-        compose.awaitText("same-day-0", "같은 날 두 번 기록됨", 20_000)
+        compose.awaitText("same-day-0", "물주기 완료가 2건 기록됐어요.", 20_000)
         compose.awaitTag("history-1", 20_000)
 
         // 하나 지우기 on X: one is left on X, on the server, and on Y after its next pull.
@@ -357,7 +359,7 @@ class ConflictLocalSupabaseTest {
         airplaneMode(false)
         compose.tap("plant-item-1")
         compose.openHistory()
-        compose.awaitText("same-day-0", "같은 날 두 번 기록됨", 60_000)
+        compose.awaitText("same-day-0", "물주기 완료가 2건 기록됐어요.", 60_000)
         compose.awaitTag("history-1", 20_000)
 
         // Both delete one while neither knows of the other's deletion: X in airplane mode, Y not sending yet.
@@ -391,12 +393,4 @@ class ConflictLocalSupabaseTest {
         compose.awaitTag("history-0", 20_000)
         assertFalse(compose.isShown("same-day-0"))
     }
-}
-
-/** The first conflict on the conflict screen: [mine] stands under 이 기기 and [theirs] under 다른 기기. */
-internal fun ComposeTestRule.awaitConflict(mine: String, theirs: String) {
-    awaitText("conflict-mine-0", mine, 20_000)
-    awaitText("conflict-theirs-0", theirs, 20_000)
-    val texts = textsOf(APP_ROOT_TAG)
-    assertEquals(listOf("이 기기", "다른 기기"), listOf(mine, theirs).map { texts[texts.indexOf(it) - 1] })
 }

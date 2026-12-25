@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ripple
@@ -232,7 +233,8 @@ internal fun TodayScreen(
 
     ScreenScaffold(APP_NAME, loading = loading) {
         if (data == null) return@ScreenScaffold
-        Lead("안녕하세요", dayLabel(today.epochDay, today.epochDay), supportingTag = "today-date")
+        val date = dayLabel(today.epochDay, today.epochDay)
+        if (data.plants.isEmpty()) AppText(date, Modifier.tagged("today-date"), TextRole.Supporting) else Lead("안녕하세요", date, supportingTag = "today-date")
 
         @Composable
         fun Picture(plant: Plant) = PlantPicture(plant.id, data.covers[plant.id], photos, refreshKey, Modifier.size(72.dp))
@@ -281,7 +283,11 @@ internal fun TodayScreen(
                     },
                 )
             }
-            if (due == 0) add(Block("nothing-due") { NothingDue(data, upcoming.isNotEmpty(), navigator) })
+            if (data.plants.isEmpty()) {
+                add(Block("welcome") { Welcome(signedOut = accountState == AccountState.SignedOut, navigator) })
+            } else if (due == 0) {
+                add(Block("nothing-due") { NothingDue(data, upcoming.isNotEmpty(), navigator) })
+            }
             tasks.forEachIndexed { index, task ->
                 val card = wateringCard(task)
                 val plant = task.plant
@@ -352,15 +358,22 @@ private fun TodaySummary(plants: Int, anyRecord: Boolean) {
     }
 }
 
-/** In place of the cards: nothing is left for today, no plant has a schedule, or there is no plant yet. */
+/** The first start, and every time there is no plant: what the app is for and the one thing to do. Nothing remembers that it was seen. */
+@Composable
+private fun Welcome(signedOut: Boolean, navigator: ScreenNavigator) {
+    Column(verticalArrangement = Arrangement.spacedBy(Spacing.lg)) {
+        Artwork(Res.drawable.leafdam_scene_empty, Modifier.fillMaxWidth().height(200.dp))
+        Lead("식물과 함께\n하루를 시작해요", "물 줄 날부터 새 잎이 난 날까지 한곳에 남겨요.", titleTag = "today-empty")
+        AppCard {
+            ActionButton("첫 식물 추가하기", "add-first-plant", Modifier.fillMaxWidth(), ButtonStyle.Filled) { navigator.open(Screen.AddPlant) }
+            if (signedOut) ActionButton("이미 계정이 있어요", "welcome-account", Modifier.fillMaxWidth()) { navigator.open(Screen.Account) }
+        }
+    }
+}
+
+/** In place of the cards: nothing is left for today, or no plant has a schedule. */
 @Composable
 private fun NothingDue(data: TodayData, anyUpcoming: Boolean, navigator: ScreenNavigator) {
-    if (data.plants.isEmpty()) {
-        EmptyState("첫 식물을 만나 볼까요?", "식물을 추가하면 돌볼 날짜를 한곳에서 볼 수 있어요.", "today-empty") {
-            ActionButton("식물 추가", "add-first-plant", it, ButtonStyle.Filled) { navigator.open(Screen.AddPlant) }
-        }
-        return
-    }
     // The list below looks one week ahead: a free week still has schedules, only later ones.
     val anySchedule = data.schedules.isNotEmpty() || data.careSchedules.isNotEmpty()
     val next = if (anyUpcoming) {

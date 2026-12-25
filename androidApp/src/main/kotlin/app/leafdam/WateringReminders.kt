@@ -198,7 +198,7 @@ object WateringReminders {
         val notification = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_watering)
             .setContentTitle("물 줄 날이에요")
-            .setContentText("${plantName}에 물을 줄 날이에요.")
+            .setContentText("${plantName}에 물을 주세요.")
             .setContentIntent(open)
             .setAutoCancel(true)
             .build()
