@@ -203,6 +203,7 @@ internal object Dimens {
     val appBar = 58.dp
     val tabBar = 62.dp
     val maxContentWidth = 600.dp
+    val contentTop = 18.dp
     val snackbarClearance = 96.dp
 
     const val LARGE_FONT_SCALE = 1.5f

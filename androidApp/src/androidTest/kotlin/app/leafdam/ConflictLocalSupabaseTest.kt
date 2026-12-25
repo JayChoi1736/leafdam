@@ -223,7 +223,7 @@ class ConflictLocalSupabaseTest {
             assertEquals(0, y.queue.send(userA))
         }
         airplaneMode(true)
-        compose.tap("edit-plant")
+        compose.tapInPlantMenu("edit-plant")
         compose.type("plant-name", "몬스테라 작은 화분")
         compose.tap("save")
         compose.awaitText("sync-detail-plant", "동기화 대기", 20_000)
@@ -288,9 +288,11 @@ class ConflictLocalSupabaseTest {
         scenario!!.moveToState(Lifecycle.State.CREATED)
         scenario!!.moveToState(Lifecycle.State.RESUMED)
         compose.tap("plant-item-1")
-        compose.awaitText("same-day-0", "같은 날 두 번 기록됨", 60_000)
-        compose.awaitTag("history-1", 20_000)
+        compose.awaitTag("repeated-watering", 60_000)
         assertFalse(compose.isShown("open-conflicts"))
+        compose.openHistory()
+        compose.awaitText("same-day-0", "같은 날 두 번 기록됨", 20_000)
+        compose.awaitTag("history-1", 20_000)
 
         // 하나 지우기 on X: one is left on X, on the server, and on Y after its next pull.
         compose.tap("delete-repeat-0")
@@ -354,6 +356,7 @@ class ConflictLocalSupabaseTest {
         airplaneMode(true)
         airplaneMode(false)
         compose.tap("plant-item-1")
+        compose.openHistory()
         compose.awaitText("same-day-0", "같은 날 두 번 기록됨", 60_000)
         compose.awaitTag("history-1", 20_000)
 

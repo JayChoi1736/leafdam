@@ -360,7 +360,11 @@ class MvpLocalSupabaseTest {
         compose.awaitTag("growth-form-photo", 20_000)
         compose.tap("save")
         compose.awaitTag("growth-photo-0", 20_000)
-        listOf("sync-detail-plant", "sync-schedule", "sync-history-0", "sync-growth-0", "photo-sync-0").forEach { compose.awaitGone(it, 60_000) }
+        listOf("sync-detail-plant", "sync-schedule", "sync-growth-0", "photo-sync-0").forEach { compose.awaitGone(it, 60_000) }
+        compose.openHistory()
+        compose.awaitTag("history-0", 20_000)
+        compose.awaitGone("sync-history-0", 60_000)
+        compose.tap("back")
         val fromX = serverRows(token)
         assertEquals("plant, schedule, watering, note, photo", 5, fromX.size)
         assertEquals(fromX, appRows(userA))
@@ -397,7 +401,8 @@ class MvpLocalSupabaseTest {
         compose.tap("back")
         compose.awaitText("plant-item-2", "스투키", 20_000)
         compose.tap("plant-item-2")
-        compose.awaitText("history-0", "완료", 20_000)
+        compose.openHistory()
+        compose.awaitText("history-0", "물 줌", 20_000)
         compose.tap("back")
 
         // X, Y and the server hold the same ten rows, nothing twice, both photos byte for byte.
@@ -427,8 +432,10 @@ class MvpLocalSupabaseTest {
         compose.tap("done-1")
         compose.awaitTag("today-empty", 20_000)
         compose.openPlant(1)
+        compose.openHistory()
         compose.awaitText("sync-history-0", syncLabel(SyncState.WAITING), 20_000)
-        compose.tap("edit-plant")
+        compose.tap("back")
+        compose.tapInPlantMenu("edit-plant")
         compose.type("plant-location", "창가")
         compose.tap("save")
         compose.awaitText("sync-detail-plant", syncLabel(SyncState.WAITING), 20_000)
@@ -445,11 +452,15 @@ class MvpLocalSupabaseTest {
         assertEquals("nothing was written while offline", emptyList<Any>(), careEventWrites)
 
         // The network is back. X's first watering write is refused (503); X shows it failed and sends it again by itself.
+        compose.openHistory()
+        compose.tap("history-kind-watering")
         refuseNextCareEvent = true
         airplaneMode(false)
         compose.awaitText("sync-history-0", syncLabel(SyncState.FAILED), 60_000)
         runBlocking { assertEquals(0, y.queue.send(userA)) }
         compose.awaitGone("sync-history-0", 60_000)
+        compose.tap("back")
+        compose.awaitTag("detail-name", 20_000)
         listOf("sync-detail-plant", "sync-growth-0", "sync-growth-1").forEach { compose.awaitGone(it, 60_000) }
         assertEquals(2, careEventWrites.size)
         assertEquals("the resend is the same request", careEventWrites[0].first, careEventWrites[1].first)

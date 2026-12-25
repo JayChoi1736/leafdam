@@ -577,10 +577,13 @@ class RestoreLocalSupabaseTest {
         compose.tap("plant-item-1")
         compose.awaitText("detail-name", "몬스테라", 20_000)
         compose.awaitTag("growth-0", 20_000)
-        compose.awaitTag("history-0", 20_000)
         compose.waitForIdle()
         assertFalse(compose.isShown("open-conflicts"))
         assertFalse(compose.isShown("sync-detail-plant"))
+        assertEquals(0, compose.onAllNodes(hasText("충돌", substring = true), useUnmergedTree = true).fetchSemanticsNodes().size)
+        compose.openHistory()
+        compose.awaitTag("history-0", 20_000)
+        compose.waitForIdle()
         assertEquals(0, compose.onAllNodes(hasText("충돌", substring = true), useUnmergedTree = true).fetchSemanticsNodes().size)
     }
 
