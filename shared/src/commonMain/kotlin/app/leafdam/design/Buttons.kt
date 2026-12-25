@@ -118,7 +118,7 @@ internal fun ActionButton(
 }
 
 @Composable
-private fun TurningMark(color: Color) {
+internal fun TurningMark(color: Color) {
     CircularProgressIndicator(Modifier.size(20.dp), color = color, strokeWidth = Dimens.emphasis, trackColor = Color.Transparent)
 }
 

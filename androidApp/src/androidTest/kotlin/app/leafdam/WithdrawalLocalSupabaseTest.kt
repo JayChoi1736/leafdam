@@ -225,7 +225,7 @@ class WithdrawalLocalSupabaseTest {
         val y = LocalSupabase.accessToken(email, password)
 
         compose.openAccount(WAIT)
-        compose.tap("withdraw-open")
+        compose.openWithdrawal()
         compose.type("withdraw-password", "wrong-$password")
         compose.tap("withdraw-confirm")
         compose.awaitText("account-message", withdrawProblemMessage(AuthProblem.WrongCredentials, email), WAIT)

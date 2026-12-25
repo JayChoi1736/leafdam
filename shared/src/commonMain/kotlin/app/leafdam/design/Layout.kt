@@ -301,6 +301,26 @@ internal fun MenuRow(
     onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val picture = @Composable {
+        Box(Modifier.size(40.dp).clip(MaterialTheme.shapes.small).background(colors.primaryContainer), Alignment.Center) {
+            AppIcon(icon, tint = colors.onPrimaryContainer)
+        }
+    }
+    MenuRow(picture, title, tag, supporting, supportingTag, enabled, trailing, onClick)
+}
+
+/** With a [picture] of what the row is about in place of an icon, as in a list of plants. */
+@Composable
+internal fun MenuRow(
+    picture: @Composable () -> Unit,
+    title: String,
+    tag: String,
+    supporting: String? = null,
+    supportingTag: String = "",
+    enabled: Boolean = true,
+    trailing: @Composable () -> Unit = { AppIcon(Res.drawable.leafdam_ic_next, tint = LocalSupportingColor.current) },
+    onClick: () -> Unit,
+) {
     val interaction = remember { MutableInteractionSource() }
     Row(
         Modifier.fillMaxWidth().defaultMinSize(minHeight = 58.dp).clip(MaterialTheme.shapes.small)
@@ -310,9 +330,7 @@ internal fun MenuRow(
         Arrangement.spacedBy(Spacing.md),
         Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(40.dp).clip(MaterialTheme.shapes.small).background(colors.primaryContainer), Alignment.Center) {
-            AppIcon(icon, tint = colors.onPrimaryContainer)
-        }
+        picture()
         Column(Modifier.weight(1f)) {
             AppText(title, role = TextRole.Strong)
             if (supporting != null) AppText(supporting, Modifier.tagged(supportingTag), TextRole.Supporting)
@@ -321,6 +339,7 @@ internal fun MenuRow(
     }
 }
 
+/** [news]: the page answers what the user just did, so a screen reader reads it out. */
 @Composable
 internal fun EmptyState(
     title: String,
@@ -328,13 +347,15 @@ internal fun EmptyState(
     tag: String,
     drawing: DrawableResource = Res.drawable.leafdam_scene_empty,
     supportingTag: String = "",
+    news: Boolean = false,
     action: (@Composable (Modifier) -> Unit)? = null,
 ) {
+    val spoken = if (news) Modifier.announced() else Modifier
     AppCard(padding = PaddingValues(Spacing.xl)) {
         Artwork(drawing, Modifier.fillMaxWidth().height(180.dp))
         Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally) {
-            AppText(title, Modifier.tagged(tag), TextRole.Section, align = TextAlign.Center)
-            AppText(supporting, Modifier.tagged(supportingTag), TextRole.Supporting, align = TextAlign.Center)
+            AppText(title, spoken.tagged(tag), TextRole.Section, align = TextAlign.Center)
+            AppText(supporting, spoken.tagged(supportingTag), TextRole.Supporting, align = TextAlign.Center)
         }
         action?.invoke(Modifier.fillMaxWidth())
     }

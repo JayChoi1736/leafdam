@@ -1,6 +1,7 @@
 package app.leafdam
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -138,6 +139,9 @@ class MainActivity : ComponentActivity() {
     /** Reminders cannot be shown now. Read again on every resume and after the permission answer. */
     private var notificationsBlocked by mutableStateOf(false)
 
+    /** The device has no screen for this app's notification settings; found out by asking for it. */
+    private var notificationSettingsMissing by mutableStateOf(false)
+
     private val askNotificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { notificationsBlocked = !WateringReminders.canPost(this) }
 
@@ -192,6 +196,7 @@ class MainActivity : ComponentActivity() {
         }
         // Saving the signed-in account's records as a ZIP (docs/export-format.md) needs an account.
         val exports = if (accounts != null) AndroidAccountExports(this, database, photos) { clock.nowMillis() } else null
+        val version = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
         setContent {
             val navigator = rememberSaveable(saver = Navigator.Saver) { Navigator() }
             val dark = theme.isDark()
@@ -215,11 +220,12 @@ class MainActivity : ComponentActivity() {
                 refreshCount,
                 today.value,
                 theme,
-                NotificationUi(notificationsBlocked, ::openNotificationSettings, ::onScheduleSaved),
+                NotificationUi(notificationsBlocked, ::openNotificationSettings, ::onScheduleSaved, notificationSettingsMissing),
                 accounts,
                 google,
                 unsent,
                 exports,
+                version = version,
             )
         }
     }
@@ -250,7 +256,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openNotificationSettings() {
-        startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+        notificationSettingsMissing = try {
+            startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+            false
+        } catch (e: ActivityNotFoundException) {
+            true
+        }
     }
 }
 

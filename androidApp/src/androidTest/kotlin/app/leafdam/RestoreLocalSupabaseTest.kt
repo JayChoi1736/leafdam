@@ -87,9 +87,9 @@ private const val SYNCED = 60_000L
 /** The server tables the records of these tests live in, in the order the change queue sends them. */
 private val TABLES = listOf("plants", "watering_schedules", "care_events", "growth_records", "growth_photos")
 
-private const val RESTORED = "식물 1개, 사진 1장을 복원했어요."
-private const val NOTHING_NEW = "새로 복원할 기록이 없어 기존 기록을 유지했어요."
-private const val OTHER_ACCOUNT = "다른 계정에서 내보낸 파일이에요. 아무것도 복원하지 않았어요. 내보낸 계정으로 로그인한 뒤 다시 시도해 주세요."
+private val RESTORED = "기록을 복원했어요" to "식물 1개와 사진 1장을 더했어요."
+private val NOTHING_NEW = "새로 더할 기록이 없어요" to "기존 기록은 그대로예요."
+private val OTHER_ACCOUNT = "다른 계정의 백업 파일이에요" to "아무것도 복원하지 않았어요. 백업을 만든 계정으로 로그인한 뒤 다시 시도해 주세요."
 
 /**
  * "기록 복원" against the local Supabase (docs/export-format.md). Device X is the app on the
@@ -353,30 +353,25 @@ class RestoreLocalSupabaseTest {
 
     private fun ok(uri: Uri) = Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().setData(uri))
 
-    private fun openAccount() {
-        compose.openTab(Tab.SETTINGS)
-        compose.tap("open-account")
-    }
-
-    /** Exports the signed-in account's records through the account screen and goes back to 설정; returns the download. */
+    /** Exports the signed-in account's records through the backup page and goes back to 설정; returns the download. */
     private fun export(): Uri {
         val target = newDownload()
         saver.answer = ok(target)
-        openAccount()
+        compose.openBackup()
         compose.tap("export")
-        compose.awaitText("account-message", "식물 1개, 사진 1장을 내보냈어요.", 20_000)
+        compose.awaitBackupResult("백업 파일을 저장했어요", "식물 1개와 사진 1장이 들어 있어요.")
         compose.tap("back")
         return target
     }
 
-    /** On the account screen: picks [source] in the stubbed "open" picker and waits for [message]. */
-    private fun restore(source: Uri, message: String) {
+    /** On the backup page: picks [source] in the stubbed "open" picker and waits for [result]. */
+    private fun restore(source: Uri, result: Pair<String, String>) {
         opener.answer = ok(source)
         val launches = opener.launches.size
         compose.awaitTag("restore", 20_000)
         compose.onNodeWithTag("account-message").assertDoesNotExist()
-        compose.tap("restore")
-        compose.awaitText("account-message", message, 20_000)
+        compose.askRestore()
+        compose.awaitBackupResult(result.first, result.second)
         assertEquals(launches + 1, opener.launches.size)
     }
 
@@ -457,7 +452,7 @@ class RestoreLocalSupabaseTest {
         assertPlantsShown()
 
         val before = writes.size
-        openAccount()
+        compose.openBackup()
         restore(export, RESTORED)
         awaitValue(0) { queued() }
         awaitValue(TABLES.associateWith { 1 }) { liveCounts(token) }
@@ -494,7 +489,7 @@ class RestoreLocalSupabaseTest {
         assertArrayEquals(png, objectBytes("$userX/$photoId", token))
 
         // The same file again adds nothing, here or on the server.
-        openAccount()
+        compose.openBackup()
         restore(export, NOTHING_NEW)
         assertEquals(0, queued())
         assertEquals(versions, serverVersions(token))
@@ -520,7 +515,7 @@ class RestoreLocalSupabaseTest {
         awaitValue(sent) { deviceVersions() }
 
         val before = writes.size
-        openAccount()
+        compose.openBackup()
         restore(export, NOTHING_NEW)
         assertEquals(0, queued())
         assertEquals(sent, serverVersions(token))
@@ -528,13 +523,15 @@ class RestoreLocalSupabaseTest {
         assertEquals(emptyList<String>(), writes.drop(before))
 
         // Another account signs in on this device and gets nothing of X's file.
+        compose.tap("back")
+        compose.openAccount()
         compose.tap("sign-out")
-        compose.awaitTag("sign-in", 20_000)
+        compose.awaitTag("go-sign-in")
         compose.tap("back")
         val (emailY, tokenY, userY) = newAccount("restore-other")
         compose.signInAs(emailY, password, userY)
         assertPlantsShown()
-        openAccount()
+        compose.openBackup()
         restore(export, OTHER_ACCOUNT)
         assertEquals(TABLES.associateWith { emptyList<String>() }, serverVersions(tokenY))
         assertEquals(0, countRows(context, "SELECT COUNT(*) FROM plants WHERE user_id = '$userY'"))
@@ -562,7 +559,7 @@ class RestoreLocalSupabaseTest {
         assertEquals(TABLES.associateWith { 1 }, liveCounts(token))
 
         val before = writes.size
-        openAccount()
+        compose.openBackup()
         restore(export, RESTORED)
         awaitValue(0) { queued() }
 
@@ -618,7 +615,7 @@ class RestoreLocalSupabaseTest {
 
         // The plant waits for the user; its records settle, nothing is written.
         val before = writes.size
-        openAccount()
+        compose.openBackup()
         restore(export, RESTORED)
         awaitValue(listOf("plants conflict")) { rows("SELECT table_name, state FROM sync_queue") }
         assertEquals(answeredWithTheServersRow(), writes.drop(before))
