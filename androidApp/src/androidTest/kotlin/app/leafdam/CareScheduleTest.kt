@@ -131,8 +131,8 @@ class CareScheduleTest {
 
         // 완료: recorded, the next one 30 days from today, gone from today's list.
         compose.tap("care-done-fertilizing-1")
-        compose.awaitText("snackbar", "비료를 완료했어요")
-        compose.node("snackbar").assertTextEquals("몬스테라 비료를 완료했어요. 다음 비료는 2월 11일이에요.")
+        compose.awaitText("snackbar", "비료를 줬어요")
+        compose.node("snackbar").assertTextEquals("몬스테라에 비료를 줬어요. 다음 비료 예정일은 2월 11일이에요.")
         compose.node("snackbar-action").assertTextEquals("되돌리기")
         compose.awaitGone("today-care-fertilizing-1")
 
@@ -166,7 +166,7 @@ class CareScheduleTest {
         compose.node("today-care-fertilizing-1").assertTextContains("비료 1월 12일 예정").assertTextContains("3일 지남")
         compose.node("today-care-repotting-1").assertTextContains("오늘 분갈이")
         compose.tap("care-done-repotting-1")
-        compose.awaitText("snackbar", "다음 분갈이는 2030년 1월 14일이에요.")
+        compose.awaitText("snackbar", "몬스테라를 분갈이했어요. 다음 분갈이 예정일은 2030년 1월 14일이에요.")
         compose.awaitGone("today-care-repotting-1")
         compose.node("today-care-fertilizing-1").assertIsDisplayed()
 

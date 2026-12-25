@@ -17,6 +17,7 @@ import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.assertWidthIsEqualTo
@@ -27,7 +28,6 @@ import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -131,7 +131,8 @@ class MainActivityTest {
     fun launchShowsEmptyStates() {
         launch()
         compose.onNodeWithTag(APP_ROOT_TAG).assertIsDisplayed()
-        compose.onNode(isHeading() and hasText("오늘")).assertIsDisplayed()
+        compose.onNode(isHeading() and hasText(APP_NAME)).assertIsDisplayed()
+        compose.node("tab-today").assertIsSelected()
         compose.node("today-date").assertIsDisplayed().assertTextEquals("1월 12일 (화)")
         compose.node("today-empty").assertIsDisplayed()
         compose.openTab(Tab.PLANTS)
@@ -323,13 +324,13 @@ class MainActivityTest {
 
         compose.openTab(Tab.TODAY)
         compose.tap("done-1")
-        compose.awaitText("snackbar", "몬스테라 물주기를 완료했어요. 다음 물주기는 1월 15일이에요.")
+        compose.awaitText("snackbar", "몬스테라에 물을 줬어요. 다음 물주기는 1월 15일이에요.")
         compose.awaitGone("today-item-1")
-        compose.tap("snooze-2")
-        compose.awaitText("snackbar", "스투키 물주기를 미뤘어요. 다음 물주기는 1월 13일이에요.")
+        compose.insteadOfWatering(2, "snooze")
+        compose.awaitText("snackbar", "스투키의 물주기를 미뤘어요. 다음 물주기는 1월 13일이에요.")
         compose.awaitGone("today-item-2")
-        compose.tap("skip-3")
-        compose.awaitText("snackbar", "고무나무 물주기를 건너뛰었어요. 다음 물주기는 1월 15일이에요.")
+        compose.insteadOfWatering(3, "skip")
+        compose.awaitText("snackbar", "고무나무의 물주기를 건너뛰었어요. 다음 물주기는 1월 15일이에요.")
         compose.awaitGone("today-item-3")
         compose.node("today-empty").assertIsDisplayed()
         compose.openTab(Tab.PLANTS)
@@ -423,7 +424,7 @@ class MainActivityTest {
         restart()
         compose.node("today-item-1").assertTextContains("오늘 물주기")
         now.addAndGet(60_000)
-        compose.tap("skip-1")
+        compose.insteadOfWatering(1, "skip")
         compose.awaitGone("today-item-1")
         compose.openPlant(1)
         compose.node("history-0").assertTextEquals("1월 12일 · 건너뛰기")
@@ -711,13 +712,15 @@ class MainActivityTest {
         assertEquals(16f, dpBetween(compose.node("edit-plant"), section("돌볼 날")), 1f)
         assertEquals(16f, dpBetween(compose.node("add-growth"), section("물주기 이력")), 1f)
 
-        // A message lies over the list and takes no room: the section stays right under the day, whose block ends 4dp under its text.
+        // A message lies over the list and takes no room: the summary stays right under the day, whose block ends 4dp under its text.
         for (id in 1L..2L) compose.setWatering(id, 7, day("2027-01-12"))
         compose.openTab(Tab.TODAY)
         compose.tap("done-1")
-        compose.awaitText("snackbar", "완료했어요")
+        compose.awaitText("snackbar", "물을 줬어요")
         compose.awaitGone("today-item-1")
-        assertEquals(4f + 16f, dpBetween(compose.onNodeWithText("돌볼 일이 1개 있어요"), section("오늘 할 일")), 1f)
+        compose.waitForIdle()
+        assertEquals(4f + 16f, dpBetween(compose.node("today-date"), compose.node("today-summary")), 1f)
+        assertEquals(16f + 16f, dpBetween(compose.node("today-summary"), compose.node("today-item-2")), 1f) // the card's own padding
     }
 
     /** Lead in design/Layout.kt: the quiet line belongs to the title above it. */

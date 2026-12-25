@@ -248,7 +248,7 @@ class CareLocalSupabaseTest {
         setCare("repotting", 365, nextIn = 5)
         compose.openTab(Tab.TODAY)
         compose.tap("care-done-fertilizing-1")
-        compose.awaitText("snackbar", "비료를 완료했어요", 20_000)
+        compose.awaitText("snackbar", "비료를 줬어요", 20_000)
         compose.awaitGone("today-care-fertilizing-1", 20_000)
         compose.openPlant(1)
         compose.awaitText("care-history-0", "비료 완료", 20_000)

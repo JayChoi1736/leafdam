@@ -43,6 +43,9 @@ import org.jetbrains.compose.resources.DrawableResource
 
 internal enum class ButtonStyle { Filled, Outlined, Text, Destructive }
 
+/** From the edge of a button that stands alone to its words. */
+internal val ButtonInset = 14.dp
+
 private class ButtonLook(val container: Color, val content: Color, val border: Color?)
 
 @Composable
@@ -100,7 +103,7 @@ internal fun ActionButton(
                 if (busy) stateDescription = "처리 중"
             }
             .testTag(tag)
-            .padding(horizontal = if (inGroup) Spacing.sm else 14.dp, vertical = Spacing.sm),
+            .padding(horizontal = if (inGroup) Spacing.sm else ButtonInset, vertical = Spacing.sm),
         horizontalArrangement = Arrangement.spacedBy(Spacing.sm, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {

@@ -184,6 +184,9 @@ class CareRepository(private val database: LeafdamDatabase) {
     suspend fun cancelable(plantId: Long, type: CareType): CareCompletion? =
         dao.latestActive(plantId, type.stored)?.toCompletion()?.takeIf { cancelRefusal(it) == null }
 
+    /** Whether a completion that is not canceled, of any type and plant, was recorded on [epochDay] (WD-2). */
+    suspend fun recordedOn(epochDay: Long): Boolean = dao.hasActiveOn(epochDay)
+
     /** Fertilizing and repotting history of [plantId], canceled ones included, oldest first by instant. */
     suspend fun historyFor(plantId: Long): List<CareCompletion> = dao.completionsOf(plantId).map { it.toCompletion() }
 
