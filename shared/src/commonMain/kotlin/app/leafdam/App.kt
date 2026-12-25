@@ -217,7 +217,7 @@ fun App(
                 clock, today, way, notifications.onScheduleSaved,
             )
             is Screen.PlantDetail -> PlantDetailScreen(
-                screen.plantId, plants, schedules, watering, care, growth, conflicts, deletes, photos, reloadKey, today, way, sync, unsent, clock,
+                screen.plantId, plants, schedules, watering, care, growth, conflicts, deletes, photos, reloadKey, today, way, sync, unsent,
             )
             is Screen.EditPlant -> EditPlantForm(screen.plantId, plants, recentPlaces, way)
             is Screen.EditSchedule -> ScheduleForm(
@@ -249,6 +249,10 @@ fun App(
             )
             is Screen.EditEvent -> EditEventScreen(screen.plantId, plants, schedules, watering, clock, today, way)
             is Screen.EditGrowth -> GrowthForm(screen.plantId, screen.recordId, plants, growth, photos, clock, today, way)
+            is Screen.History -> PlantHistoryScreen(
+                screen.plantId, screen.kind, plants, schedules, watering, care, growth, photos, reloadKey, today, way, sync, unsent, clock,
+            )
+            is Screen.GrowthPhoto -> GrowthPhotoScreen(screen.plantId, screen.recordId, plants, growth, photos, reloadKey, today, way, sync)
             is Screen.Conflicts -> ConflictScreen(screen.plantId, plants, conflicts, deletes, photos, today, way)
             is Screen.Suggestions -> SuggestionScreen(screen.plantId, plants, schedules, watering, care, reloadKey, today, way)
             Screen.Account -> AccountScreen(

@@ -30,6 +30,7 @@
 | `App.kt`, `Navigation.kt` | 탭과 화면 전환 |
 | `TodayScreen.kt` | 오늘 |
 | `PlantsScreen.kt`, `PlantDetailScreen.kt` | 내 식물, 식물 상세 |
+| `PlantHistoryScreen.kt`, `GrowthPhotoScreen.kt`, `GrowthCard.kt` | 전체 기록, 사진 크게 보기, 두 화면이 쓰는 성장 기록 카드 |
 | `SettingsScreen.kt`, `AccountScreen.kt` | 설정, 계정 |
 | `AddPlantForm.kt`, `PlantForm.kt` | 식물 추가, 식물 정보 수정과 장소 칩(`PlaceChips`) |
 | `ScheduleForm.kt` | 일정 시트. 입력(`ScheduleDraft`, `ScheduleFields`)은 식물 추가도 쓴다 |
@@ -121,6 +122,7 @@ Noto Sans KR 400과 700을 앱에 넣었다(`shared/src/commonMain/composeResour
 
 `ScreenScaffold(title, onBack, loading, bottomBar)`가 앱 바, 스크롤하는 내용, 스낵바, 아래 막대를 배치한다. 화면은 시스템 인셋을 따로 처리하지 않는다.
 
+- 길어질 수 있는 화면(식물 목록, 전체 기록)은 `ListScaffold`를 쓴다. 보이는 항목만 그리므로 화면 밖의 사진을 읽지 않는다. 항목마다 바뀌지 않는 `key`를 준다.
 - `loading`이면 카드 모양의 자리표시를 보인다. 150ms 안에 끝나는 로딩에는 보이지 않는다.
 - 폼의 주 버튼은 `bottomBar`에 `MainActionBar`로 하나만 둔다. 키보드가 열리면 그 위로 올라온다. 로그인과 계정 탈퇴처럼 비밀번호를 받는 화면도 같다. 시트에 든 폼은 `BottomSheet`의 `footer`에 둔다.
 - `Lead`는 화면에서 가장 큰 글자다. 화면마다 하나만 둔다.
@@ -128,6 +130,7 @@ Noto Sans KR 400과 700을 앱에 넣었다(`shared/src/commonMain/composeResour
 - `Notice`는 사용자가 알아야 할 일과 할 수 있는 행동 하나(`NoticeAction`)다. 설명이 길면 `title`로 짧게 먼저 말한다. 채운 버튼은 화면의 할 일에 남겨 둔다.
 - `Badge`는 짧은 상태, `MenuRow`는 다른 곳을 여는 카드 안의 행이다.
 - `EmptyState`는 그림, 제목, 설명, 다음 행동을 함께 보인다.
+- 화면의 주된 일이 아닌 행동은 앱 바의 `OverflowMenu`에 모은다. 식물 상세의 수정과 삭제가 그렇다.
 
 ## 누르는 것
 
@@ -149,7 +152,7 @@ Noto Sans KR 400과 700을 앱에 넣었다(`shared/src/commonMain/composeResour
 
 값 가운데 하나는 `ChoiceChips`나 설명이 붙는 `ChoiceRows`로 고른다. 켜고 끄는 것은 `SwitchRow`다. 지금 값이 항상 표시돼 있어야 한다. 고른 것은 색, 테두리, 확인 표시로 함께 나타낸다. `SwitchRow`는 실제 상태만 보이고 먼저 바뀌지 않는다.
 
-장소는 직접 쓰거나 칩으로 고른다(`PlaceChips`). 칩은 사용자의 식물에 적힌 장소다. 나중에 추가한 식물의 장소부터 겹치지 않게 여섯 개까지 보인다(`knownPlaces`). 식물 추가에서는 고른 칩과 직접 쓴 장소 가운데 하나만 남고, 고른 칩을 다시 누르면 선택이 풀린다. 식물 정보 수정에서는 칩이 장소 입력을 채운다.
+장소는 직접 쓰거나 칩으로 고른다(`PlaceChips`). 칩은 사용자의 식물에 적힌 장소다. 마지막에 저장한 장소부터 겹치지 않게 세 개까지 보인다(`knownPlaces`, [plant-screens.md](plant-screens.md)의 "전에 쓴 장소"). 식물 추가에서는 고른 칩과 직접 쓴 장소 가운데 하나만 남고, 고른 칩을 다시 누르면 선택이 풀린다. 식물 정보 수정에서는 칩이 장소 입력을 채운다.
 
 ### 입력
 
@@ -196,6 +199,8 @@ Noto Sans KR 400과 700을 앱에 넣었다(`shared/src/commonMain/composeResour
 
 `PlantPicture`는 식물의 가장 최근 성장 사진이다. 사진이 없거나 열리지 않으면 여섯 가지 그림 가운데 하나를 보인다. 같은 식물은 항상 같은 그림이다. 그림은 품종을 뜻하지 않는다.
 
+사진은 `photoState`로 읽고 `PhotoImage`로 그린다. 읽는 중, 열 수 없음, 보임을 구분한다. 틀과 비율이 달라도 자르지 않고 전체를 보이며, 남는 자리는 바탕색이다. 목록은 512px, 카드 폭은 1024px, 전체 화면은 1536px을 기준으로 읽는다. 날짜와 이름은 사진 위에 겹치지 않는다.
+
 ## 알리고 묻는 것
 
 - **결과는 스낵바로 알린다.** `LocalSnackbars.current.show(text)`를 쓴다. 폼이 닫히거나 화면을 돌려도 남고 4초 뒤에 사라진다. 멈춘 지 1분이 넘은 앱을 다시 열면 나오지 않는다. 뒤에 있는 버튼은 눌리지 않는다. 되돌릴 수 있으면 **되돌리기**를 붙이고 7초 동안 보인다. 접근성 설정에서 시간을 늘리면 2분까지 더 보인다.
@@ -217,6 +222,7 @@ Noto Sans KR 400과 700을 앱에 넣었다(`shared/src/commonMain/composeResour
 - 달력의 날은 `1월 12일 화요일, 오늘`처럼 읽히고, 고를 수 없으면 그렇게 말한다. 요일 줄은 읽지 않는다.
 - 오류와 스낵바는 나타날 때 읽힌다(`Modifier.announced()`).
 - 하드웨어 키보드로 옮긴 포커스는 2dp 테두리로 보인다.
+- 화면에 짧게 쪼개 보인 값은 `Modifier.spokenAs`로 문장 하나로 읽힌다(`다음 물주기 1월 15일 · 3일 뒤`).
 
 ## 문구
 

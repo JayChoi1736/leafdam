@@ -1,6 +1,8 @@
 package app.leafdam
 
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import app.leafdam.auth.SECRET_STORE_DIR
@@ -221,7 +223,7 @@ class SyncConflictTest {
 
         // The plant this time: other fields changed (name there, location here), and the user keeps this device's.
         changeElsewhere("plants", PLANT, "name", "몬스테라 큰 화분")
-        compose.tap("edit-plant")
+        compose.tapInPlantMenu("edit-plant")
         compose.type("plant-location", "베란다")
         compose.tap("save")
         compose.awaitText("sync-detail-plant", "다른 기기에서 바뀐 기록은 보내지 않았어요.")
@@ -269,7 +271,7 @@ class SyncConflictTest {
         compose.tap("growth-0")
         compose.type("growth-memo", "물 300ml")
         compose.tap("save")
-        compose.tap("edit-plant")
+        compose.tapInPlantMenu("edit-plant")
         compose.type("plant-location", "베란다")
         compose.tap("save")
         compose.awaitText("open-conflicts", "동기화 충돌 해결 (2건)")
@@ -298,9 +300,10 @@ class SyncConflictTest {
         put("care_events", watered(WATERED_A, "2027-01-11T23:00:00+00:00"))
         put("care_events", watered(WATERED_B, "2027-01-11T23:05:00+00:00"))
         signInAndOpenThePlant()
+        assertNoTag("open-conflicts")
+        compose.openHistory()
         compose.awaitTag("history-1")
         compose.awaitText("same-day-0", "같은 날 두 번 기록됨 · 1월 12일 완료 2건")
-        assertNoTag("open-conflicts")
 
         // The question names the later one; 그만두기 changes nothing.
         compose.tap("delete-repeat-0")
@@ -313,8 +316,9 @@ class SyncConflictTest {
         compose.tap("delete-repeat-0")
         compose.tap("confirm-delete-repeat")
         compose.awaitGone("same-day-0")
+        compose.tap("history-kind-watering")
         assertNoTag("history-1")
-        compose.awaitText("history-0", "1월 12일 · 완료")
+        compose.onNodeWithTag("history-0").assertTextEquals("1월 12일 (화)", "물 줌", "다음 물주기는 1월 19일 (화)")
         compose.waitUntil(10_000) { writes.isNotEmpty() }
         val (_, request) = writes.single()
         assertEquals(listOf("delete", "care_events", WATERED_B, "1"), listOf(
@@ -323,6 +327,7 @@ class SyncConflictTest {
         ))
         assertTrue("deleted on the server", !serverRow("care_events", WATERED_B).isNull("deleted_at"))
         assertTrue("the other one stays", serverRow("care_events", WATERED_A).isNull("deleted_at"))
+        compose.tap("back")
         compose.awaitText("detail-next-due", "1월 19일")
     }
 }

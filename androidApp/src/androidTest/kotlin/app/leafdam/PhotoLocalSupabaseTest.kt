@@ -264,6 +264,7 @@ class PhotoLocalSupabaseTest {
         dropUploads = false
         compose.tap("retry-photo-0")
         compose.awaitGone("photo-sync-0", 60_000)
+        compose.awaitText("photo-uploaded-0", "사진 업로드됨", WAIT)
         compose.awaitGone("retry-photo-0", WAIT)
         val kept = File(context.filesDir, "growth-photos").listFiles()!!.single().readBytes()
         val photo = LocalSupabase.ownRows(token).getJSONArray("growth_photos").getJSONObject(0)

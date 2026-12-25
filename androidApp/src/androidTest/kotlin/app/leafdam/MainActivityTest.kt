@@ -175,7 +175,7 @@ class MainActivityTest {
         compose.node("detail-name").assertTextEquals("몬스테라")
         compose.node("detail-location").assertTextEquals("거실")
         compose.node("detail-no-schedule").assertIsDisplayed()
-        compose.tap("edit-plant")
+        compose.tapInPlantMenu("edit-plant")
         compose.type("plant-name", "몬스테라 델리시오사")
         compose.type("plant-location", "베란다")
         compose.tap("save")
@@ -351,10 +351,16 @@ class MainActivityTest {
 
         restart()
         compose.node("today-empty").assertIsDisplayed()
-        val expected = mapOf(1L to "1월 12일 · 완료", 2L to "1월 12일 · 미루기", 3L to "1월 12일 · 건너뛰기")
-        for ((id, line) in expected) {
+        val expected = listOf(
+            Triple(1L, "물 줌", "1월 15일 (금)"),
+            Triple(2L, "물주기 미룸", "1월 13일 (수)"),
+            Triple(3L, "물주기 건너뜀", "1월 15일 (금)"),
+        )
+        for ((id, title, next) in expected) {
             compose.openPlant(id)
-            compose.node("history-0").assertTextEquals(line)
+            compose.openHistory()
+            compose.tap("history-kind-watering")
+            compose.node("history-0").assertTextEquals("1월 12일 (화)", title, "다음 물주기는 $next")
             compose.onNodeWithTag("history-1").assertDoesNotExist()
         }
 
@@ -379,8 +385,11 @@ class MainActivityTest {
         }
         compose.awaitGone("today-item-1")
         compose.openPlant(1)
-        compose.node("history-0").assertTextEquals("1월 12일 · 완료")
+        compose.openHistory()
+        compose.tap("history-kind-watering")
+        compose.node("history-0").assertTextEquals("1월 12일 (화)", "물 줌", "다음 물주기는 1월 15일 (금)")
         compose.onNodeWithTag("history-1").assertDoesNotExist()
+        compose.tap("back")
         compose.node("detail-next-due").assertTextEquals("다음 물주기 1월 15일 · 3일 뒤")
     }
 
@@ -394,7 +403,8 @@ class MainActivityTest {
         compose.awaitGone("today-item-1")
 
         compose.openPlant(1)
-        compose.node("history-0").assertTextEquals("1월 12일 · 완료")
+        compose.openHistory()
+        compose.node("history-0").assertTextEquals("1월 12일 (화)", "물 줌", "다음 물주기는 1월 15일 (금)")
         compose.tap("edit-event")
         compose.awaitText("edit-target", "완료")
         assertEquals(listOf("완료"), compose.textsOf("edit-target"))
@@ -410,28 +420,34 @@ class MainActivityTest {
         compose.tap("dismiss")
         compose.awaitGone("confirm-question")
         compose.tap("back")
-        compose.node("history-0").assertTextEquals("1월 12일 · 완료")
+        compose.node("history-0").assertTextEquals("1월 12일 (화)", "물 줌", "다음 물주기는 1월 15일 (금)")
+        compose.tap("back")
         compose.node("detail-next-due").assertTextEquals("다음 물주기 1월 15일 · 3일 뒤")
 
         // Correct to snooze: action day 2027-01-12 + 1.
+        compose.openHistory()
         compose.tap("edit-event")
         compose.tap("choose-snoozed")
         compose.tap("change-event")
         compose.node("confirm-question").assertTextContains("다음 물주기가 1월 15일 (금)에서 1월 13일 (수)로 바뀌어요.", substring = true)
         compose.tap("confirm")
-        compose.awaitText("history-0", "정정됨")
-        compose.node("history-0").assertTextEquals("1월 12일 · 미루기 · 정정됨")
+        compose.awaitText("history-0", "바뀜")
+        compose.node("history-0").assertTextEquals("1월 12일 (화)", "물주기 미룸", "다음 물주기는 1월 13일 (수)", "바뀜")
+        compose.tap("back")
         compose.node("detail-next-due").assertTextEquals("다음 물주기 1월 13일 · 내일")
 
         // Cancel: the watering of the 12th opens again and is back in today's list.
+        compose.openHistory()
         compose.tap("edit-event")
         compose.tap("choose-cancel")
         compose.node("confirm-question").assertTextContains("다음 물주기가 1월 13일 (수)에서 1월 12일 (화)로 돌아가요.", substring = true)
         compose.tap("confirm")
         compose.awaitText("history-0", "취소됨")
-        compose.node("history-0").assertTextEquals("1월 12일 · 미루기 · 정정됨 · 취소됨")
-        compose.node("detail-next-due").assertTextEquals("오늘 물주기")
+        compose.node("history-0").assertTextEquals("1월 12일 (화)", "물주기 미룸", "바뀜", "취소됨")
+        compose.tap("history-kind-watering")
         compose.onNodeWithTag("edit-event").assertDoesNotExist()
+        compose.tap("back")
+        compose.node("detail-next-due").assertTextEquals("오늘 물주기")
         compose.openTab(Tab.TODAY)
         compose.node("today-item-1").assertTextContains("오늘 물주기")
 
@@ -442,8 +458,10 @@ class MainActivityTest {
         compose.insteadOfWatering(1, "skip")
         compose.awaitGone("today-item-1")
         compose.openPlant(1)
-        compose.node("history-0").assertTextEquals("1월 12일 · 건너뛰기")
-        compose.node("history-1").assertTextEquals("1월 12일 · 미루기 · 정정됨 · 취소됨")
+        compose.openHistory()
+        compose.node("history-0").assertTextEquals("1월 12일 (화)", "물주기 건너뜀", "다음 물주기는 1월 15일 (금)")
+        compose.node("history-1").assertTextEquals("1월 12일 (화)", "물주기 미룸", "바뀜", "취소됨")
+        compose.tap("back")
         compose.node("detail-next-due").assertTextEquals("다음 물주기 1월 15일 · 3일 뒤")
     }
 
@@ -585,7 +603,9 @@ class MainActivityTest {
         compose.openPlant(1)
         compose.node("growth-0").assertTextContains("1월 12일 · 사진 1장").assertTextContains("새 잎 2장")
         compose.awaitTag("growth-photo-0")
-        compose.node("history-0").assertTextEquals("1월 12일 · 완료")
+        compose.openHistory()
+        compose.node("history-0").assertTextEquals("1월 12일 (화)", "물 줌", "다음 물주기는 1월 15일 (금)")
+        compose.tap("back")
         compose.node("detail-next-due").assertTextEquals("다음 물주기 1월 15일 · 3일 뒤")
 
         // The copy itself is lost: the record and watering stay, the photo says it cannot be opened.
@@ -594,7 +614,8 @@ class MainActivityTest {
         compose.openPlant(1)
         compose.awaitTag("growth-photo-0-missing")
         compose.node("growth-0").assertTextContains("새 잎 2장").assertTextContains(MESSAGE_PHOTO_MISSING)
-        compose.node("history-0").assertTextEquals("1월 12일 · 완료")
+        compose.openHistory()
+        compose.node("history-0").assertTextEquals("1월 12일 (화)", "물 줌", "다음 물주기는 1월 15일 (금)")
     }
 
     @Test
@@ -655,8 +676,8 @@ class MainActivityTest {
         pickPhoto()
         compose.awaitTag("form-photo")
         compose.tap("save")
-        compose.awaitText("growth-0", "수정됨")
-        compose.node("growth-0").assertTextContains("1월 10일 · 사진 1장 · 수정됨").assertTextContains("물 300ml, 새 잎")
+        compose.awaitText("growth-0", "바뀜")
+        compose.node("growth-0").assertTextContains("1월 10일 · 사진 1장 · 바뀜").assertTextContains("물 300ml, 새 잎")
         assertEquals(1, keptPhotoFiles().size)
 
         // Replace the photo, then leave without saving: the saved photo stays and the unsaved pick is dropped.
@@ -678,13 +699,13 @@ class MainActivityTest {
         compose.tap("confirm-remove-photo")
         compose.node("growth-no-photo").assertIsDisplayed()
         compose.tap("save")
-        compose.node("growth-0").assertTextEquals("1월 10일 · 수정됨", "물 300ml, 새 잎")
+        compose.node("growth-0").assertTextEquals("1월 10일 · 바뀜", "물 300ml, 새 잎")
         compose.awaitGone("growth-photo-0")
         assertEquals(emptyList<File>(), keptPhotoFiles())
 
         restart()
         compose.openPlant(1)
-        compose.node("growth-0").assertTextEquals("1월 10일 · 수정됨", "물 300ml, 새 잎")
+        compose.node("growth-0").assertTextEquals("1월 10일 · 바뀜", "물 300ml, 새 잎")
         compose.openPlant(2)
         compose.node("growth-empty").assertIsDisplayed()
     }
@@ -708,14 +729,16 @@ class MainActivityTest {
         compose.awaitTag("growth-photo-0")
         assertEquals(1, keptPhotoFiles().size)
 
-        // The question names the plant and what goes with it; 그만두기 keeps everything.
-        compose.tap("delete-plant")
+        // The question names the plant and what goes with it; 식물 남기기 keeps everything.
+        compose.tapInPlantMenu("delete-plant")
         compose.node("delete-plant-question").assertTextEquals(plantDeleteQuestion("몬스테라"))
         compose.tap("dismiss-delete-plant")
+        compose.openHistory()
         compose.awaitTag("history-0")
+        compose.tap("back")
         compose.awaitTag("growth-0")
 
-        compose.tap("delete-plant")
+        compose.tapInPlantMenu("delete-plant")
         compose.tap("confirm-delete-plant")
         compose.awaitTag("plant-item-2")
         compose.onNodeWithTag("plant-item-1").assertDoesNotExist()
@@ -727,8 +750,9 @@ class MainActivityTest {
         compose.awaitTag("plant-item-2")
         compose.onNodeWithTag("plant-item-1").assertDoesNotExist()
         compose.openPlant(2)
-        compose.node("history-empty").assertIsDisplayed()
         compose.node("growth-empty").assertIsDisplayed()
+        compose.openHistory()
+        compose.node("history-empty").assertIsDisplayed()
     }
 
     // --- Adding a plant in four steps, and the schedule sheet -----------------------------------
@@ -791,7 +815,7 @@ class MainActivityTest {
 
         // The first plant moves: its new place is the latest, its old one is gone.
         compose.openPlant(1)
-        compose.tap("edit-plant")
+        compose.tapInPlantMenu("edit-plant")
         assertOffered("서재", "베란다", "침실")
         compose.type("plant-location", "욕실")
         compose.tap("save")
@@ -921,8 +945,8 @@ class MainActivityTest {
             compose.awaitTag("detail-name")
         }
         assertEquals(16f, dpBetween(compose.node("growth-0"), compose.node("growth-1")), 1f)
-        assertEquals(16f, dpBetween(compose.node("edit-plant"), section("돌볼 날")), 1f)
-        assertEquals(16f, dpBetween(compose.node("add-growth"), section("물주기 이력")), 1f)
+        assertEquals(16f, dpBetween(compose.node("next-care"), compose.node("edit-schedule")), 1f)
+        assertEquals(16f, dpBetween(compose.node("open-suggestions"), compose.node("open-history")), 1f) // the section starts with its button
 
         // A message lies over the list and takes no room: the summary stays right under the day, whose block ends 4dp under its text.
         for (id in 1L..2L) compose.setWatering(id, 7, day("2027-01-12"))

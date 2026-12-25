@@ -41,6 +41,7 @@ import app.leafdam.resources.Res
 import app.leafdam.resources.leafdam_scene_problem
 import app.leafdam.schedule.historyDay
 import app.leafdam.ui.EventEdit
+import app.leafdam.ui.MARK_CHANGED
 import app.leafdam.ui.dayLabel
 import app.leafdam.ui.editEffect
 import app.leafdam.ui.editMessage
@@ -99,7 +100,7 @@ internal fun EditEventScreen(
             AppText("현재 기록", role = TextRole.Title)
             Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
                 Badge(kindLabel(event.kind), tag = "edit-target")
-                if (event.correctedAtEpochMillis != null) Badge("정정됨")
+                if (event.correctedAtEpochMillis != null) Badge(MARK_CHANGED)
             }
             AppText(
                 "다음 물주기는 ${dayLabel(schedule.nextDueEpochDay, today.epochDay)}",

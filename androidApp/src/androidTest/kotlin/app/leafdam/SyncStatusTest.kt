@@ -1,12 +1,18 @@
 package app.leafdam
 
+import android.graphics.Bitmap
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import app.leafdam.auth.SECRET_STORE_DIR
 import app.leafdam.auth.ServerConfig
+import app.leafdam.data.AndroidGrowthPhotos
+import app.leafdam.data.GrowthPhoto
+import app.leafdam.data.GrowthRepository
+import app.leafdam.data.GrowthSaveResult
 import app.leafdam.data.LEAFDAM_DATABASE_FILE
+import app.leafdam.data.PlantRepository
 import app.leafdam.data.SyncState
 import app.leafdam.ui.syncLabel
 import io.ktor.client.engine.mock.MockEngine
@@ -15,16 +21,19 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.OutgoingContent
 import io.ktor.http.headersOf
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.time.Instant
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -37,7 +46,8 @@ private const val EMAIL_A = "a@leafdam.test"
  * records saved without a connection say "동기화 대기" under them, a refused send says
  * "동기화 실패", and the lines go away once a new connection sends everything. Airplane mode is
  * simulated by [online] (what the system reports) while the fake server stays reachable, so only
- * the app's own rule keeps requests from going out.
+ * the app's own rule keeps requests from going out. Photos have a line of their own, which says
+ * "사진 업로드됨" once the server has them (docs/photo-storage.md).
  */
 class SyncStatusTest {
     @get:Rule
@@ -55,6 +65,10 @@ class SyncStatusTest {
 
     @Volatile
     private var serverDown = false
+
+    /** Storage's answer to an upload: 413 refuses the photo for good, 503 lets the app try again. */
+    @Volatile
+    private var uploadAnswer = HttpStatusCode.OK
 
     private fun jwt(userId: String): String {
         val encoder = Base64.getUrlEncoder().withoutPadding()
@@ -91,6 +105,7 @@ class SyncStatusTest {
                 HttpStatusCode.OK,
                 json,
             )
+            "/storage/v1/object/growth-photos/" in request.url.encodedPath -> respond("{}", uploadAnswer, json)
             else -> error("unexpected request ${request.url}")
         }
     }
@@ -127,9 +142,43 @@ class SyncStatusTest {
         LeafdamEnvironment.closeDatabase()
         context.deleteDatabase(LEAFDAM_DATABASE_FILE)
         File(context.filesDir, SECRET_STORE_DIR).deleteRecursively()
+        File(context.filesDir, "growth-photos").deleteRecursively()
     }
 
     private fun tables() = writes.map { it.second }
+
+    private fun storePlant(name: String): Long =
+        runBlocking { PlantRepository(LeafdamEnvironment.database(context)).add(name).id }
+
+    /** A growth record of [day] with a real picture, saved as the form saves it. */
+    private fun storePhoto(plantId: Long, photoId: String, day: String) = runBlocking {
+        val png = ByteArrayOutputStream().also {
+            Bitmap.createBitmap(64, 48, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it)
+        }.toByteArray()
+        assertTrue(AndroidGrowthPhotos(context).store(photoId, png))
+        val now = LeafdamEnvironment.clock.nowMillis()
+        val photo = GrowthPhoto(photoId, "content://media/external/images/media/1", "image/png", png.size.toLong(), now)
+        val saved = GrowthRepository(LeafdamEnvironment.database(context))
+            .save("g-$photoId", plantId, LocalDate.parse(day).toEpochDays(), "", photo, now)
+        assertTrue(saved is GrowthSaveResult.Saved)
+    }
+
+    private fun awaitQueued(photoId: String, state: String) = compose.waitUntil("$photoId $state", 20_000) {
+        countRows(context, "SELECT COUNT(*) FROM sync_queue WHERE local_id = '$photoId' AND state = '$state'") == 1
+    }
+
+    /** The photo of card [index] says [text] on its way to the server, and not that it is there. */
+    private fun assertOnItsWay(index: Int, text: String) {
+        compose.awaitText("photo-sync-$index", text)
+        compose.onNodeWithTag("photo-uploaded-$index", useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    private fun assertUploaded(index: Int) {
+        compose.node("photo-uploaded-$index")
+        assertEquals(listOf("사진 업로드됨"), compose.textsOf("photo-uploaded-$index"))
+        compose.onNodeWithTag("photo-sync-$index", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithTag("retry-photo-$index", useUnmergedTree = true).assertDoesNotExist()
+    }
 
     @Test
     fun offlineRecordsSayWaitingAFailedSendSaysFailedAndANewConnectionSendsThemOnce() {
@@ -146,6 +195,7 @@ class SyncStatusTest {
         compose.tap("done-1")
         compose.awaitTag("today-empty")
         compose.openPlant(1)
+        compose.openHistory()
         compose.awaitText("sync-history-0", syncLabel(SyncState.WAITING))
         compose.tap("edit-event")
         compose.tap("choose-skipped")
@@ -157,6 +207,8 @@ class SyncStatusTest {
         // The connection is back: everything goes out once and the lines go away.
         online.value = true
         compose.awaitGone("sync-history-0")
+        compose.tap("back")
+        compose.awaitTag("detail-name")
         compose.awaitGone("sync-schedule")
         compose.awaitGone("sync-detail-plant")
         assertEquals(listOf("plants", "watering_schedules", "care_events"), tables())
@@ -164,7 +216,7 @@ class SyncStatusTest {
 
         // The server fails: the change stays on the device and says so.
         serverDown = true
-        compose.tap("edit-plant")
+        compose.tapInPlantMenu("edit-plant")
         compose.type("plant-name", "몬스테라 큰 화분")
         compose.tap("save")
         compose.awaitText("detail-name", "몬스테라 큰 화분")
@@ -183,5 +235,57 @@ class SyncStatusTest {
         compose.tap("back")
         compose.awaitTag("plant-item-1")
         compose.awaitGone("sync-plant-1")
+    }
+
+    @Test
+    fun aPhotoSaysUploadedOnlyOnceTheServerHasIt() {
+        // Without an account the photo is only on this device, and no line speaks of a server.
+        val guests = storePlant("스투키")
+        storePhoto(guests, "p-guest", "2027-01-11")
+        scenario = ActivityScenario.launch(MainActivity::class.java)
+        compose.openPlant(guests)
+        compose.node("growth-photo-0")
+        compose.onNodeWithTag("photo-sync-0", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithTag("photo-uploaded-0", useUnmergedTree = true).assertDoesNotExist()
+
+        // With one: a photo the server took, one it refuses for good and one it could not take now.
+        online.value = true
+        compose.signInAs(EMAIL_A, "local-only-pw", USER_A)
+        val plant = storePlant("몬스테라")
+        storePhoto(plant, "p-taken", "2027-01-08")
+        compose.waitUntil("p-taken on the server", 20_000) {
+            countRows(context, "SELECT COUNT(*) FROM sync_rows WHERE local_id = 'p-taken' AND server_version IS NOT NULL") == 1
+        }
+        uploadAnswer = HttpStatusCode.PayloadTooLarge
+        storePhoto(plant, "p-refused", "2027-01-09")
+        awaitQueued("p-refused", "rejected")
+        uploadAnswer = HttpStatusCode.ServiceUnavailable
+        storePhoto(plant, "p-failed", "2027-01-10")
+        awaitQueued("p-failed", "failed")
+
+        compose.openPlant(plant)
+        repeat(2) { page ->
+            if (page == 1) compose.openHistory()
+            compose.node("retry-photo-0")
+            assertOnItsWay(0, "업로드 실패 · 연결되면 자동으로 다시 올려요")
+            compose.node("retry-photo-1")
+            assertOnItsWay(1, "업로드 실패 · 사진이 너무 커서 올릴 수 없어요(최대 20MB)")
+            assertUploaded(2)
+        }
+
+        // DT-24 on 전체 기록: asked for again it waits, and says it is up once the server took it.
+        online.value = false
+        compose.waitForIdle()
+        Thread.sleep(1_000) // the app sees the drop before the user asks
+        compose.tap("retry-photo-0")
+        assertOnItsWay(0, "업로드 대기 · 사진은 이 기기에 저장됨")
+        uploadAnswer = HttpStatusCode.OK
+        online.value = true
+        assertUploaded(0)
+        compose.node("retry-photo-1")
+        assertOnItsWay(1, "업로드 실패")
+        compose.tap("back")
+        compose.awaitTag("detail-name")
+        assertUploaded(0)
     }
 }

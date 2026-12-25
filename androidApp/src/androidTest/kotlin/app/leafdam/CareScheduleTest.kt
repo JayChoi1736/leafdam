@@ -102,7 +102,9 @@ class CareScheduleTest {
         compose.openPlant(1)
         compose.node("detail-care-fertilizing").assertTextEquals("비료 일정이 없어요.")
         compose.node("detail-care-repotting").assertTextEquals("분갈이 일정이 없어요.")
-        compose.node("care-history-empty").assertIsDisplayed()
+        compose.openHistory()
+        compose.node("history-empty").assertIsDisplayed()
+        compose.tap("back")
 
         // Each type has its own limit: fertilizing stops at 365 days, repotting at 1095.
         compose.tap("edit-care-fertilizing")
@@ -144,20 +146,25 @@ class CareScheduleTest {
         compose.onNodeWithTag("today-care-fertilizing-1").assertDoesNotExist()
         compose.openPlant(1)
         assertCare("fertilizing", "30일마다", "다음 비료 2월 11일 · 30일 뒤")
-        compose.node("care-history-0").assertTextEquals("1월 12일 · 비료 완료")
+        compose.openHistory()
+        compose.node("care-history-0").assertTextEquals("1월 12일 (화)", "비료 줌", "다음 비료는 2월 11일 (목)")
 
         // Cancel asks first and names the date that opens again.
         compose.tap("cancel-care-fertilizing")
         compose.node("care-cancel-question").assertTextContains("다음 비료가 2월 11일 (목)에서 1월 12일 (화)로 돌아가요.", substring = true)
         compose.tap("dismiss-care-cancel")
         compose.awaitGone("care-cancel-question")
+        compose.tap("back")
         compose.node("detail-care-fertilizing").assertTextContains("다음 비료 2월 11일", substring = true)
+        compose.openHistory()
         compose.tap("cancel-care-fertilizing")
         compose.tap("confirm-care-cancel")
         compose.awaitText("care-history-0", "취소됨")
-        compose.node("care-history-0").assertTextEquals("1월 12일 · 비료 완료 · 취소됨")
-        assertCare("fertilizing", "30일마다", "오늘 비료")
+        compose.node("care-history-0").assertTextEquals("1월 12일 (화)", "비료 줌", "취소됨")
+        compose.tap("history-kind-fertilizing")
         compose.awaitGone("cancel-care-fertilizing")
+        compose.tap("back")
+        assertCare("fertilizing", "30일마다", "오늘 비료")
         compose.openTab(Tab.TODAY)
         compose.node("today-care-fertilizing-1").assertTextContains("오늘 비료")
 
@@ -175,7 +182,8 @@ class CareScheduleTest {
         restart()
         compose.openPlant(1)
         assertCare("repotting", "1095일마다", "다음 분갈이 2030년 1월 14일 · 1095일 뒤")
-        compose.node("care-history-0").assertTextEquals("1월 15일 · 분갈이 완료")
-        compose.node("care-history-1").assertTextEquals("1월 12일 · 비료 완료 · 취소됨")
+        compose.openHistory()
+        compose.node("care-history-0").assertTextEquals("1월 15일 (금)", "분갈이함", "다음 분갈이는 2030년 1월 14일 (월)")
+        compose.node("care-history-1").assertTextEquals("1월 12일 (화)", "비료 줌", "취소됨")
     }
 }

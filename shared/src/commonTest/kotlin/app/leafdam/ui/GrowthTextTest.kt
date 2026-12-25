@@ -62,9 +62,9 @@ class GrowthTextTest {
     fun failedPicksOfAFirstPhotoOfferToGoOnWithoutOne() {
         val photo = GrowthPhoto("p-1", "content://media/picker/0/1", "image/jpeg", 10, 1)
         assertNull(firstPhotoMessage(PhotoPick.Staged(photo)))
-        assertEquals("사진에 접근할 수 없어요. 다른 사진을 고르거나 사진 없이 계속해 주세요.", firstPhotoMessage(PhotoPick.Denied))
-        assertEquals("사진을 읽지 못했어요. 다른 사진을 고르거나 사진 없이 계속해 주세요.", firstPhotoMessage(PhotoPick.Unreadable))
-        assertEquals("사진이 너무 커요(최대 20MB). 다른 사진을 고르거나 사진 없이 계속해 주세요.", firstPhotoMessage(PhotoPick.TooLarge))
+        assertEquals("이 사진을 열 수 없어요. 다른 사진을 고르거나 사진 없이 계속해 주세요.", firstPhotoMessage(PhotoPick.Denied))
+        assertEquals("사진을 열지 못했어요. 다른 사진을 고르거나 사진 없이 계속해 주세요.", firstPhotoMessage(PhotoPick.Unreadable))
+        assertEquals("사진이 너무 커요. 20MB 이하인 사진을 고르거나 사진 없이 계속해 주세요.", firstPhotoMessage(PhotoPick.TooLarge))
     }
 
     @Test
@@ -73,7 +73,7 @@ class GrowthTextTest {
         val photo = GrowthPhoto("p-1", "content://x", null, 10, 1)
         assertEquals("1월 12일", growthSummary(GrowthRecord("g", 1, today, "새 잎", null, 1), now))
         assertEquals("1월 12일 · 사진 1장", growthSummary(GrowthRecord("g", 1, today, "", photo, 1), now))
-        assertEquals("1월 11일 · 사진 1장 · 수정됨", growthSummary(GrowthRecord("g", 1, today - 1, "", photo, 1, 2), now))
+        assertEquals("1월 11일 · 사진 1장 · 바뀜", growthSummary(GrowthRecord("g", 1, today - 1, "", photo, 1, 2), now))
         assertEquals("2026년 1월 11일", growthSummary(GrowthRecord("g", 1, today - 366, "작년", null, 1), now))
     }
 }

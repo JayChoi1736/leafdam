@@ -161,13 +161,15 @@ class SyncLocalSupabaseTest {
         compose.tap("done-1")
         compose.awaitTag("today-empty", WAIT)
         compose.openPlant(1)
+        compose.openHistory()
         compose.awaitText("sync-history-0", syncLabel(SyncState.WAITING), WAIT)
         compose.tap("edit-event")
         compose.tap("choose-skipped")
         compose.tap("change-event")
         compose.tap("confirm")
         compose.awaitText("sync-history-0", syncLabel(SyncState.WAITING), WAIT)
-        compose.tap("edit-plant")
+        compose.tap("back")
+        compose.tapInPlantMenu("edit-plant")
         compose.type("plant-name", "몬스테라 큰 화분")
         compose.tap("save")
         compose.awaitText("sync-detail-plant", syncLabel(SyncState.WAITING), WAIT)
@@ -179,12 +181,15 @@ class SyncLocalSupabaseTest {
         compose.openTab(Tab.PLANTS)
         compose.awaitText("sync-plant-1", syncLabel(SyncState.WAITING), WAIT)
         compose.openPlant(1)
+        compose.openHistory()
         compose.awaitText("sync-history-0", syncLabel(SyncState.WAITING), WAIT)
         assertEquals("nothing reached the server without a connection", sentOnline, sent.size)
 
         // The connection is back: each changed row goes once, and the lines go away.
         airplaneMode(false)
         compose.awaitGone("sync-history-0", 60_000)
+        compose.tap("back")
+        compose.awaitTag("detail-name", WAIT)
         compose.awaitGone("sync-detail-plant", 60_000)
         compose.awaitGone("sync-schedule", 60_000)
         // Sent in the order the changes were made; the correction joined the completion it changed.
@@ -206,7 +211,7 @@ class SyncLocalSupabaseTest {
         // SYNC-03a: the server writes the rename but the answer is lost; the app retries the same request after its wait.
         loseNextAnswer = true
         val before = sent.size
-        compose.tap("edit-plant")
+        compose.tapInPlantMenu("edit-plant")
         compose.type("plant-name", "몬스테라 창가")
         compose.tap("save")
         compose.awaitText("sync-detail-plant", syncLabel(SyncState.FAILED), WAIT)

@@ -1,8 +1,12 @@
 package app.leafdam.data
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
+import android.util.LruCache
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
@@ -35,6 +39,11 @@ class AndroidGrowthPhotos(
     private val appContext = context.applicationContext
     private val stagingDir = File(cacheDir, "growth-photo-staging")
     private val keptDir = File(filesDir, "growth-photos")
+
+    /** Decoded photos, so that scrolling back or returning to a list draws them at once. At most an eighth of the app's memory. */
+    private val decoded = object : LruCache<String, ImageBitmap>((Runtime.getRuntime().maxMemory() / 8).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()) {
+        override fun sizeOf(key: String, value: ImageBitmap): Int = value.width * value.height * 4
+    }
 
     @Composable
     override fun rememberPicker(onPicked: (String?) -> Unit): () -> Unit {
@@ -117,12 +126,42 @@ class AndroidGrowthPhotos(
 
     override suspend fun load(photoId: String, maxSide: Int): ImageBitmap? = withContext(Dispatchers.IO) {
         val file = kept(photoId).takeIf { it.isFile } ?: staged(photoId).takeIf { it.isFile } ?: return@withContext null
+        recent(photoId, maxSide)?.let { return@withContext it }
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.path, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
         var sample = 1
         while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxSide) sample *= 2
-        BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
+        BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })
+            ?.upright(file)?.asImageBitmap()?.also { decoded.put(decodedKey(photoId, maxSide), it) }
+    }
+
+    override fun recent(photoId: String, maxSide: Int): ImageBitmap? = decoded.get(decodedKey(photoId, maxSide))
+
+    private fun decodedKey(photoId: String, maxSide: Int) = "$photoId@$maxSide"
+
+    /** A camera stores most photos lying on their side with a note on how to turn them; BitmapFactory ignores the note. */
+    private fun Bitmap.upright(file: File): Bitmap {
+        val orientation = try {
+            ExifInterface(file.path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+        } catch (e: IOException) {
+            ExifInterface.ORIENTATION_NORMAL
+        }
+        val (degrees, mirrored) = when (orientation) {
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> 0f to true
+            ExifInterface.ORIENTATION_ROTATE_180 -> 180f to false
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> 180f to true
+            ExifInterface.ORIENTATION_TRANSPOSE -> 270f to true
+            ExifInterface.ORIENTATION_ROTATE_90 -> 90f to false
+            ExifInterface.ORIENTATION_TRANSVERSE -> 90f to true
+            ExifInterface.ORIENTATION_ROTATE_270 -> 270f to false
+            else -> return this
+        }
+        val turn = Matrix().apply {
+            if (mirrored) postScale(-1f, 1f)
+            postRotate(degrees)
+        }
+        return Bitmap.createBitmap(this, 0, 0, width, height, turn, true)
     }
 
     private fun staged(photoId: String) = File(stagingDir, checkedId(photoId))

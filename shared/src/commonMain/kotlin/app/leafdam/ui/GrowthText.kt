@@ -8,12 +8,12 @@ import app.leafdam.data.PhotoPick
 const val ERROR_GROWTH_FUTURE = "오늘이나 지난 날짜만 기록할 수 있어요."
 const val ERROR_GROWTH_EMPTY = "사진이나 메모 중 하나를 남겨 주세요."
 const val ERROR_GROWTH_MEMO_LONG = "메모는 ${MAX_GROWTH_MEMO_LENGTH}자까지 쓸 수 있어요."
-const val MESSAGE_PHOTO_DENIED = "사진에 접근할 수 없어요. 메모는 그대로 저장할 수 있어요."
-const val MESSAGE_PHOTO_UNREADABLE = "사진을 읽지 못했어요. 다른 사진을 고르거나 메모만 저장해 주세요."
-const val MESSAGE_PHOTO_TOO_LARGE = "사진이 너무 커요(최대 20MB). 다른 사진을 고르거나 메모만 저장해 주세요."
-const val MESSAGE_PHOTO_LOST = "고른 사진을 더 이상 찾을 수 없어요. 사진을 다시 고르거나 빼고 저장해 주세요."
-const val MESSAGE_PHOTO_MISSING = "사진 파일을 열 수 없어요. 기록은 그대로예요."
-const val MESSAGE_PHOTO_NOT_FETCHED = "연결되면 다른 기기의 사진을 받아요. 기록은 그대로예요."
+const val MESSAGE_PHOTO_DENIED = "이 사진을 열 수 없어요. 메모는 그대로 저장할 수 있어요."
+const val MESSAGE_PHOTO_UNREADABLE = "사진을 열지 못했어요. 다른 사진을 고르거나 메모만 저장해 주세요."
+const val MESSAGE_PHOTO_TOO_LARGE = "사진이 너무 커요. 20MB 이하인 사진을 고르거나 메모만 저장해 주세요."
+const val MESSAGE_PHOTO_LOST = "고른 사진을 찾을 수 없어요. 사진을 다시 고르거나 빼고 저장해 주세요."
+const val MESSAGE_PHOTO_MISSING = "사진을 열 수 없어요. 기록은 그대로예요."
+const val MESSAGE_PHOTO_NOT_FETCHED = "다른 기기의 사진을 아직 받지 못했어요. 연결되면 받아요. 기록은 그대로예요."
 
 /** A valid growth form: the chosen date and the trimmed memo. */
 data class GrowthInput(val epochDay: Long, val memo: String)
@@ -45,19 +45,16 @@ fun pickMessage(pick: PhotoPick): String? = when (pick) {
 }
 
 /** [pickMessage] while a plant is being added, which has no memo to go on with. */
-fun firstPhotoMessage(pick: PhotoPick): String? {
-    val problem = when (pick) {
-        is PhotoPick.Staged -> return null
-        PhotoPick.Denied -> "사진에 접근할 수 없어요."
-        PhotoPick.Unreadable -> "사진을 읽지 못했어요."
-        PhotoPick.TooLarge -> "사진이 너무 커요(최대 20MB)."
-    }
-    return "$problem 다른 사진을 고르거나 사진 없이 계속해 주세요."
+fun firstPhotoMessage(pick: PhotoPick): String? = when (pick) {
+    is PhotoPick.Staged -> null
+    PhotoPick.Denied -> "이 사진을 열 수 없어요. 다른 사진을 고르거나 사진 없이 계속해 주세요."
+    PhotoPick.Unreadable -> "사진을 열지 못했어요. 다른 사진을 고르거나 사진 없이 계속해 주세요."
+    PhotoPick.TooLarge -> "사진이 너무 커요. 20MB 이하인 사진을 고르거나 사진 없이 계속해 주세요."
 }
 
-/** Text of one growth record in the plant's list: date, memo, and whether a photo is attached. */
+/** One growth record without its memo, as a screen reader hears it: the day, whether it has a photo and was changed. */
 fun growthSummary(record: GrowthRecord, today: Today): String = buildString {
     append(dateText(record.epochDay, today.epochDay))
     if (record.photo != null) append(" · 사진 1장")
-    if (record.updatedAtEpochMillis != null) append(" · 수정됨")
+    if (record.updatedAtEpochMillis != null) append(" · ").append(MARK_CHANGED)
 }

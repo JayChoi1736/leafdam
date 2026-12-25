@@ -1,6 +1,5 @@
 package app.leafdam
 
-import android.accessibilityservice.AccessibilityService
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toPixelMap
@@ -89,6 +88,9 @@ class AppShellTest {
 
     private fun background(): Int = compose.onNodeWithTag(APP_ROOT_TAG).captureToImage().toPixelMap().let { it[2, it.height / 2] }.toArgb()
 
+    /** Waits for [tag] to be drawn without scrolling to it, unlike awaitTag: where the list stands is what is under test. */
+    private fun awaitDrawn(tag: String) = compose.waitUntil("'$tag' drawn", 10_000) { compose.isShown(tag) }
+
     @Test
     fun theThemeChoiceShowsAtOnceAndStaysOnThisDevice() {
         launch()
@@ -122,17 +124,17 @@ class AppShellTest {
         compose.tap(last)
         compose.awaitTag("detail-name")
         compose.systemBack()
-        compose.awaitTag(last)
+        awaitDrawn(last)
         compose.onNodeWithTag(last).assertIsDisplayed()
 
         compose.tap("tab-today")
         compose.awaitTag("today-date")
         compose.tap("tab-plants")
-        compose.awaitTag(last)
+        awaitDrawn(last)
         compose.onNodeWithTag(last).assertIsDisplayed()
 
         scenario!!.recreate()
-        compose.awaitTag(last)
+        awaitDrawn(last)
         compose.onNodeWithTag("tab-plants").assertIsSelected()
         compose.onNodeWithTag(last).assertIsDisplayed()
 
@@ -186,7 +188,8 @@ class AppShellTest {
         compose.awaitTag("today-item-1")
         compose.openPlant(1)
         compose.node("detail-next-due").assertTextEquals("오늘 물주기")
-        compose.node("history-0").assertTextEquals("1월 12일 · 완료 · 취소됨")
+        compose.openHistory()
+        compose.node("history-0").assertTextEquals("1월 12일 (화)", "물 줌", "취소됨")
     }
 
     @Test
@@ -194,7 +197,7 @@ class AppShellTest {
         storePlants(1)
         launch()
         compose.openPlant(1)
-        compose.tap("edit-plant")
+        compose.tapInPlantMenu("edit-plant")
         compose.node("plant-name").performTextInput("호")
         assertEquals(listOf("식물 1호"), compose.textsOf("plant-name"))
         compose.tap("plant-name-clear")
@@ -213,6 +216,10 @@ class AppShellTest {
             compose.tap("done-$plantId")
             compose.awaitTag("snackbar-action")
             compose.openPlant(plantId)
+            if (button == "edit-event") { // the correction screen is reached from 전체 기록
+                compose.node("open-history").performSemanticsAction(SemanticsActions.OnClick) // openHistory would wait out a covering message
+                compose.awaitTag("history-title")
+            }
             compose.awaitTag("snackbar-action")
             compose.node(button).performSemanticsAction(SemanticsActions.OnClick) // the message may cover it for a finger
             compose.awaitGone("snackbar-action", 3_000)
