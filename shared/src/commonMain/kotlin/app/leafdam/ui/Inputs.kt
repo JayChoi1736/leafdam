@@ -1,5 +1,7 @@
 package app.leafdam.ui
 
+import app.leafdam.data.Plant
+
 /** Longest watering interval, and the farthest next watering the form accepts. */
 const val MAX_SCHEDULE_DAYS = 365
 
@@ -8,6 +10,8 @@ const val ERROR_INTERVAL = "주기를 골라 주세요."
 const val ERROR_NEXT_DAY = "다음 날짜를 골라 주세요."
 
 const val ERROR_NEXT_DAY_RANGE = "달력에서 날짜를 다시 골라 주세요."
+const val MESSAGE_PLANT_ADDED = "식물을 추가했어요."
+const val MESSAGE_PLANT_ADDED_WITHOUT_PHOTO = "식물을 추가했어요. 사진은 저장하지 못했으니 성장 기록에서 다시 골라 주세요."
 
 /** Plant form result: trimmed values ready to store, or the error to show on the name field. */
 sealed interface PlantInput {
@@ -21,6 +25,11 @@ fun parsePlantInput(name: String, location: String): PlantInput {
     if (trimmedName.isEmpty()) return PlantInput.BlankName
     return PlantInput.Valid(trimmedName, location.trim().ifEmpty { null })
 }
+
+private const val OFFERED_PLACES = 6
+
+/** The places to offer for a plant: where the user's plants stand, the last one added first. */
+fun knownPlaces(plants: List<Plant>): List<String> = plants.asReversed().mapNotNull { it.location }.distinct().take(OFFERED_PLACES)
 
 data class ScheduleInput(val intervalDays: Int, val nextDueEpochDay: Long)
 

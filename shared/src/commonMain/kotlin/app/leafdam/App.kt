@@ -61,6 +61,7 @@ import app.leafdam.data.WateringSchedule
 import app.leafdam.data.WateringScheduleRepository
 import app.leafdam.data.exportFileName
 import app.leafdam.data.syncStatuses
+import app.leafdam.data.write
 import app.leafdam.design.BackHandler
 import app.leafdam.design.LeafdamTheme
 import app.leafdam.design.LocalSnackbars
@@ -206,7 +207,18 @@ fun App(
             )
             Screen.Plants -> PlantsScreen(plants, schedules, growth, deletes, photos, reloadKey, today, way, sync)
             Screen.Settings -> SettingsScreen(accounts, notifications, theme, way, forgetDeleted)
-            Screen.AddPlant -> PlantForm("식물 추가", initial = null, onSave = { plants.add(it.name, it.location) }, way)
+            Screen.AddPlant -> AddPlantForm(
+                plants, growth, photos,
+                save = { plant, watering ->
+                    // Both or neither: a retry must not leave a second plant behind.
+                    database.write {
+                        plants.add(plant.name, plant.location).also {
+                            if (watering != null) schedules.save(WateringSchedule(it.id, watering.intervalDays, watering.nextDueEpochDay))
+                        }
+                    }
+                },
+                clock, today, way, notifications.onScheduleSaved,
+            )
             is Screen.PlantDetail -> PlantDetailScreen(
                 screen.plantId, plants, schedules, watering, care, growth, conflicts, deletes, photos, reloadKey, today, way, sync, unsent, clock,
             )

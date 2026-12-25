@@ -1,5 +1,6 @@
 package app.leafdam.ui
 
+import app.leafdam.data.Plant
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -12,6 +13,20 @@ class InputsTest {
         assertEquals(PlantInput.BlankName, parsePlantInput(" \t ", ""))
         assertEquals(PlantInput.Valid("몬스테라", "거실 창가"), parsePlantInput("  몬스테라 ", " 거실 창가 "))
         assertEquals(PlantInput.Valid("스투키 🌵", null), parsePlantInput("스투키 🌵", "   "))
+    }
+
+    @Test
+    fun theLastSixPlacesAreOfferedOnceEachNewestFirst() {
+        val plants = listOf("현관", "거실", null, "베란다", "거실", "침실", "주방", null, "서재", "욕실")
+            .mapIndexed { index, place -> Plant(index + 1L, "식물 ${index + 1}", place) }
+        assertEquals(listOf("욕실", "서재", "주방", "침실", "거실", "베란다"), knownPlaces(plants))
+        assertEquals(listOf("거실", "현관"), knownPlaces(plants.take(3)))
+    }
+
+    @Test
+    fun noPlaceIsOfferedBeforeOneWasGiven() {
+        assertEquals(emptyList(), knownPlaces(emptyList()))
+        assertEquals(emptyList(), knownPlaces(listOf(Plant(1, "몬스테라"))))
     }
 
     @Test
