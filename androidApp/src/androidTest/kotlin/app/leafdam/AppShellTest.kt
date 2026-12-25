@@ -1,7 +1,7 @@
 package app.leafdam
 
 import android.accessibilityservice.AccessibilityService
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.semantics.SemanticsActions
@@ -19,6 +19,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.toSize
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import app.leafdam.data.LEAFDAM_DATABASE_FILE
@@ -181,7 +182,7 @@ class AppShellTest {
         compose.tap("done-1")
         compose.awaitGone("today-item-1")
         scenario!!.recreate()
-        compose.awaitText("snackbar", "식물 1 물주기를 완료했어요. 다음 물주기는 1월 15일이에요.")
+        compose.awaitText("snackbar", "식물 1에 물을 줬어요. 다음 물주기는 1월 15일이에요.")
         compose.tap("snackbar-action")
         compose.awaitText("snackbar", MESSAGE_UNDONE)
         compose.awaitTag("today-item-1")
@@ -235,11 +236,11 @@ class AppShellTest {
         compose.onNodeWithTag("done-2").assertIsNotEnabled().performTouchInput { click() }
         compose.mainClock.autoAdvance = true
         compose.mainClock.advanceTimeBy(1_000)
-        compose.awaitText("snackbar", "식물 1 물주기를 완료했어요.")
+        compose.awaitText("snackbar", "식물 1에 물을 줬어요.")
         assertTrue(compose.isShown("today-item-2"))
 
         compose.tap("done-2")
-        compose.awaitText("snackbar", "식물 2 물주기를 완료했어요.")
+        compose.awaitText("snackbar", "식물 2에 물을 줬어요.")
     }
 
     @Test
@@ -250,16 +251,17 @@ class AppShellTest {
         compose.awaitGone("today-item-1")
         compose.mainClock.advanceTimeBy(1_000)
         val message = compose.onNodeWithTag("snackbar").fetchSemanticsNode().boundsInRoot
-        fun button() = compose.onNodeWithTag("done-4").fetchSemanticsNode().boundsInRoot.center
-        val down = button().y - message.center.y
+        // Not boundsInRoot: it is empty for a button that is still below the screen.
+        fun button() = compose.onNodeWithTag("done-4").fetchSemanticsNode().let { Rect(it.positionInRoot, it.size.toSize()) }
+        val down = button().center.y - message.center.y
         compose.onNode(hasScrollAction()).performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, down) }
         compose.waitForIdle()
-        val hidden = button()
-        assertTrue("the button at $hidden is behind the message at $message", message.contains(hidden))
+        val hidden = button().intersect(message)
+        assertFalse("the button at ${button()} is behind the message at $message", hidden.isEmpty)
 
-        compose.onNodeWithTag(APP_ROOT_TAG).performTouchInput { click(Offset(hidden.x, hidden.y)) }
+        compose.onNodeWithTag(APP_ROOT_TAG).performTouchInput { click(hidden.center) }
         compose.mainClock.advanceTimeBy(1_000)
         assertTrue(compose.isShown("today-item-4"))
-        compose.awaitText("snackbar", "식물 1 물주기를 완료했어요.")
+        compose.awaitText("snackbar", "식물 1에 물을 줬어요.")
     }
 }

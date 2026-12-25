@@ -9,9 +9,11 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.provider.Settings
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithText
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import app.leafdam.data.LEAFDAM_DATABASE_FILE
@@ -71,6 +73,7 @@ class NotificationPermissionDeniedTest {
     /** N-1: today's list shows the plant, and the notice about the reminders. */
     private fun assertPlantAndNoticeOnToday() {
         compose.awaitTag("notifications-blocked", 20_000)
+        compose.onNodeWithText(TITLE_NOTIFICATIONS_BLOCKED).assertIsDisplayed()
         compose.node("notifications-blocked").assertTextEquals(MESSAGE_NOTIFICATIONS_BLOCKED)
         compose.node("today-item-1").assertTextContains("몬스테라")
     }

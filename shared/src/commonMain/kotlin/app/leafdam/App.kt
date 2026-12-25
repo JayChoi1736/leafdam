@@ -1,9 +1,7 @@
 package app.leafdam
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ContentTransform
-import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
@@ -35,12 +33,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.PointerInputScope
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import app.leafdam.auth.Accounts
 import app.leafdam.auth.GoogleIdTokens
 import app.leafdam.data.AccountExports
@@ -69,6 +63,7 @@ import app.leafdam.design.TabBar
 import app.leafdam.design.TabItem
 import app.leafdam.design.ThemeSetting
 import app.leafdam.design.Undo
+import app.leafdam.design.WhileOnTop
 import app.leafdam.design.rememberSnackbars
 import app.leafdam.resources.Res
 import app.leafdam.resources.leafdam_ic_plants
@@ -101,7 +96,8 @@ class AppClock(val nowMillis: () -> Long, val zone: () -> TimeZone) {
     }
 }
 
-const val MESSAGE_NOTIFICATIONS_BLOCKED = "물주기 알림이 꺼져 있어요. 오늘 할 일은 앱에서 계속 확인할 수 있어요."
+const val TITLE_NOTIFICATIONS_BLOCKED = "물주기 알림이 꺼져 있어요"
+const val MESSAGE_NOTIFICATIONS_BLOCKED = "오늘 할 일은 앱에서 계속 확인할 수 있어요."
 
 /**
  * Watering reminders as the screens see them (NP-1); the activity owns the Android side.
@@ -201,8 +197,8 @@ fun App(
         val way = remember(navigator, visit.id) { ScreenNavigator(navigator, visit) }
         when (val screen = visit.screen) {
             Screen.Today -> TodayScreen(
-                plants, schedules, watering, care, growth, photos, clock, reloadKey, today, way, notifications, accounts, forgetDeleted,
-                onChanged = { changes++ },
+                plants, schedules, watering, care, growth, conflicts, deletes, photos, clock, reloadKey, today, way, sync,
+                notifications, accounts, forgetDeleted, onChanged = { changes++ },
             )
             Screen.Plants -> PlantsScreen(plants, schedules, growth, deletes, photos, reloadKey, today, way, sync)
             Screen.Settings -> SettingsScreen(accounts, notifications, theme, way, forgetDeleted)
@@ -329,21 +325,3 @@ private const val ROOTS = "roots"
 
 private fun slide(offset: Int): ContentTransform =
     fadeIn(tween(Motion.CONTENT)) + slideInHorizontally(tween(Motion.CONTENT)) { offset } togetherWith fadeOut(tween(Motion.CONTENT))
-
-/**
- * A screen takes no touch while it comes or goes, so the second tap of a double tap does not land on
- * the next one. On its way out it is only a picture and says nothing to a screen reader.
- */
-@Composable
-private fun AnimatedVisibilityScope.WhileOnTop(content: @Composable () -> Unit) {
-    val leaving = transition.targetState == EnterExitState.PostExit
-    val moving = leaving || transition.currentState != EnterExitState.Visible
-    Box(
-        (if (leaving) Modifier.clearAndSetSemantics {} else Modifier)
-            .then(if (moving) Modifier.pointerInput(Unit) { dropTouches() } else Modifier),
-    ) { content() }
-}
-
-private suspend fun PointerInputScope.dropTouches() = awaitPointerEventScope {
-    while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
-}
