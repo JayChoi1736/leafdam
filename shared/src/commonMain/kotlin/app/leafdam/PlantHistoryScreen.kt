@@ -253,7 +253,6 @@ internal fun PlantHistoryScreen(
                 },
                 DialogAction("그만두기", "dismiss-care-cancel", dismiss),
                 textTag = "care-cancel-question",
-                destructive = false,
                 busy = busy,
             )
         }
