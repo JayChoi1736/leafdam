@@ -29,7 +29,7 @@ Room V13(`MIGRATION_12_13`)은 빈 표 두 개를 더하고 기존 표와 값은
 
 서버(`supabase/migrations/20261221210000_care_schedules.sql`)는 세 표를 다른 동기화 표와 같게 만든다. 공통 열과 버전, 삭제 표식, RLS(본인 읽기·살아 있는 세션), 쓰기는 `rpc/sync_write`로만, 로그인 안 한 요청은 권한 없음. `read_own_rows`가 세 키를 더 돌려주고, `sync_write`는 세 표를 식물의 하위 행으로 다룬다(삭제된 식물 아래 쓰기는 충돌, 식물 삭제의 `children`, 되살리기). 탈퇴(`finish_withdrawal`)는 식물보다 먼저 지운다. 같은 `id`의 재전송은 `sync_write`의 요청 기록이 막으므로 `request_id` 열은 없다. 같은 마이그레이션이 동기화 표 여덟 개 모두에 `content_version`을 더하고 `sync_write`의 버전 비교를 바꾼다([supabase-local.md](supabase-local.md)의 버전 비교).
 
-충돌 화면은 일정과 완료 기록을 통째로 나란히 보여 준다(`비료 일정`, `분갈이 기록` 등, CF-1). 삭제 충돌(CF-2·CF-3)도 다른 기록과 같다([sync-conflicts.md](sync-conflicts.md)).
+`기록 비교`는 일정과 완료 기록을 통째로 나란히 보여 준다(`비료 일정`, `분갈이 기록` 등, CF-1). 삭제 충돌(CF-2·CF-3)도 다른 기록과 같다([sync-conflicts.md](sync-conflicts.md)).
 
 ## 테스트
 

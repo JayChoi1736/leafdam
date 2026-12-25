@@ -28,7 +28,7 @@
 | 파일 (`shared/src/commonMain/kotlin/app/leafdam/`) | 화면 |
 |---|---|
 | `App.kt`, `Navigation.kt` | 탭과 화면 전환 |
-| `TodayScreen.kt` | 오늘 |
+| `TodayScreen.kt` | 오늘. 식물이 없으면 첫 실행 화면이다(`Welcome`) |
 | `PlantsScreen.kt`, `PlantDetailScreen.kt` | 내 식물, 식물 상세 |
 | `PlantHistoryScreen.kt`, `GrowthPhotoScreen.kt`, `GrowthCard.kt` | 전체 기록, 사진 크게 보기, 두 화면이 쓰는 성장 기록 카드 |
 | `SettingsScreen.kt` | 설정, 알림 |
@@ -38,7 +38,7 @@
 | `ScheduleForm.kt` | 일정 시트. 입력(`ScheduleDraft`, `ScheduleFields`)은 식물 추가도 쓴다 |
 | `GrowthForm.kt`, `EditEventScreen.kt` | 성장 기록, 기록 정정 |
 | `PhotoDraft.kt` | 성장 기록과 식물 추가에서 고르는 사진 한 장(`PhotoDraft`, `PhotoSlot`) |
-| `SuggestionScreen.kt`, `ConflictScreen.kt` | 관리 주기 제안, 충돌 해결 |
+| `SuggestionScreen.kt`, `ConflictScreen.kt` | 관리 주기 제안, 기록 비교(두 기기에서 바뀌거나 지운 기록) |
 | `Components.kt`, `AccountNotice.kt` | 버튼을 누른 답(`AnswerNotice`, `AnswerLine`), 기록 상태 줄, 없어진 기록 안내, 재로그인과 계정 삭제 안내 |
 | `Requests.kt` | 한 번에 하나만 도는 요청과 그 버튼(`RequestButton`), 화면 안의 단계 전환(`PageSwitch`) |
 
@@ -211,6 +211,7 @@ Noto Sans KR 400과 700을 앱에 넣었다(`shared/src/commonMain/composeResour
 - **되돌리기는 기존 규칙을 따른다.** 물주기와 돌봄 완료는 상세 화면의 취소와 같은 규칙으로 되돌리고, 이력에는 취소된 기록으로 남는다. 되돌리면 값이 바뀌는 화면은 열릴 때 `dropUndo()`로 버튼을 거둔다.
 - **시트는 고르는 곳이다.** **닫기** 버튼, 뒤로, 아래로 밀기, 바깥 누르기로 닫히고 아무것도 바꾸지 않는다(`BottomSheet`). 폼이 든 시트는 `changed`와 `busy`를 넘긴다. 바꾼 것이 있으면 어느 방법으로 닫아도 먼저 묻고, 저장하는 동안에는 닫히지 않는다.
 - **잃는 것이 있으면 `ConfirmDialog`로 묻는다.** 제목에 대상(`몬스테라를 삭제할까요?`), 본문에 잃는 것과 남는 것, 버튼에 동사를 쓴다. **확인**과 **취소**만으로 묻지 않는다. 나아갈 길이 둘이면 `other`에 두 번째를 둔다(**기록을 보내고 로그아웃**, **그래도 로그아웃**).
+- **두 값 가운데 하나를 남기는 일은 비교로 묻는다.** 두 쪽을 줄이지 않고 나란히 보이고, 고른 것 없이 시작한다. 고르기와 저장하기는 따로다. 주 버튼은 고르기 전에는 눌리지 않고, 고른 뒤에는 고른 것을 이름으로 말한다(`이 기기 내용 남기기`). 지우는 쪽이면 `ConfirmDialog`로 한 번 더 묻는다(`ConflictScreen.kt`).
 - **저장하지 않은 입력이 있으면 나가기 전에 묻는다.** 화면을 채우는 폼은 `leaveGuard`를 쓰고, 시트의 폼은 `BottomSheet`가 같은 질문을 한다. 값이 처음과 같으면 묻지 않는다.
 
 ## 라이선스
