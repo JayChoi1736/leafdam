@@ -361,12 +361,20 @@ private fun NothingDue(data: TodayData, anyUpcoming: Boolean, navigator: ScreenN
         }
         return
     }
-    val (title, text) = when {
-        !anyUpcoming -> "아직 돌봄 일정이 없어요" to "식물에 물 줄 날을 정하면 오늘 할 일을 여기서 알려 드려요."
-        data.anyRecord -> "오늘 돌봄을 마쳤어요" to "식물도 오늘은 한숨 돌려요. 다음 일정은 아래에서 확인해요."
-        else -> "오늘 할 일이 없어요" to "식물도 오늘은 한숨 돌려요. 다음 일정은 아래에서 확인해요."
+    // The list below looks one week ahead: a free week still has schedules, only later ones.
+    val anySchedule = data.schedules.isNotEmpty() || data.careSchedules.isNotEmpty()
+    val next = if (anyUpcoming) {
+        "식물도 오늘은 한숨 돌려요. 다음 일정은 아래에서 확인해요."
+    } else {
+        "앞으로 일주일은 돌볼 일이 없어요. 다음 일정은 내 식물에서 확인해요."
     }
-    EmptyState(title, text, "today-empty", if (anyUpcoming) Res.drawable.leafdam_scene_all_done else Res.drawable.leafdam_scene_empty) {
+    val (title, text) = when {
+        !anySchedule -> "아직 돌봄 일정이 없어요" to "식물에 물 줄 날을 정하면 오늘 할 일을 여기서 알려 드려요."
+        data.anyRecord -> "오늘 돌봄을 마쳤어요" to next
+        else -> "오늘 할 일이 없어요" to next
+    }
+    val drawing = if (anySchedule) Res.drawable.leafdam_scene_all_done else Res.drawable.leafdam_scene_empty
+    EmptyState(title, text, "today-empty", drawing, supportingTag = "today-empty-text") {
         ActionButton("내 식물 보기", "show-plants", it, ButtonStyle.Filled, onClick = navigator::showPlants)
     }
 }
