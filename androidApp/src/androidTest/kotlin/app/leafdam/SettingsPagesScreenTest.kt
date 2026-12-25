@@ -3,10 +3,14 @@ package app.leafdam
 import android.app.Activity
 import android.app.Instrumentation
 import android.content.IntentFilter
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.provider.Settings
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.room.useWriterConnection
@@ -14,18 +18,24 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import app.leafdam.auth.SECRET_STORE_DIR
 import app.leafdam.auth.ServerConfig
+import app.leafdam.data.AndroidGrowthPhotos
+import app.leafdam.data.GrowthPhoto
+import app.leafdam.data.GrowthRepository
 import app.leafdam.data.LEAFDAM_DATABASE_FILE
+import app.leafdam.data.PlantRepository
 import app.leafdam.data.UnsentChanges
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.Base64
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -89,6 +99,7 @@ class SettingsPagesScreenTest {
         LeafdamEnvironment.closeDatabase()
         context.deleteDatabase(LEAFDAM_DATABASE_FILE)
         File(context.filesDir, SECRET_STORE_DIR).deleteRecursively()
+        File(context.filesDir, "growth-photos").deleteRecursively()
     }
 
     private fun sql(statement: String) = runBlocking {
@@ -132,6 +143,36 @@ class SettingsPagesScreenTest {
         compose.awaitText("sync-summary", "보낼 기록이 없어요")
         compose.openTab(Tab.PLANTS)
         compose.awaitText("plant-item-1", "거실 몬스테라")
+    }
+
+    /** A plant to check is known by its newest photo, or by the drawing that is its own without one. */
+    @Test
+    fun thePlantsToCheckAreShownWithTheirOwnPictures() {
+        compose.signInAs(EMAIL, PASSWORD, USER)
+        val png = ByteArrayOutputStream().also { out ->
+            Bitmap.createBitmap(64, 48, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }.compress(Bitmap.CompressFormat.PNG, 100, out)
+        }.toByteArray()
+        runBlocking {
+            val database = LeafdamEnvironment.database(context)
+            val plants = listOf("몬스테라", "스투키", "고무나무").map { PlantRepository(database).add(it, null) }
+            val photo = GrowthPhoto("p-1", "content://media/external/images/media/1", "image/png", png.size.toLong(), 1)
+            GrowthRepository(database).save("g-1", plants.first().id, 20_000, "새 잎", photo, 1)
+            assertTrue(AndroidGrowthPhotos(context).store("p-1", png))
+        }
+        sql(
+            "UPDATE sync_queue SET state = 'conflict', answer = '{\"status\":\"conflict\",\"server_version\":2," +
+                "\"row\":{\"name\":\"거실 식물\",\"location\":null}}' WHERE table_name = 'plants'",
+        )
+        compose.tap("open-sync")
+
+        // The picture is the first thing of a row; the names beside it differ anyway.
+        fun picture(plantId: Int): Bitmap {
+            val row = compose.node("sync-check-$plantId").captureToImage().asAndroidBitmap().copy(Bitmap.Config.ARGB_8888, false)
+            val side = (40 * context.resources.displayMetrics.density).toInt()
+            return Bitmap.createBitmap(row, 0, (row.height - side) / 2, side, side)
+        }
+        compose.waitUntil("the photo of plant 1", 20_000) { picture(1).let { it.getPixel(it.width / 2, it.height / 2) } == Color.RED }
+        assertFalse("plants 2 and 3 look the same", picture(2).sameAs(picture(3)))
     }
 
     @Test

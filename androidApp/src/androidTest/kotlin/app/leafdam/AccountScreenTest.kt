@@ -115,6 +115,37 @@ class AccountScreenTest {
     }
 
     @Test
+    fun anErrorComesWithTheButtonAndStaysUntilTheValueIsRight() {
+        LeafdamEnvironment.serverConfig = unreachable
+        launch()
+        compose.openAccount()
+        for (button in listOf("sign-in", "sign-up")) {
+            compose.tap("mode-$button")
+            compose.typeAccount("leaf", "12")
+            compose.onNodeWithTag("account-email-input-error").assertDoesNotExist()
+            compose.onNodeWithTag("account-password-error").assertDoesNotExist()
+            compose.tap(button)
+
+            compose.type("account-email-input", "leaf@")
+            compose.onNodeWithTag("account-email-input-error").assertTextEquals(ERROR_EMAIL)
+            compose.type("account-email-input", "leaf@example.com")
+            compose.onNodeWithTag("account-email-input-error").assertDoesNotExist()
+
+            compose.type("account-password", "12345")
+            compose.onNodeWithTag("account-password-error").assertTextEquals(ERROR_PASSWORD)
+            compose.type("account-password", "123456")
+            compose.onNodeWithTag("account-password-error").assertDoesNotExist()
+        }
+
+        // Signing in and signing up ask for the same, so what is wrong for one is wrong for the other.
+        compose.typeAccount("leaf", "12")
+        compose.tap("sign-up")
+        compose.tap("mode-sign-in")
+        compose.onNodeWithTag("account-email-input-error").assertTextEquals(ERROR_EMAIL)
+        compose.onNodeWithTag("account-password-error").assertTextEquals(ERROR_PASSWORD)
+    }
+
+    @Test
     fun googleButtonNeedsAClientIdAndCancelingChangesNothing() {
         LeafdamEnvironment.serverConfig = unreachable
         launch()

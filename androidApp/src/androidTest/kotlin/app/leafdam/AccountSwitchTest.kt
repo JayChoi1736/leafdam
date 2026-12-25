@@ -23,6 +23,7 @@ import app.leafdam.data.GrowthSaveResult
 import app.leafdam.data.LEAFDAM_DATABASE_FILE
 import app.leafdam.data.Partition
 import app.leafdam.data.UnsentChanges
+import app.leafdam.ui.ERROR_PASSWORD
 import app.leafdam.ui.MESSAGE_DELETED_FILES_LEFT
 import app.leafdam.ui.MESSAGE_SIGNED_OUT
 import app.leafdam.ui.NOTE_SIGN_OUT_ANYWAY
@@ -469,9 +470,13 @@ class AccountSwitchTest {
         compose.openWithdrawal()
         compose.node("withdraw-password").performClick()
         compose.awaitAboveKeyboard(scenario!!, "withdraw-password", "withdraw-confirm")
-        compose.onNodeWithTag("withdraw-password").performTextInput("12345")
+        compose.onNodeWithTag("withdraw-password").performTextInput("1234")
         compose.onNodeWithTag("withdraw-password").performImeAction()
         compose.awaitAboveKeyboard(scenario!!, "withdraw-password", "withdraw-password-error", "withdraw-confirm")
+        compose.onNodeWithTag("withdraw-password").performTextInput("5") // still too short
+        compose.onNodeWithTag("withdraw-password-error").assertTextEquals(ERROR_PASSWORD)
+        compose.onNodeWithTag("withdraw-password").performTextInput("6")
+        compose.onNodeWithTag("withdraw-password-error").assertDoesNotExist()
 
         compose.type("withdraw-password", WRONG_PASSWORD)
         compose.mainClock.autoAdvance = false // refused before the next frame, the field keeps the focus and the keyboard stays
