@@ -153,7 +153,7 @@ internal fun IconAction(
 }
 
 /** Whether a button stands between others: it is then narrower and keeps its width while busy. */
-private val LocalInButtonGroup = staticCompositionLocalOf { false }
+internal val LocalInButtonGroup = staticCompositionLocalOf { false }
 
 /** Buttons side by side, all equally wide; one under the other when the words of one do not fit. */
 @Composable

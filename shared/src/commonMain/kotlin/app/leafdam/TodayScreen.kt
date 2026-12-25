@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -64,6 +65,7 @@ import app.leafdam.design.EmptyState
 import app.leafdam.design.Hairline
 import app.leafdam.design.HeroCard
 import app.leafdam.design.Lead
+import app.leafdam.design.LocalInButtonGroup
 import app.leafdam.design.LocalSnackbars
 import app.leafdam.design.MenuRow
 import app.leafdam.design.MovingColumn
@@ -473,7 +475,8 @@ private fun TaskCard(
             verticalArrangement = Arrangement.spacedBy(Spacing.sm),
         ) {
             if (doneFirst) done()
-            other()
+            // Only words, so less room at their sides does: at 360dp the two then fit beside each other.
+            CompositionLocalProvider(LocalInButtonGroup provides true, content = other)
             if (!doneFirst) done()
         }
     }
