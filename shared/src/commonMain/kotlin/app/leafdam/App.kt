@@ -107,9 +107,15 @@ const val MESSAGE_NOTIFICATIONS_BLOCKED = "물주기 알림이 꺼져 있어요.
  * Watering reminders as the screens see them (NP-1); the activity owns the Android side.
  * [blocked]: reminders cannot be shown now (permission denied or notifications turned off), so today's
  * list shows a notice with [onOpenSettings]. [onScheduleSaved] runs after a schedule is saved; the
- * activity asks for the notification permission on the first save.
+ * activity asks for the notification permission on the first save. [settingsMissing]: the device could
+ * not open the settings when last asked.
  */
-class NotificationUi(val blocked: Boolean, val onOpenSettings: () -> Unit, val onScheduleSaved: () -> Unit) {
+class NotificationUi(
+    val blocked: Boolean,
+    val onOpenSettings: () -> Unit,
+    val onScheduleSaved: () -> Unit,
+    val settingsMissing: Boolean = false,
+) {
     companion object {
         val None = NotificationUi(blocked = false, onOpenSettings = {}, onScheduleSaved = {})
     }
@@ -126,14 +132,15 @@ class NotificationUi(val blocked: Boolean, val onOpenSettings: () -> Unit, val o
  * works with local records only. [google] is null when no Google web client ID is configured, which
  * hides the Google button (docs/auth-client.md).
  *
- * Every screen but the account screen shows only the active partition (docs/account-partition.md).
+ * Every screen but the [SettingsPage]s shows the active partition's records (docs/account-partition.md).
  * When it switches, those screens start over from 오늘 with nothing kept from the last partition.
  * [unsent] counts and sends an account's waiting changes before it signs out (CF-5). Records the
  * server has not confirmed yet say so under them, and the line goes away once they are sent
  * (docs/sync-push.md).
  *
  * [exports] saves the signed-in account's records as one ZIP where the user picks
- * (docs/export-format.md); the account screen suggests a file name with [today]'s date. Null hides it.
+ * (docs/export-format.md); the backup page suggests a file name with [today]'s date. Null hides it.
+ * [version] is the installed app's.
  */
 @Composable
 fun App(
@@ -149,6 +156,7 @@ fun App(
     google: GoogleIdTokens? = null,
     unsent: UnsentChanges = UnsentChanges.None,
     exports: AccountExports? = null,
+    version: String = "",
 ) {
     val plants = remember(database) { PlantRepository(database) }
     val schedules = remember(database) { WateringScheduleRepository(database) }
@@ -166,6 +174,7 @@ fun App(
         }
     }
     val partition by remember(partitions) { partitions.activeFlow() }.collectAsState(initial = null)
+    val overviews = remember(database, unsent, partition) { SyncOverviews(plants, conflicts, deletes, unsent) }
     // What has not reached the server, live: a label leaves the screen as soon as its change is sent.
     val sync by remember(database) { database.syncStatuses() }.collectAsState(initial = SyncStatuses.None)
     var changes by remember { mutableIntStateOf(0) }
@@ -197,7 +206,7 @@ fun App(
     @Composable
     fun ScreenOf(visit: Visit) {
         // A switch reached the screen: nothing of the last partition's screens is drawn again.
-        if (visit.screen != Screen.Account && partition != null && shownPartition != null && partition != shownPartition) return
+        if (visit.screen !is SettingsPage && partition != null && shownPartition != null && partition != shownPartition) return
         val way = remember(navigator, visit.id) { ScreenNavigator(navigator, visit) }
         when (val screen = visit.screen) {
             Screen.Today -> TodayScreen(
@@ -205,7 +214,7 @@ fun App(
                 onChanged = { changes++ },
             )
             Screen.Plants -> PlantsScreen(plants, schedules, growth, deletes, photos, reloadKey, today, way, sync)
-            Screen.Settings -> SettingsScreen(accounts, notifications, theme, way, forgetDeleted)
+            Screen.Settings -> SettingsScreen(accounts, notifications, theme, way, overviews, sync, canBackUp = exports != null, forgetDeleted)
             Screen.AddPlant -> PlantForm("식물 추가", initial = null, onSave = { plants.add(it.name, it.location) }, way)
             is Screen.PlantDetail -> PlantDetailScreen(
                 screen.plantId, plants, schedules, watering, care, growth, conflicts, deletes, photos, reloadKey, today, way, sync, unsent, clock,
@@ -237,8 +246,14 @@ fun App(
             is Screen.Conflicts -> ConflictScreen(screen.plantId, plants, conflicts, deletes, photos, today, way)
             is Screen.Suggestions -> SuggestionScreen(screen.plantId, plants, schedules, watering, care, reloadKey, today, way)
             Screen.Account -> AccountScreen(
-                accounts, google, way, partitions, unsent, forgetDeleted, exports, exportFileName(LocalDate.fromEpochDays(today.epochDay)),
+                accounts, google, way, partitions, unsent, overviews, sync, canBackUp = exports != null, forgetDeleted,
             )
+            Screen.Withdraw -> WithdrawScreen(accounts, google, way, forgetDeleted)
+            Screen.Sync -> SyncScreen(accounts, overviews, sync, way)
+            Screen.Notifications -> NotificationsScreen(notifications, way)
+            Screen.Backup -> BackupScreen(accounts, exports, exportFileName(LocalDate.fromEpochDays(today.epochDay)), way)
+            Screen.About -> AboutScreen(version, way)
+            Screen.Licenses -> LicensesScreen(way)
         }
     }
 
@@ -335,7 +350,7 @@ private fun slide(offset: Int): ContentTransform =
  * the next one. On its way out it is only a picture and says nothing to a screen reader.
  */
 @Composable
-private fun AnimatedVisibilityScope.WhileOnTop(content: @Composable () -> Unit) {
+internal fun AnimatedVisibilityScope.WhileOnTop(content: @Composable () -> Unit) {
     val leaving = transition.targetState == EnterExitState.PostExit
     val moving = leaving || transition.currentState != EnterExitState.Visible
     Box(

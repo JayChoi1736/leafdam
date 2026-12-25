@@ -1,0 +1,166 @@
+package app.leafdam
+
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import app.leafdam.auth.AccountState
+import app.leafdam.auth.Accounts
+import app.leafdam.data.DeleteConflicts
+import app.leafdam.data.PlantRepository
+import app.leafdam.data.SyncConflicts
+import app.leafdam.data.SyncState
+import app.leafdam.data.SyncStatuses
+import app.leafdam.data.UnsentChanges
+import app.leafdam.design.ActionButton
+import app.leafdam.design.Artwork
+import app.leafdam.design.ButtonStyle
+import app.leafdam.design.EmptyState
+import app.leafdam.design.Hairline
+import app.leafdam.design.HeroCard
+import app.leafdam.design.Lead
+import app.leafdam.design.MenuRow
+import app.leafdam.design.Notice
+import app.leafdam.design.ScreenScaffold
+import app.leafdam.design.SectionHead
+import app.leafdam.resources.Res
+import app.leafdam.resources.leafdam_ic_offline
+import app.leafdam.resources.leafdam_ic_plants
+import app.leafdam.resources.leafdam_scene_all_done
+import app.leafdam.resources.leafdam_scene_problem
+import app.leafdam.ui.KEPT_LOCAL
+import app.leafdam.ui.MESSAGE_ACCOUNT_OFFLINE
+import app.leafdam.ui.unsentNotice
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.flow.conflate
+
+/** A plant with something only the user can settle: [conflicts] to pick (CF-1 to CF-3), [stuck] records and photos the server did not take. */
+internal data class PlantCheck(val plantId: Long, val name: String, val conflicts: Int, val stuck: Int)
+
+/** What of an account has not reached the server. [unsent] counts what is in [checks] too; null when it could not be read. */
+internal data class SyncOverview(val unsent: Int?, val checks: List<PlantCheck>) {
+    val conflicts: Int get() = checks.sumOf { it.conflicts }
+    val stuck: Int get() = checks.sumOf { it.stuck }
+
+    /** Everything left to send is [stuck]. */
+    val onlyStuck: Boolean get() = stuck > 0 && (unsent ?: 0) <= stuck
+}
+
+internal class SyncOverviews(
+    private val plants: PlantRepository,
+    private val conflicts: SyncConflicts,
+    private val deletes: DeleteConflicts,
+    private val unsent: UnsentChanges,
+) {
+    /** For account [userId], whose records are the ones shown now. */
+    suspend fun of(userId: String, sync: SyncStatuses): SyncOverview {
+        val waiting = plants.getAll().map {
+            // A rejected record outranks a conflict in the plant's state, so both may hold one to pick.
+            val asks = sync.anyOfPlant(it.id).let { state -> state == SyncState.CONFLICT || state == SyncState.REJECTED }
+            PlantCheck(it.id, it.name, if (asks) conflicts.forPlant(it.id).size + deletes.forPlant(it.id).size else 0, sync.stuckOfPlant(it.id))
+        }
+        val deleted = deletes.deletedPlants().map { PlantCheck(it.plantId, it.plantName, conflicts = 1, stuck = 0) }
+        return SyncOverview(count(userId), (waiting + deleted).filter { it.conflicts + it.stuck > 0 })
+    }
+
+    private suspend fun count(userId: String): Int? = try {
+        unsent.count(userId)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        null
+    }
+}
+
+/**
+ * Read again whenever something is queued, sent or refused; null until the first reading. A reading
+ * under way is finished first, as a long upload changes [sync] faster than one takes.
+ */
+@Composable
+internal fun syncOverview(overviews: SyncOverviews, userId: String, sync: SyncStatuses): SyncOverview? {
+    val latest by rememberUpdatedState(sync)
+    return produceState<SyncOverview?>(null, overviews, userId) {
+        value = null
+        snapshotFlow { latest }.conflate().collect { value = overviews.of(userId, it) }
+    }.value
+}
+
+internal const val SYNC_PURPOSE = "다른 기기와 기록을 맞춰요"
+
+/** [overview] in the line of a menu row. */
+internal fun syncLine(overview: SyncOverview?): String {
+    val unsent = overview?.unsent ?: return SYNC_PURPOSE
+    return when {
+        overview.conflicts > 0 -> "확인이 필요한 기록 ${overview.conflicts}건"
+        overview.onlyStuck -> "보내지 못한 기록 ${overview.stuck}건"
+        unsent > 0 -> "아직 보내지 않은 기록 ${unsent}건"
+        else -> "보낼 기록이 없어요"
+    }
+}
+
+/**
+ * What the account has not sent yet and which plants wait for the user. Records go out by themselves
+ * when the app is open with a connection (docs/sync-push.md), so nothing here starts that.
+ */
+@Composable
+internal fun SyncScreen(accounts: Accounts?, overviews: SyncOverviews, sync: SyncStatuses, navigator: ScreenNavigator) {
+    if (accounts == null) return NoAccounts("동기화", navigator)
+    val state by accounts.state.collectAsState()
+    when (val current = state) {
+        AccountState.Loading -> ScreenScaffold("동기화", navigator::back, loading = true) {}
+        is AccountState.SignedIn -> SyncPage(syncOverview(overviews, current.userId, sync), current.offline, navigator)
+        is AccountState.ReauthRequired ->
+            AccountNeeded("동기화", "로그인이 끊겼어요", "다시 로그인하면 다른 기기와 기록을 이어서 맞춰요. $KEPT_LOCAL", "다시 로그인", navigator)
+        AccountState.SignedOut, is AccountState.Deleted ->
+            AccountNeeded("동기화", "기록이 이 기기에만 있어요", "로그인하면 다른 기기에서도 같은 기록을 볼 수 있어요.", "로그인 또는 가입", navigator)
+    }
+}
+
+/** In place of a page that is about an account's records while none is signed in. */
+@Composable
+internal fun AccountNeeded(bar: String, title: String, text: String, action: String, navigator: ScreenNavigator) = ScreenScaffold(bar, navigator::back) {
+    EmptyState(title, text, "account-needed") {
+        ActionButton(action, "open-account", it, ButtonStyle.Filled) { navigator.open(Screen.Account) }
+    }
+}
+
+@Composable
+private fun SyncPage(overview: SyncOverview?, offline: Boolean, navigator: ScreenNavigator) =
+    ScreenScaffold("동기화", navigator::back, loading = overview == null) {
+        if (overview == null) return@ScreenScaffold
+        val unsent = overview.unsent
+        val (title, text) = when {
+            unsent == null -> "지금은 확인할 수 없어요" to "기록은 이 기기에 그대로 있어요."
+            overview.conflicts > 0 ->
+                "확인이 필요한 기록이 ${overview.conflicts}건 있어요" to "다른 기기에서도 바뀐 기록이에요. 남길 내용을 고르면 모든 기기에 반영해요."
+            overview.onlyStuck ->
+                "보내지 못한 기록이 ${overview.stuck}건 있어요" to "자동으로 다시 보내지 않아요. 식물 화면에서 이유를 확인해 주세요."
+            unsent > 0 -> unsentNotice(unsent) to "이 기기에 저장했어요. 인터넷에 연결되면 자동으로 보내요."
+            else -> "보낼 기록이 없어요" to "이 기기의 기록을 모두 보냈어요. 새 기록도 이 기기에 먼저 저장하고 자동으로 보내요."
+        }
+        if (offline) Notice(MESSAGE_ACCOUNT_OFFLINE, Res.drawable.leafdam_ic_offline, textTag = "account-offline")
+        HeroCard {
+            Artwork(if (unsent == 0) Res.drawable.leafdam_scene_all_done else Res.drawable.leafdam_scene_problem, Modifier.fillMaxWidth().height(140.dp))
+            Lead(title, text, titleTag = "sync-state")
+        }
+        if (overview.checks.isEmpty()) return@ScreenScaffold
+        SectionHead("확인할 식물")
+        RowsCard {
+            overview.checks.forEachIndexed { index, check ->
+                if (index > 0) Hairline()
+                val picks = check.conflicts > 0
+                MenuRow(
+                    Res.drawable.leafdam_ic_plants,
+                    check.name,
+                    "sync-check-${check.plantId}",
+                    if (picks) "확인이 필요한 기록 ${check.conflicts}건" else "보내지 못한 기록 ${check.stuck}건",
+                ) { navigator.open(if (picks) Screen.Conflicts(check.plantId) else Screen.PlantDetail(check.plantId)) }
+            }
+        }
+    }

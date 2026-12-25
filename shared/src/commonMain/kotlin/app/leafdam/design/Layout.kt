@@ -295,6 +295,7 @@ internal fun MenuRow(
     }
 }
 
+/** [news]: the page answers what the user just did, so a screen reader reads it out. */
 @Composable
 internal fun EmptyState(
     title: String,
@@ -302,13 +303,15 @@ internal fun EmptyState(
     tag: String,
     drawing: DrawableResource = Res.drawable.leafdam_scene_empty,
     supportingTag: String = "",
+    news: Boolean = false,
     action: (@Composable (Modifier) -> Unit)? = null,
 ) {
+    val spoken = if (news) Modifier.announced() else Modifier
     AppCard(padding = PaddingValues(Spacing.xl)) {
         Artwork(drawing, Modifier.fillMaxWidth().height(180.dp))
         Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally) {
-            AppText(title, Modifier.tagged(tag), TextRole.Section, align = TextAlign.Center)
-            AppText(supporting, Modifier.tagged(supportingTag), TextRole.Supporting, align = TextAlign.Center)
+            AppText(title, spoken.tagged(tag), TextRole.Section, align = TextAlign.Center)
+            AppText(supporting, spoken.tagged(supportingTag), TextRole.Supporting, align = TextAlign.Center)
         }
         action?.invoke(Modifier.fillMaxWidth())
     }

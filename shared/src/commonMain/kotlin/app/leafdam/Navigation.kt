@@ -37,8 +37,24 @@ sealed interface Screen {
     data class Suggestions(val plantId: Long) : Screen
 
     /** Sign in, sign up, sign out or sign in again after the session ended. */
-    data object Account : Screen
+    data object Account : SettingsPage
+
+    /** Deletes the signed-in account after it was confirmed once more who asks (docs/withdrawal.md). */
+    data object Withdraw : SettingsPage
+
+    /** What the account has not sent yet and which records wait for the user. Names plants, so it is no [SettingsPage]. */
+    data object Sync : Screen
+    data object Notifications : SettingsPage
+    data object Backup : SettingsPage
+    data object About : SettingsPage
+    data object Licenses : SettingsPage
 }
+
+/**
+ * A page of the settings that shows none of the records, so it stays open when they switch to
+ * another account's ([Navigator.startOver]).
+ */
+sealed interface SettingsPage : Screen
 
 /**
  * One visit to a screen. [id] is never used twice, so what a screen keeps (scroll position, draft)
@@ -86,18 +102,23 @@ class Navigator private constructor(tab: Tab, ways: Map<Tab, List<Visit>>, priva
         tab = Tab.PLANTS
     }
 
+    /** Out of every screen above the open tab's root. */
+    fun backToRoot() {
+        ways = ways + (tab to ways.getValue(tab).take(1))
+    }
+
     /**
      * Another partition's records are shown now: nothing any screen kept may be seen again (ACC-03,
-     * ACC-05). The app goes to 오늘, but stays where no record is shown: in the settings and on an open
-     * account screen, which says how signing in or out went.
+     * ACC-05). The app goes to 오늘, but stays where no record is shown: in the settings and on the
+     * open [SettingsPage]s, such as the account screen, which says how signing in or out went.
      */
     fun startOver() {
-        val open = ways[tab]?.last()
+        val open = ways[tab].orEmpty().takeLastWhile { it.screen is SettingsPage }
         ways = Tab.entries.associateWith { listOf(visit(it.root, 0)) }
-        when (open?.screen) {
-            Screen.Account -> ways = ways + (tab to ways.getValue(tab) + open.copy(depth = 1))
-            Screen.Settings -> Unit
-            else -> tab = Tab.TODAY
+        if (open.isNotEmpty()) {
+            ways = ways + (tab to ways.getValue(tab) + open.mapIndexed { index, visit -> visit.copy(depth = index + 1) })
+        } else if (tab != Tab.SETTINGS) {
+            tab = Tab.TODAY
         }
     }
 
@@ -140,6 +161,12 @@ class Navigator private constructor(tab: Tab, ways: Map<Tab, List<Visit>>, priva
             is Screen.Conflicts -> "conflicts:${screen.plantId}"
             is Screen.Suggestions -> "suggest:${screen.plantId}"
             Screen.Account -> "account"
+            Screen.Withdraw -> "withdraw"
+            Screen.Sync -> "sync"
+            Screen.Notifications -> "notifications"
+            Screen.Backup -> "backup"
+            Screen.About -> "about"
+            Screen.Licenses -> "licenses"
         }
 
         private fun decode(value: String): Screen? {
@@ -151,6 +178,12 @@ class Navigator private constructor(tab: Tab, ways: Map<Tab, List<Visit>>, priva
                 "settings" -> return Screen.Settings
                 "add" -> return Screen.AddPlant
                 "account" -> return Screen.Account
+                "withdraw" -> return Screen.Withdraw
+                "sync" -> return Screen.Sync
+                "notifications" -> return Screen.Notifications
+                "backup" -> return Screen.Backup
+                "about" -> return Screen.About
+                "licenses" -> return Screen.Licenses
             }
             val plantId = parts.getOrNull(1)?.toLongOrNull() ?: return null
             return when (parts[0]) {
@@ -182,6 +215,10 @@ internal class ScreenNavigator(private val navigator: Navigator, private val vis
 
     fun back() {
         if (onTop) navigator.back()
+    }
+
+    fun backToRoot() {
+        if (onTop) navigator.backToRoot()
     }
 
     fun showPlants() {
