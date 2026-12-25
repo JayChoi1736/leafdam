@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -61,6 +62,7 @@ import app.leafdam.ui.CONFLICT_GONE
 import app.leafdam.ui.CONFLICT_KEPT_UNTIL_PICKED
 import app.leafdam.ui.CONFLICT_SCREEN_TITLE
 import app.leafdam.ui.EDIT_CONFLICT_TITLE
+import app.leafdam.ui.EMPTY_VALUE
 import app.leafdam.ui.RecordField
 import app.leafdam.ui.conflictChoiceDone
 import app.leafdam.ui.conflictChoiceEffect
@@ -79,6 +81,8 @@ import kotlinx.coroutines.launch
 
 /** The longest value that still reads well in half the width of a phone. */
 private const val SHORT_VALUE = 40
+
+private val RecordField.isLong: Boolean get() = value.orEmpty().length > SHORT_VALUE
 
 /** One way to settle a [Comparison]. [loss]: asked first, as this way deletes something. [take] answers false when the question is out of date. */
 private class WayOut(
@@ -251,16 +255,14 @@ private fun ConflictPage.kind(): String = when (this) {
 /** What a question about the whole plant calls it. */
 private const val PLANT = "식물"
 
-private fun questionOf(conflict: EditConflict, conflicts: SyncConflicts, today: Today): Comparison {
-    val mine = recordFields(conflict.mine, today)
-    val theirs = recordFields(conflict.theirs, today)
-    return Comparison(
-        "edit-${conflict.seq}-${conflict.answer.hashCode()}", conflictRecordName(conflict.mine, today), EDIT_CONFLICT_TITLE, editConflictText(mine, theirs), mine, theirs,
-        listOf(ConflictChoice.MINE to "keep-mine", ConflictChoice.THEIRS to "take-theirs").map { (choice, tag) ->
-            WayOut(tag, conflictChoiceLabel(choice), conflictChoiceEffect(choice), conflictChoiceDone(choice)) { conflicts.resolve(conflict, choice) }
-        },
-    )
-}
+private fun questionOf(conflict: EditConflict, conflicts: SyncConflicts, today: Today) = Comparison(
+    "edit-${conflict.seq}-${conflict.answer.hashCode()}", conflictRecordName(conflict.mine, today),
+    EDIT_CONFLICT_TITLE, editConflictText(conflict.mine, conflict.theirs, today),
+    recordFields(conflict.mine, today), recordFields(conflict.theirs, today),
+    listOf(ConflictChoice.MINE to "keep-mine", ConflictChoice.THEIRS to "take-theirs").map { (choice, tag) ->
+        WayOut(tag, conflictChoiceLabel(choice), conflictChoiceEffect(choice), conflictChoiceDone(choice)) { conflicts.resolve(conflict, choice) }
+    },
+)
 
 private fun questionOf(conflict: DeleteConflict, deletes: DeleteConflicts, photos: GrowthPhotos, today: Today): Comparison {
     val kind = conflict.kind
@@ -326,7 +328,7 @@ private fun ComparePage(
 /** Both sides next to each other; one over the other when a value is long or the letters are large. */
 @Composable
 private fun Sides(mine: List<RecordField>, theirs: List<RecordField>) {
-    val beside = LocalDensity.current.fontScale < Dimens.LARGE_FONT_SCALE && (mine + theirs).none { it.value.length > SHORT_VALUE }
+    val beside = LocalDensity.current.fontScale < Dimens.LARGE_FONT_SCALE && (mine + theirs).none { it.isLong }
     if (beside) {
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), Arrangement.spacedBy(Spacing.sm)) {
             Side("이 기기", mine, theirs, "conflict-mine", Modifier.weight(1f).fillMaxHeight())
@@ -340,7 +342,7 @@ private fun Sides(mine: List<RecordField>, theirs: List<RecordField>) {
     }
 }
 
-/** What one device holds, in full. A value the [other] side does not have stands out. */
+/** What one device holds, in full. A value the [other] side does not have stands out; an empty one is a pill, not words. */
 @Composable
 private fun Side(owner: String, fields: List<RecordField>, other: List<RecordField>, tag: String, modifier: Modifier = Modifier) =
     AppCard(modifier.semantics(mergeDescendants = true) {}, tag) {
@@ -349,11 +351,15 @@ private fun Side(owner: String, fields: List<RecordField>, other: List<RecordFie
             val differs = field !in other
             Column {
                 AppText(field.label, role = TextRole.Supporting)
-                AppText(
-                    field.value,
-                    role = if (!differs) TextRole.Body else if (field.value.length > SHORT_VALUE) TextRole.Strong else TextRole.Title,
-                    color = if (differs) MaterialTheme.colorScheme.onSurface else LocalSupportingColor.current,
-                )
+                if (field.value == null) {
+                    Badge(EMPTY_VALUE, Modifier.padding(top = Spacing.xs), "$tag-empty", quiet = true)
+                } else {
+                    AppText(
+                        field.value,
+                        role = if (!differs) TextRole.Body else if (field.isLong) TextRole.Strong else TextRole.Title,
+                        color = if (differs) MaterialTheme.colorScheme.onSurface else LocalSupportingColor.current,
+                    )
+                }
             }
         }
     }

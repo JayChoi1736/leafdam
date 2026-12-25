@@ -277,15 +277,17 @@ internal fun Notice(
 internal fun NoticeAction(text: String, tag: String, busy: Boolean = false, onClick: () -> Unit) =
     ActionButton(text, tag, Modifier.offset(x = -ButtonInset), busy = busy, onClick = onClick)
 
-/** A short state in a pill. [problem] is for what is late or failed; the words say so as well. */
+/** A short state in a pill. [problem] is for what is late or failed, [quiet] for nothing there; the words say so as well. */
 @Composable
-internal fun Badge(text: String, modifier: Modifier = Modifier, tag: String = "", problem: Boolean = false) {
+internal fun Badge(text: String, modifier: Modifier = Modifier, tag: String = "", problem: Boolean = false, quiet: Boolean = false) {
     val colors = MaterialTheme.colorScheme
-    Box(
-        modifier.clip(Corners.pill).background(if (problem) colors.errorContainer else colors.primaryContainer)
-            .tagged(tag).padding(horizontal = 10.dp, vertical = 3.dp),
-    ) {
-        AppText(text, role = TextRole.Caption, color = if (problem) colors.error else colors.onPrimaryContainer)
+    val (paper, ink) = when {
+        problem -> colors.errorContainer to colors.error
+        quiet -> colors.surfaceContainerHighest to colors.onSurfaceVariant
+        else -> colors.primaryContainer to colors.onPrimaryContainer
+    }
+    Box(modifier.clip(Corners.pill).background(paper).tagged(tag).padding(horizontal = 10.dp, vertical = 3.dp)) {
+        AppText(text, role = TextRole.Caption, color = ink)
     }
 }
 

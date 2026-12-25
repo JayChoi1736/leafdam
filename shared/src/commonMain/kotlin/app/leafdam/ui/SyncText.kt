@@ -92,16 +92,21 @@ fun conflictRecordName(values: RecordValues, today: Today): String {
     return listOfNotNull(conflictRecordLabel(values), day?.let { dateText(it, today.epochDay) }).joinToString(" · ")
 }
 
-/** One value of a record as the comparison shows it. */
-data class RecordField(val label: String, val value: String)
+/**
+ * One value of a record as the comparison shows it. A null [value] is one the user left empty: it is
+ * drawn as a state ([EMPTY_VALUE]), so it never looks like the same words typed by the user.
+ */
+data class RecordField(val label: String, val value: String?)
+
+const val EMPTY_VALUE = "비어 있음"
 
 /** The whole record as the user would see it: the same labels in the same order for both sides of a CF-1 conflict. */
 fun recordFields(values: RecordValues, today: Today): List<RecordField> = when (values) {
-    is RecordValues.PlantValues -> listOf(RecordField("이름", values.name), RecordField("장소", values.location ?: "정하지 않음"))
+    is RecordValues.PlantValues -> listOf(RecordField("이름", values.name), RecordField("장소", values.location))
     is RecordValues.ScheduleValues -> scheduleFields("물주기", values.intervalDays, values.nextDueEpochDay, today)
     is RecordValues.CareScheduleValues -> scheduleFields(careLabel(values.type), values.intervalDays, values.nextDueEpochDay, today)
     is RecordValues.GrowthValues ->
-        listOf(RecordField("날짜", dayLabel(values.epochDay, today.epochDay)), RecordField("메모", values.memo.ifEmpty { "메모 없음" }))
+        listOf(RecordField("날짜", dayLabel(values.epochDay, today.epochDay)), RecordField("메모", values.memo.ifEmpty { null }))
     is RecordValues.EventValues -> {
         val event = values.event
         val day = event.historyDay(today.zone)
@@ -129,12 +134,20 @@ const val CONFLICT_SCREEN_TITLE = "기록 비교"
 
 const val EDIT_CONFLICT_TITLE = "기록이 서로 달라요"
 
-/** CF-1: names what differs between [mine] and [theirs], as bold type alone tells a screen reader nothing. */
-fun editConflictText(mine: List<RecordField>, theirs: List<RecordField>): String {
-    val different = mine.filter { it !in theirs }.map { it.label }
-    if (different.isEmpty()) return "두 기기에서 바뀌었지만 보이는 내용은 같아요. 어느 쪽을 남겨도 괜찮아요."
-    val names = different.joinToString(", ")
-    return "$names${subjectParticle(names)} 두 기기에서 다르게 바뀌었어요."
+/**
+ * CF-1: names what differs between [mine] and [theirs] and which side is empty, as bold type and a
+ * pill alone tell a screen reader nothing. Only equal values are called equal: two records can look
+ * the same here and still differ, for example in when they were canceled.
+ */
+fun editConflictText(mine: RecordValues, theirs: RecordValues, today: Today): String {
+    if (mine == theirs) return "두 기기에서 바뀌었지만 보이는 내용은 같아요. 어느 쪽을 남겨도 괜찮아요."
+    val different = recordFields(mine, today).zip(recordFields(theirs, today)).filter { (here, there) -> here != there }
+    if (different.isEmpty()) return "여기에 보이는 내용은 같지만, 고친 시각처럼 보이지 않는 정보가 서로 달라요."
+    val names = different.joinToString(", ") { (here, _) -> here.label }
+    val empty = different.filter { (here, there) -> here.value == null || there.value == null }.joinToString("") { (here, _) ->
+        " ${if (here.value == null) "이 기기" else "다른 기기"}에는 ${here.label}${subjectParticle(here.label)} 비어 있어요."
+    }
+    return "$names${subjectParticle(names)} 두 기기에서 다르게 바뀌었어요.$empty"
 }
 
 /** CF-2, CF-3: what happened on the other device. */

@@ -4,12 +4,14 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performTextClearance
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import app.leafdam.auth.SECRET_STORE_DIR
 import app.leafdam.auth.ServerConfig
 import app.leafdam.data.LEAFDAM_DATABASE_FILE
 import app.leafdam.data.SyncState
+import app.leafdam.ui.EMPTY_VALUE
 import app.leafdam.ui.syncLabel
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -277,6 +279,41 @@ class SyncConflictTest {
         assertEquals(2L, request.getLong("base_version"))
         val plant = serverRow("plants", PLANT)
         assertEquals(listOf("몬스테라", "베란다", "3"), listOf(plant.getString("name"), plant.getString("location"), plant.get("server_version").toString()))
+    }
+
+    /** An empty value and the same words typed by the user are two values: the page tells them apart and the pick decides. */
+    @Test
+    fun anEmptyValueIsToldApartFromTheSameWordsTypedElsewhere() {
+        signInAndOpenThePlant()
+        changeElsewhere("plants", PLANT, "location", EMPTY_VALUE)
+        compose.tapInPlantMenu("edit-plant")
+        compose.node("plant-location").performTextClearance()
+        compose.tap("save")
+        compose.awaitText("sync-detail-plant", syncLabel(SyncState.CONFLICT))
+        compose.tap("open-conflicts")
+        compose.awaitText("conflict-text", "장소가 두 기기에서 다르게 바뀌었어요. 이 기기에는 장소가 비어 있어요.")
+        compose.awaitConflict(mine = listOf("이름", "몬스테라", "장소", EMPTY_VALUE), theirs = listOf("이름", "몬스테라", "장소", EMPTY_VALUE))
+        compose.awaitTag("conflict-mine-empty")
+        assertNoTag("conflict-theirs-empty")
+        compose.settleConflict("keep-mine")
+        compose.awaitGone("sync-detail-plant")
+        assertTrue("the empty place is what was kept", serverRow("plants", PLANT).isNull("location"))
+
+        // The memo, the other way round: emptied there, the old words for an empty memo typed here.
+        compose.awaitText("growth-0", "흙 마름")
+        changeElsewhere("growth_records", NOTE, "memo", "")
+        compose.tap("growth-0")
+        compose.type("growth-memo", "메모 없음")
+        compose.tap("save")
+        compose.awaitText("sync-growth-0", syncLabel(SyncState.CONFLICT))
+        compose.tap("open-conflicts")
+        compose.awaitText("conflict-text", "메모가 두 기기에서 다르게 바뀌었어요. 다른 기기에는 메모가 비어 있어요.")
+        compose.awaitConflict(mine = note("메모 없음"), theirs = note(EMPTY_VALUE))
+        compose.awaitTag("conflict-theirs-empty")
+        assertNoTag("conflict-mine-empty")
+        compose.settleConflict("keep-mine")
+        compose.awaitGone("sync-growth-0")
+        assertEquals("메모 없음", serverRow("growth_records", NOTE).getString("memo"))
     }
 
     @Test
