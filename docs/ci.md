@@ -20,4 +20,4 @@
 
 - `:shared:testAndroidHostTest`는 `shared/src/commonTest`를 JVM에서 실행한다. 에뮬레이터가 필요 없다.
 - 프로젝트에 설정된 정적 검사는 Android Gradle Plugin에 포함된 Android lint 하나뿐이다. 별도 설정 없이 기본 규칙을 쓰며, Error 수준 이슈가 있으면 실패한다. ktlint, detekt는 설정돼 있지 않다. `shared` 모듈(KMP Android library 플러그인)에는 lint 보고 태스크가 없어 lint는 `androidApp` 소스만 검사한다.
-- CI에서 실행하지 않는 것: 에뮬레이터 테스트(`:shared:api34AndroidDeviceTest`, `:androidApp:api34DebugAndroidTest`). Gradle이 에뮬레이터를 내려받아 띄우므로 로컬에서 실행한다.
+- CI에서 실행하지 않는 것: 에뮬레이터 테스트(`:shared:api34AndroidDeviceTest`, `:androidApp:api34DebugAndroidTest`). Gradle이 에뮬레이터를 내려받아 띄우므로 로컬에서 실행한다. API 26~33은 `scripts/compat_matrix.py`로 로컬에서 확인한다([compatibility.md](compatibility.md)).

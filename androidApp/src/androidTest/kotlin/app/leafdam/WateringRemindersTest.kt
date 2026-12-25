@@ -1,6 +1,5 @@
 package app.leafdam
 
-import android.Manifest
 import android.app.NotificationManager
 import android.content.Context
 import android.os.ParcelFileDescriptor
@@ -67,7 +66,7 @@ class WateringRemindersTest {
 
     @Before
     fun setUp() {
-        instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
+        allowNotifications()
         LeafdamEnvironment.clock = AppClock({ now.get() }, { zone.get() })
         resetReminders()
         assertTrue("notifications must be allowed for these cases", WateringReminders.canPost(context))
@@ -93,7 +92,9 @@ class WateringRemindersTest {
     /** Moves the clock and runs what the alarm receiver runs. */
     private fun at(iso: String) {
         now.set(ms(iso))
+        val before = WateringReminders.notified(context)
         sync()
+        awaitShownIds((WateringReminders.notified(context) - before).map { it.plantId.hashCode() }.sorted())
         countShown()
     }
 
