@@ -70,7 +70,7 @@ export JAVA_HOME=$(/usr/libexec/java_home -v 17) ANDROID_HOME=<Android SDK>
 
 - **알림 권한 거부 테스트는 맨 앞에서만 돈다.** 허용된 런타임 권한을 회수하면 앱 프로세스가 죽고 계측도 함께 끝난다(API 34에서 `pm revoke` 직후 앱 PID가 사라짐을 확인). 그래서 `NotificationPermissionDeniedTest`는 권한을 한 번도 받지 않은 새 설치 프로세스가 필요하고, 스크립트가 필터 맨 앞에 둔다. 다른 클래스가 먼저 권한을 준 실행(예: 전체 `api34DebugAndroidTest`)에서는 건너뛴다.
 - `*LocalSupabaseTest`와 `MvpLocalSupabaseTest`는 서버 설정이 없는 빌드(CI, 일반 Gradle 실행)에서 건너뛴다. 이 스크립트만 서버 설정을 넣고 건너뜀을 실패로 본다.
-- 실제 재부팅은 하지 않는다. `WateringRemindersTest`가 부팅·시간대 방송을 받은 것처럼 재계산한다. API 26–33과 실기기는 확인하지 않았다.
+- 실제 재부팅은 하지 않는다. `WateringRemindersTest`가 부팅·시간대 방송을 받은 것처럼 재계산한다. API 26~33의 핵심 흐름은 [compatibility.md](compatibility.md)가 확인하고, 실기기는 확인하지 않았다.
 - **앱 데이터 삭제는 테스트 프로세스 안에서 모사한다.** `pm clear`는 앱을 강제 종료하므로 같은 프로세스에서 도는 계측도 끝날 것이라 쓰지 않았다(측정하지 않음). `ReinstallLocalSupabaseTest`는 계정 클라이언트와 Room을 닫고 앱 데이터 폴더의 `databases`, `files`, `shared_prefs`, `no_backup`, `cache`를 비운 뒤 파일이 하나도 남지 않았음을 확인하고 앱을 다시 연다. 실제 삭제와 달리 런타임 권한, 예약된 알람, Keystore 키는 남는다(세션 파일이 지워져 키만으로는 로그인 상태가 돌아오지 않는다). 기기 Y는 이 다섯 폴더 밖(`app_e2e-reinstall-device-y`)에 두고, 내보낸 파일은 MediaStore 다운로드라 지워지지 않는다. 실제 시스템 선택기 대신 가짜 선택기가 그 다운로드를 돌려준다.
 - 같은 `project_id` 스택을 다른 worktree가 쓰고 있으면 그 스택을 내리지 않는다. 위 2단계 결과는 `supabase/`를 프로필 임시 폴더에 복사해 `project_id`를 `leafdam-p2e2e`로, 포트를 567xx로 바꾼 사본에서 `SUPABASE_WORKDIR`로 실행했다. 사본의 `migrations`·`tests`는 `diff -r`로 worktree와 같다.
 - 테스트 전용 `LeafdamEnvironment.closeDatabase()`는 진행 중인 알림 동기화가 끝날 때까지 기다린다. 시간대·시간 변경 방송이 아무 때나 동기화를 시작하는데, 그 중에 닫으면 동기화가 끊기고, 쿼리가 닫히는 연결 풀을 만나면 `Connection pool is closed`로 앱 프로세스가 죽어 남은 테스트가 돌지 않았다(전체 실행 1회, `WateringRemindersTest`).

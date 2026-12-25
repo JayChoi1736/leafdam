@@ -3,6 +3,8 @@
 
 PR CI 검사와 명령: [docs/ci.md](docs/ci.md)
 
+Android 8~13(API 26~33) 호환성 검사: [docs/compatibility.md](docs/compatibility.md)
+
 로컬 Supabase 실행과 서버 스키마: [docs/supabase-local.md](docs/supabase-local.md)
 
 호스팅 Supabase 배포, 탈퇴 정리 예약, 백업: [docs/supabase-hosted.md](docs/supabase-hosted.md)
