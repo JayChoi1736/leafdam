@@ -1,7 +1,7 @@
 package app.leafdam
 
 import androidx.compose.ui.test.assertTextEquals
-import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.test.core.app.ActivityScenario

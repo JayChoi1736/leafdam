@@ -71,10 +71,6 @@ private val SEOUL = TimeZone.of("Asia/Seoul")
  * save button. Two accounts share the device; the file must hold only the signed-in account's
  * records and photo. The account server is a fake that signs in a@ as A and b@ as B, and
  * [UnsentChanges.None] keeps anything from being sent.
- *
- * The rule is the v2 one: it continues the screen's coroutines on the main thread. The older rule
- * continues them on the worker thread that answered (the write, the sign-in) and can apply a frame
- * there, which Android refuses (CalledFromWrongThreadException) and which breaks the composition.
  */
 @SdkSuppress(minSdkVersion = Build.VERSION_CODES.Q) // MediaStore.Downloads
 class AccountExportScreenTest {
