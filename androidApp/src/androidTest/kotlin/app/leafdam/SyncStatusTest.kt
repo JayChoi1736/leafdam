@@ -1,7 +1,7 @@
 package app.leafdam
 
 import android.graphics.Bitmap
-import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.room.useReaderConnection
 import androidx.test.core.app.ActivityScenario

@@ -26,6 +26,12 @@ import kotlinx.datetime.number
 import org.junit.Assert.assertEquals
 
 // How a person uses the app, for every test class that drives the real activity.
+//
+// Each of them takes `createEmptyComposeRule` from `androidx.compose.ui.test.junit4.v2`, which goes on with a
+// screen's coroutines on the main thread. The rule of the same name in `junit4` can go on with them on the worker
+// thread that answered (a read, a write, a sign-in). What it draws there meets the main thread now and then:
+// "performMeasureAndLayout called during measure layout" or CalledFromWrongThreadException in a test that passes
+// alone. The v2 rule queues them until the test next uses Compose, so wait for what the screen shows, not by time.
 
 /** The longest a screen may take under a busy host; a test that passes never waits this long. */
 private const val WAIT_MILLIS = 20_000L
