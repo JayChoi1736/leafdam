@@ -89,7 +89,8 @@ check "a single test" 0 "FakeTest#second: passed (1/1)" "$all" "FakeTest#second"
 partial=$(report partial FakeTest#first)
 check "a class with tests that did not run" 1 "FakeTest: missing (1/3)" "$partial" FakeTest
 check "a single test that did not run" 1 "FakeTest#second: missing (0/1)" "$partial" "FakeTest#second"
-sources="" check "QA reproduction: 1 of AccountSwitchTest's 4 tests ran" 1 "AccountSwitchTest: missing (1/4)" \
+switch_tests=$(grep -cE '^[[:space:]]*@Test([[:space:](]|$)' "$root/androidApp/src/androidTest/kotlin/app/leafdam/AccountSwitchTest.kt")
+sources="" check "QA reproduction: 1 of AccountSwitchTest's tests ran" 1 "AccountSwitchTest: missing (1/$switch_tests)" \
   "$(report qa AccountSwitchTest#switchingAccountsShowsOnlyTheSignedInAccountsPlantsTodayAndHistory)" AccountSwitchTest
 
 check "a skipped test" 1 "FakeTest: skipped (3/3)" \
