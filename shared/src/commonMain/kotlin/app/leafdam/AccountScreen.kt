@@ -25,6 +25,7 @@ import app.leafdam.data.UnsentChanges
 import app.leafdam.design.ActionButton
 import app.leafdam.design.AppCard
 import app.leafdam.design.AppText
+import app.leafdam.design.BackHandler
 import app.leafdam.design.Badge
 import app.leafdam.design.ButtonStyle
 import app.leafdam.design.Choice
@@ -54,6 +55,7 @@ import app.leafdam.resources.leafdam_ic_offline
 import app.leafdam.resources.leafdam_ic_sign_out
 import app.leafdam.resources.leafdam_scene_all_done
 import app.leafdam.resources.leafdam_scene_problem
+import app.leafdam.ui.GOOGLE_CONTINUE
 import app.leafdam.ui.MESSAGE_ACCOUNT_OFFLINE
 import app.leafdam.ui.MESSAGE_CONFIRMATION_SENT
 import app.leafdam.ui.MESSAGE_DELETED
@@ -77,6 +79,7 @@ import app.leafdam.ui.interruptedMessage
 import app.leafdam.ui.parseCredentials
 import app.leafdam.ui.passwordProblem
 import app.leafdam.ui.reauthMessage
+import app.leafdam.ui.signInEntry
 import app.leafdam.ui.unsentLeftMessage
 import app.leafdam.ui.unsentNotice
 import kotlin.coroutines.cancellation.CancellationException
@@ -121,7 +124,9 @@ private sealed interface AccountPage {
 
     data class SignedIn(val account: AccountState.SignedIn) : AccountPage
 
-    /** [expired] is the account whose session ended; only that one may sign in then. */
+    data object Start : AccountPage
+
+    /** The email form. [expired] is the account whose session ended; only that one may sign in then. */
     data class SignIn(val expired: ReauthAccount?) : AccountPage
 
     data class MailSent(val email: String) : AccountPage
@@ -134,10 +139,12 @@ private sealed interface AccountPage {
 private enum class SignInMode { SIGN_IN, SIGN_UP }
 
 /**
- * Email sign-up and sign-in, Google sign-in when [google] is set, sign-out, and signing in again
- * after the session ended (docs/auth-client.md). Failures keep what was typed and say that local
- * records are untouched; nothing here writes records, only which partition is shown. Signing in
- * closes the screen; signing out and signing up leave their answer on it.
+ * Google sign-in when [google] is set, email sign-in, email sign-up when the build turns it on,
+ * sign-out, and signing in again after the session ended (docs/auth-client.md). Signed out with
+ * Google set up, [StartPage] comes first and the email form is one step behind it; otherwise the
+ * form is the page. Failures keep what was typed and say that local records are untouched; nothing
+ * here writes records, only which partition is shown. Signing in closes the screen; signing out and
+ * signing up leave their answer on it.
  *
  * Signing out (CF-5, docs/account-partition.md): when the account has changes the server has not
  * confirmed ([unsent]), the screen asks first, with how many. "기록을 보내고 로그아웃" signs out only
@@ -172,6 +179,9 @@ internal fun AccountScreen(
     var mailSentTo by rememberSaveable { mutableStateOf<String?>(null) }
     var signedOut by rememberSaveable { mutableStateOf(false) }
     var sentFirst by rememberSaveable { mutableStateOf(false) }
+    var emailForm by rememberSaveable { mutableStateOf(false) }
+    val googleEnabled = google != null && accounts.config.googleEnabled
+    val emailSignUp = accounts.config.emailSignUp
     val expired = (state as? AccountState.ReauthRequired)?.account
     LaunchedEffect(expired) {
         if (expired?.email != null) email = expired.email
@@ -198,6 +208,7 @@ internal fun AccountScreen(
         password = ""
         mode = SignInMode.SIGN_IN
         signedOut = true
+        emailForm = false
         accounts.signOut(google)
     }
 
@@ -210,6 +221,15 @@ internal fun AccountScreen(
     }
 
     val leave = leaveGuard(changed = false, requests.busy, navigator::back)
+    fun signInWithGoogle() {
+        if (google != null) authenticate("google-sign-in", "Google 로그인") { accounts.signInWithGoogle(google) }
+    }
+
+    fun closeEmailForm() {
+        if (requests.busy) return
+        emailForm = false
+        answer = null
+    }
     val page = when (val current = state) {
         AccountState.Loading -> AccountPage.Loading
         is AccountState.SignedIn -> AccountPage.SignedIn(current)
@@ -217,7 +237,8 @@ internal fun AccountScreen(
         is AccountState.Deleted -> AccountPage.Deleted(current.account)
         AccountState.SignedOut -> when {
             signedOut -> AccountPage.SignedOut
-            else -> mailSentTo?.let { AccountPage.MailSent(it) } ?: AccountPage.SignIn(expired = null)
+            else -> mailSentTo?.let { AccountPage.MailSent(it) }
+                ?: if (googleEnabled && !emailForm) AccountPage.Start else AccountPage.SignIn(expired = null)
         }
     }
     LaunchedEffect(page is AccountPage.SignedIn) { if (page is AccountPage.SignedIn) requests.forgetInterrupted() }
@@ -225,21 +246,36 @@ internal fun AccountScreen(
         when (shown) {
             AccountPage.Loading -> ScreenScaffold("계정", leave, loading = true) {}
             is AccountPage.SignedIn -> SignedInPage(shown.account, page is AccountPage.SignedIn, requests, unsent, overviews, sync, canBackUp, navigator, leave, ::signOut)
-            is AccountPage.SignIn -> SignInPage(
-                shown.expired, mode, email, password, answer, requests,
-                googleEnabled = google != null && accounts.config.googleEnabled,
-                onMode = {
-                    mode = it
+            AccountPage.Start -> StartPage(
+                emailSignUp, answer, requests,
+                onGoogle = ::signInWithGoogle,
+                onEmail = {
+                    emailForm = true
                     answer = null
                 },
-                onEmail = { email = it },
-                onPassword = { password = it },
-                onSignIn = { address -> authenticate("sign-in", "로그인") { accounts.signIn(address, password) } },
-                onSignUp = { address -> authenticate("sign-up", "가입") { accounts.signUp(address, password) } },
-                onGoogle = { if (google != null) authenticate("google-sign-in", "Google 로그인") { accounts.signInWithGoogle(google) } },
-                onLater = { if (shown.expired == null) leave() else requests.run("forget-account") { goOnSignedOut() } },
+                onLater = leave,
                 onBack = leave,
             )
+            is AccountPage.SignIn -> {
+                val fromStart = googleEnabled && shown.expired == null
+                SignInPage(
+                    shown.expired, mode, email, password, answer, requests,
+                    googleEnabled = googleEnabled,
+                    emailSignUp = emailSignUp,
+                    fromStart = fromStart,
+                    onMode = {
+                        mode = it
+                        answer = null
+                    },
+                    onEmail = { email = it },
+                    onPassword = { password = it },
+                    onSignIn = { address -> authenticate("sign-in", "로그인") { accounts.signIn(address, password) } },
+                    onSignUp = { address -> authenticate("sign-up", "가입") { accounts.signUp(address, password) } },
+                    onGoogle = ::signInWithGoogle,
+                    onLater = { if (shown.expired == null) leave() else requests.run("forget-account") { goOnSignedOut() } },
+                    onBack = if (fromStart) ::closeEmailForm else leave,
+                )
+            }
             is AccountPage.MailSent -> AnswerPage(TITLE_CONFIRMATION_SENT, MESSAGE_CONFIRMATION_SENT, leave, "로그인하기", shown.email) {
                 mailSentTo = null
                 mode = SignInMode.SIGN_IN
@@ -299,6 +335,29 @@ internal fun DeletedAccountPage(
     }
 }
 
+/** Signed out where Google is set up: joining or signing in with Google, or the email form one step away. */
+@Composable
+private fun StartPage(
+    emailSignUp: Boolean,
+    answer: Answer?,
+    requests: Requests,
+    onGoogle: () -> Unit,
+    onEmail: () -> Unit,
+    onLater: () -> Unit,
+    onBack: () -> Unit,
+) = ScreenScaffold(
+    signInEntry(canJoin = true),
+    onBack,
+    bottomBar = { MainActionBar { RequestButton(GOOGLE_CONTINUE, "Google 계정 확인 중", "google-sign-in", requests, ButtonStyle.Filled, onGoogle) } },
+) {
+    Lead("반가워요", "Google 계정으로 가입하거나 로그인해요. 식물 기록을 다른 기기에서도 이어서 보세요.")
+    answer?.let { AnswerNotice(it, "account-message") }
+    val byEmail = "이메일로 ${signInEntry(emailSignUp)}"
+    RequestButton(byEmail, byEmail, "email-sign-in-open", requests, ButtonStyle.Outlined, onEmail)
+    RequestButton("나중에 로그인", "나중에 로그인", "sign-in-later", requests, ButtonStyle.Text, onLater)
+}
+
+/** The email form. [fromStart]: it was opened from [StartPage], where back leads and where the Google button is. */
 @Composable
 private fun SignInPage(
     expired: ReauthAccount?,
@@ -308,6 +367,8 @@ private fun SignInPage(
     answer: Answer?,
     requests: Requests,
     googleEnabled: Boolean,
+    emailSignUp: Boolean,
+    fromStart: Boolean,
     onMode: (SignInMode) -> Unit,
     onEmail: (String) -> Unit,
     onPassword: (String) -> Unit,
@@ -317,7 +378,8 @@ private fun SignInPage(
     onLater: () -> Unit,
     onBack: () -> Unit,
 ) {
-    val signingUp = expired == null && mode == SignInMode.SIGN_UP
+    val signingUp = emailSignUp && expired == null && mode == SignInMode.SIGN_UP
+    BackHandler(enabled = fromStart, onBack = onBack)
     var emailError by rememberSaveable { mutableStateOf<String?>(null) }
     var passwordError by rememberSaveable { mutableStateOf<String?>(null) }
     val emailFocus = remember { FocusRequester() }
@@ -347,7 +409,11 @@ private fun SignInPage(
     }
 
     ScreenScaffold(
-        if (expired == null) "로그인 또는 가입" else "다시 로그인",
+        when {
+            expired != null -> "다시 로그인"
+            fromStart -> "이메일로 ${signInEntry(emailSignUp)}"
+            else -> signInEntry(emailSignUp)
+        },
         onBack,
         bottomBar = {
             MainActionBar {
@@ -362,9 +428,10 @@ private fun SignInPage(
         when {
             expired != null -> Lead(TITLE_REAUTH, reauthMessage(expired), supportingTag = "reauth-message", email = expired.email)
             signingUp -> Lead("계정을 만들어요", "식물 기록을 다른 기기에서도 이어서 보세요.")
+            fromStart && !emailSignUp -> Lead("이메일로 로그인", "이미 만든 이메일 계정으로 로그인해요. 새 계정은 Google 계정으로 만들어요.")
             else -> Lead("반가워요", "식물 기록을 다른 기기에서도 이어서 보세요.")
         }
-        if (expired == null) {
+        if (expired == null && emailSignUp) {
             val modes = listOf(Choice(SignInMode.SIGN_IN, "로그인", "mode-sign-in"), Choice(SignInMode.SIGN_UP, "가입", "mode-sign-up"))
             SegmentedChoice(modes, mode, enabled = !requests.busy, onMode)
         }
@@ -385,7 +452,7 @@ private fun SignInPage(
                 passwordError = passwordError.takeIf { passwordProblem(typed) != null }
                 onPassword(typed)
             }
-            if (googleEnabled) RequestButton("Google로 로그인", "Google 계정 확인 중", "google-sign-in", requests, ButtonStyle.Outlined, onGoogle)
+            if (googleEnabled && expired != null) RequestButton("Google로 로그인", "Google 계정 확인 중", "google-sign-in", requests, ButtonStyle.Outlined, onGoogle)
         }
         answer?.let { AnswerNotice(it, "account-message") }
         if (expired == null) {

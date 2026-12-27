@@ -30,6 +30,16 @@ fun serverSetting(property: String, environment: String): String =
 
 fun quoted(value: String) = "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
+/** A setting that is off unless it says `true`; a typo fails the build instead of passing for off. */
+fun serverSwitch(property: String, environment: String): Boolean {
+    val value = serverSetting(property, environment)
+    return when {
+        value == "true" -> true
+        value.isBlank() || value == "false" -> false
+        else -> throw GradleException("$property ($environment) must be true or false.")
+    }
+}
+
 /**
  * The environment variables with the Play upload key (docs/release.md). Not Gradle properties: the
  * checkout's gradle.properties is tracked, so a password there could be committed.
@@ -63,6 +73,7 @@ android {
             "GOOGLE_WEB_CLIENT_ID",
             quoted(serverSetting("leafdam.google.webClientId", "LEAFDAM_GOOGLE_WEB_CLIENT_ID")),
         )
+        buildConfigField("boolean", "EMAIL_SIGN_UP", serverSwitch("leafdam.emailSignUp", "LEAFDAM_EMAIL_SIGN_UP").toString())
     }
 
     buildFeatures {

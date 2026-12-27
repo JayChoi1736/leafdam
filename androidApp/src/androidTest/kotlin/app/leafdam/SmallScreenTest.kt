@@ -183,6 +183,15 @@ class SmallScreenTest {
     }
 
     @Test
+    fun theStartPageShowsEveryWayInWhole() = onSmallScreen {
+        LeafdamEnvironment.serverConfig = LeafdamEnvironment.serverConfig.copy(googleWebClientId = "1234-test.apps.googleusercontent.com")
+        launched {
+            compose.openAccount()
+            for (tag in listOf("google-sign-in", "email-sign-in-open", "sign-in-later")) compose.awaitWhole(tag)
+        }
+    }
+
+    @Test
     fun thePlantAndGrowthFormsKeepTheFieldInUseAndTheButtonAboveTheKeyboard() = onSmallScreen {
         launched { app ->
             compose.openTab(Tab.PLANTS)

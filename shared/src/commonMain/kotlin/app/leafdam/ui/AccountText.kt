@@ -11,6 +11,11 @@ const val ERROR_PASSWORD = "비밀번호를 6자 이상 입력해 주세요."
 
 const val NO_EMAIL = "이메일 없는 계정"
 
+/** Names joining only where this build offers it. */
+fun signInEntry(canJoin: Boolean) = if (canJoin) "로그인 또는 가입" else "로그인"
+
+const val GOOGLE_CONTINUE = "Google 계정으로 계속하기"
+
 /** Every failure says local records are untouched (I-5): sign-in never deletes them. */
 const val KEPT_LOCAL = "이 기기의 기록은 그대로예요."
 
@@ -166,7 +171,7 @@ fun authProblemMessage(problem: AuthProblem, action: String): String = when (pro
     AuthProblem.Server -> "지금은 ${action}할 수 없어요. 잠시 뒤에 다시 시도해 주세요. $KEPT_LOCAL"
     AuthProblem.OtherAccount -> "다른 계정이에요. 전에 쓰던 계정으로 다시 로그인해 주세요. $KEPT_LOCAL"
     AuthProblem.GoogleCanceled -> "Google 로그인을 취소했어요. $KEPT_LOCAL"
-    AuthProblem.GoogleNoAccount -> "이 기기에서 쓸 Google 계정이 없어요. 계정을 추가하거나 이메일로 로그인해 주세요."
+    AuthProblem.GoogleNoAccount -> "이 기기에서 쓸 Google 계정이 없어요. 기기에 Google 계정을 추가한 뒤 다시 시도해 주세요."
     AuthProblem.GoogleFailed -> "Google로 로그인하지 못했어요. 다시 시도해 주세요. $KEPT_LOCAL"
     AuthProblem.Unknown -> "${action}하지 못했어요. 다시 시도해 주세요. $KEPT_LOCAL"
 }

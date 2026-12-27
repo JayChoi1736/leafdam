@@ -20,6 +20,7 @@ import androidx.room.useWriterConnection
 import androidx.test.platform.app.InstrumentationRegistry
 import app.leafdam.data.AccountPartitions
 import app.leafdam.data.Partition
+import app.leafdam.ui.signInEntry
 import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.number
@@ -330,7 +331,7 @@ internal fun ComposeTestRule.awaitSignedIn(email: String, timeoutMillis: Long = 
     awaitAccountRow("account-summary-email", email, timeoutMillis)
 
 internal fun ComposeTestRule.awaitSignedOut(timeoutMillis: Long = WAIT_MILLIS) =
-    awaitAccountRow("account-summary", "로그인 또는 가입", timeoutMillis)
+    awaitAccountRow("account-summary", signInEntry(LeafdamEnvironment.serverConfig.canJoin), timeoutMillis)
 
 /**
  * The screens start over a moment after the account and the stored partition changed. A test that

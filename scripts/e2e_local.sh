@@ -15,8 +15,9 @@
 # in another directory. E2E_RESET=0 keeps the stack's data (scripts/supabase_photo_upgrade_e2e.py --app).
 # E2E_ARGS adds instrumentation arguments the tests read, as space-separated key=value pairs; the
 # runner's own arguments are refused. The stack's URL and public anon key reach the build through
-# environment variables only; nothing is written to the repository. A stack this script started is
-# stopped again when it ends.
+# environment variables only; nothing is written to the repository. Email sign-up, off by default, is
+# turned on: the tests join by email through Mailpit. A stack this script started is stopped again
+# when it ends.
 #
 # E2E_REPORT=<JUnit XML> judges that report instead of starting the stack and Gradle, and
 # E2E_SOURCES=<dir> reads the test classes from another directory (scripts/e2e_local_test.sh).
@@ -122,6 +123,7 @@ run_tests() {
   LEAFDAM_SUPABASE_URL=$(emulator_host "$api")
   export LEAFDAM_SUPABASE_ANON_KEY=$anon_key
   export LEAFDAM_GOOGLE_WEB_CLIENT_ID=""
+  export LEAFDAM_EMAIL_SIGN_UP=true
 
   local results
   results="$root/androidApp/build/outputs/androidTest-results/managedDevice/debug/api34"

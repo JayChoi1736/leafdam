@@ -171,4 +171,21 @@ class AccountTextTest {
         assertTrue(ServerConfig("https://x.supabase.co", "key", "client.apps.googleusercontent.com").googleEnabled)
         assertFalse("secret-key" in ServerConfig("https://x.supabase.co", "secret-key").toString())
     }
+
+    @Test
+    fun joiningIsOfferedWithGoogleOrWhenTheBuildTurnsEmailSignUpOn() {
+        val server = "https://x.supabase.co"
+        val client = "client.apps.googleusercontent.com"
+        assertFalse(ServerConfig(server, "key").emailSignUp)
+        for (id in listOf("", client)) {
+            for (setting in listOf(false, true)) assertFalse(ServerConfig("", "", id, setting).canJoin, "no server: $id $setting")
+        }
+        assertFalse(ServerConfig(server, "key").canJoin)
+        assertTrue(ServerConfig(server, "key", emailSignUp = true).canJoin)
+        assertTrue(ServerConfig(server, "key", client).canJoin)
+        assertTrue(ServerConfig(server, "key", client, emailSignUp = true).canJoin)
+        assertFalse("secret-key" in ServerConfig(server, "secret-key", client, emailSignUp = true).toString())
+        assertEquals("로그인 또는 가입", signInEntry(true))
+        assertEquals("로그인", signInEntry(false))
+    }
 }

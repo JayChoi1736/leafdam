@@ -49,6 +49,7 @@ import app.leafdam.resources.leafdam_scene_problem
 import app.leafdam.ui.KEPT_LOCAL
 import app.leafdam.ui.MESSAGE_ACCOUNT_OFFLINE
 import app.leafdam.ui.RecordKind
+import app.leafdam.ui.signInEntry
 import app.leafdam.ui.unsentNotice
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.flow.conflate
@@ -182,7 +183,7 @@ internal fun SyncScreen(
         is AccountState.ReauthRequired ->
             AccountNeeded("동기화", "로그인이 끊겼어요", "다시 로그인하면 다른 기기와 기록을 이어서 맞춰요. $KEPT_LOCAL", "다시 로그인", navigator)
         AccountState.SignedOut, is AccountState.Deleted ->
-            AccountNeeded("동기화", "기록이 이 기기에만 있어요", "로그인하면 다른 기기에서도 같은 기록을 볼 수 있어요.", "로그인 또는 가입", navigator)
+            AccountNeeded("동기화", "기록이 이 기기에만 있어요", "로그인하면 다른 기기에서도 같은 기록을 볼 수 있어요.", signInEntry(accounts.config.canJoin), navigator)
     }
 }
 

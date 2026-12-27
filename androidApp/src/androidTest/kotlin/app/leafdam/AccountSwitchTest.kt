@@ -34,6 +34,7 @@ import app.leafdam.ui.unsentNotice
 import app.leafdam.ui.withdrawProblemMessage
 import io.github.jan.supabase.auth.auth
 import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.MockRequestHandleScope
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
@@ -49,6 +50,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -78,6 +80,7 @@ class AccountSwitchTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private var scenario: ActivityScenario<MainActivity>? = null
     private val saved = Triple(LeafdamEnvironment.serverConfig, LeafdamEnvironment.httpEngine, LeafdamEnvironment.unsentChanges)
+    private val savedGoogle = LeafdamEnvironment.googleSignIn
     private val unsent = FakeUnsent()
 
     /** Waiting changes per account. [send] sends them only while that account's session is the client's. */
@@ -114,12 +117,16 @@ class AccountSwitchTest {
     /** Every delete-account request: the Authorization header it carried. */
     private val deletions = CopyOnWriteArrayList<String?>()
 
+    private val idTokenSignInBodies = CopyOnWriteArrayList<String>()
+
     /**
      * Password sign-in answers with a session of the account the email names (a wrong password is
-     * refused); sign-out is accepted; delete-account deletes the account.
+     * refused), a Google ID token with a session of A; a refresh is refused, as for a session ended
+     * elsewhere; sign-out is accepted; delete-account deletes the account.
      */
     private val fakeServer = MockEngine { request ->
         val body = (request.body as? OutgoingContent.ByteArrayContent)?.bytes()?.decodeToString().orEmpty()
+        val grant = request.url.parameters["grant_type"].takeIf { request.url.encodedPath.endsWith("/token") }
         when {
             request.url.encodedPath.endsWith("/logout") -> {
                 logoutGate?.await()
@@ -129,25 +136,34 @@ class AccountSwitchTest {
                 deletions += request.headers[HttpHeaders.Authorization]
                 respond("""{"status":"deleted"}""", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
             }
-            request.url.encodedPath.endsWith("/token") && request.url.parameters["grant_type"] == "password" &&
-                "\"password\":\"$WRONG_PASSWORD\"" in body -> respond(
+            grant == "password" && "\"password\":\"$WRONG_PASSWORD\"" in body -> respond(
                 """{"code":400,"error_code":"invalid_credentials","msg":"Invalid login credentials"}""",
                 HttpStatusCode.BadRequest,
                 headersOf(HttpHeaders.ContentType, "application/json"),
             )
-            request.url.encodedPath.endsWith("/token") && request.url.parameters["grant_type"] == "password" -> {
+            grant == "password" -> {
                 val email = Regex("\"email\":\"([^\"]+)\"").find(body)!!.groupValues[1]
-                val userId = mapOf(EMAIL_A to USER_A, EMAIL_B to USER_B).getValue(email)
-                respond(
-                    """{"access_token":"${jwt(userId)}","token_type":"bearer","expires_in":3600,"refresh_token":"refresh-$userId",""" +
-                        """"user":{"id":"$userId","aud":"authenticated","role":"authenticated","email":"$email"}}""",
-                    HttpStatusCode.OK,
-                    headersOf(HttpHeaders.ContentType, "application/json"),
-                )
+                session(mapOf(EMAIL_A to USER_A, EMAIL_B to USER_B).getValue(email), email)
             }
+            grant == "id_token" -> {
+                idTokenSignInBodies += body
+                session(USER_A, EMAIL_A)
+            }
+            grant == "refresh_token" -> respond(
+                """{"code":400,"error_code":"refresh_token_not_found","msg":"Invalid Refresh Token"}""",
+                HttpStatusCode.BadRequest,
+                headersOf(HttpHeaders.ContentType, "application/json"),
+            )
             else -> error("unexpected request ${request.url}")
         }
     }
+
+    private fun MockRequestHandleScope.session(userId: String, email: String) = respond(
+        """{"access_token":"${jwt(userId)}","token_type":"bearer","expires_in":3600,"refresh_token":"refresh-$userId",""" +
+            """"user":{"id":"$userId","aud":"authenticated","role":"authenticated","email":"$email"}}""",
+        HttpStatusCode.OK,
+        headersOf(HttpHeaders.ContentType, "application/json"),
+    )
 
     @Before
     fun freshInstall() {
@@ -173,6 +189,7 @@ class AccountSwitchTest {
         LeafdamEnvironment.serverConfig = saved.first
         LeafdamEnvironment.httpEngine = saved.second
         LeafdamEnvironment.unsentChanges = saved.third
+        LeafdamEnvironment.googleSignIn = savedGoogle
         LeafdamEnvironment.clock = AppClock.System
     }
 
@@ -464,6 +481,49 @@ class AccountSwitchTest {
         signIn(EMAIL_B)
         assertPlantsShown(1)
         assertEquals(listOf<String?>("Bearer ${jwt(USER_A)}"), deletions.toList())
+    }
+
+    /** Google is how people join (docs/auth-client.md); such an account has no password, so Google also signs it in again and confirms a withdrawal. */
+    @Test
+    fun aGoogleAccountJoinsSignsInAgainAndWithdrawsWithGoogle() {
+        val clientId = "1234-test.apps.googleusercontent.com"
+        val token = fakeGoogleIdToken(clientId, "nonce")
+        LeafdamEnvironment.serverConfig = LeafdamEnvironment.serverConfig.copy(googleWebClientId = clientId)
+        LeafdamEnvironment.googleSignIn = { activity, id ->
+            GoogleCredentials(activity, id, getCredential = { _, _ -> googleAnswer(token) }, newNonce = { "raw-nonce-1" })
+        }
+        launch()
+        compose.openAccount()
+        compose.tap("google-sign-in")
+        compose.waitUntil(10_000) { activePartition() == Partition.Account(USER_A) }
+        compose.awaitSignedIn(EMAIL_A)
+        val sent = JSONObject(idTokenSignInBodies.single())
+        assertEquals("google", sent.getString("provider"))
+        assertEquals(token, sent.getString("id_token"))
+        assertEquals("raw-nonce-1", sent.getString("nonce"))
+
+        compose.openAccount()
+        compose.openWithdrawal()
+        compose.awaitTag("withdraw-google")
+        compose.tap("withdraw-cancel")
+        compose.awaitTag("sign-out")
+
+        runBlocking { LeafdamEnvironment.accounts(context)!!.sessionRefused() }
+        compose.awaitTag("reauth-message")
+        compose.awaitTag("account-password")
+        compose.tap("google-sign-in")
+        compose.awaitSignedIn(EMAIL_A)
+        assertEquals(2, idTokenSignInBodies.size)
+
+        compose.openAccount()
+        compose.openWithdrawal()
+        compose.tap("withdraw-google")
+        compose.awaitText("account-deleted", MESSAGE_DELETED)
+        assertEquals(3, idTokenSignInBodies.size)
+        assertEquals(listOf<String?>("Bearer ${jwt(USER_A)}"), deletions.toList())
+        compose.tap("deleted-ack")
+        compose.awaitSignedOut()
+        assertEquals(0 to 0, localRowsOf(context, USER_A))
     }
 
     /** On a narrow phone with large text, too: the warning is long, and the button that acts must not slip under the keyboard. */
