@@ -3,13 +3,16 @@ package app.leafdam.data
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.net.Uri
 import android.provider.MediaStore
 import android.system.Os
 import androidx.room.Room
 import androidx.test.platform.app.InstrumentationRegistry
+import java.io.ByteArrayOutputStream
 import java.io.File
+import kotlin.random.Random
 import kotlinx.coroutines.runBlocking
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
@@ -48,7 +51,11 @@ class GrowthRecordsTest {
     }
 
     /** Inserts a [width]x[height] PNG into MediaStore and returns its content URI. */
-    private fun insertImage(width: Int = 40, height: Int = 30): Uri {
+    private fun insertImage(width: Int = 40, height: Int = 30): Uri =
+        insertItem(Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.GREEN) }.encoded(Bitmap.CompressFormat.PNG))
+
+    /** Inserts [bytes] into MediaStore as an image, whatever they are, and returns its content URI. */
+    private fun insertItem(bytes: ByteArray): Uri {
         val resolver = context.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, "leafdam-test-${System.nanoTime()}.png")
@@ -56,10 +63,12 @@ class GrowthRecordsTest {
         }
         val uri = checkNotNull(resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values))
         inserted += uri
-        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.GREEN) }
-        checkNotNull(resolver.openOutputStream(uri)).use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        checkNotNull(resolver.openOutputStream(uri)).use { it.write(bytes) }
         return uri
     }
+
+    private fun Bitmap.encoded(format: Bitmap.CompressFormat): ByteArray =
+        ByteArrayOutputStream().also { compress(format, 90, it) }.toByteArray()
 
     private fun sizeOf(uri: Uri): Long = checkNotNull(context.contentResolver.openInputStream(uri)).use { it.readBytes().size.toLong() }
 
@@ -112,6 +121,32 @@ class GrowthRecordsTest {
         assertEquals(emptyList(), stagingDir.list()?.toList().orEmpty())
         assertFalse(photos.keep("p-1"))
         assertNull(photos.load("p-1"))
+    }
+
+    /** The size and type of a cut-off picture can still be read, and Android draws what is there of it. */
+    @Test
+    fun aPickThatIsNoWholePhotoIsRefusedAndLeavesNoCopy() = runBlocking {
+        val photos = AndroidGrowthPhotos(context)
+        val random = Random(1)
+        val picture = Bitmap.createBitmap(IntArray(400 * 300) { Color.rgb(random.nextInt(256), random.nextInt(256), random.nextInt(256)) }, 400, 300, Bitmap.Config.ARGB_8888)
+        val jpeg = picture.encoded(Bitmap.CompressFormat.JPEG)
+        val png = picture.encoded(Bitmap.CompressFormat.PNG)
+        val cutOff = mapOf(
+            "a JPEG with little more than its header" to jpeg.copyOf(1_000),
+            "half a JPEG" to jpeg.copyOf(jpeg.size / 2),
+            "half a PNG" to png.copyOf(png.size / 2),
+            "a PNG damaged in the middle" to png.copyOf().also { it.fill(0x55, png.size / 2, png.size / 2 + 1_000) },
+        )
+        for ((what, bytes) in cutOff) {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            assertEquals(400 to 300, bounds.outWidth to bounds.outHeight, "$what has a header that can be read")
+        }
+        for ((what, bytes) in cutOff + mapOf("text" to "not an image".encodeToByteArray(), "an empty file" to ByteArray(0))) {
+            assertEquals(PhotoPick.Unreadable, photos.stage(insertItem(bytes).toString(), "p-1", 1), what)
+            assertEquals(emptyList(), stagingDir.list()?.toList().orEmpty(), what)
+        }
+        for (whole in listOf(jpeg, png)) assertIs<PhotoPick.Staged>(photos.stage(insertItem(whole).toString(), "p-1", 1))
     }
 
     @Test
