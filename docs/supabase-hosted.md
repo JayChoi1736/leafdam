@@ -108,7 +108,7 @@ Storage는 404를 HTTP 400으로 보내고 본문의 `statusCode`에 404를 적�
 
 이 절의 보고서 구조는 CLI 3.7.0을 `127.0.0.1`의 가짜 Management API에 붙여 확인했다(2026-12-22). 새 프로젝트를 흉내 낸 예에서 CLI가 보낸 쓰기는 `PATCH /v1/projects/<ref>/config/storage` 한 건이고 본문은 `{"features":{"s3Protocol":{"enabled":false}}}`다. 도쿄 프로젝트의 첫 배포(2026-12-23)에서도 `config --apply`가 올린 값은 `storage.s3_protocol.enabled` 하나였다. 파일이 선언하지 않은 설정 10개는 그대로 남았다.
 
-`site_url`은 프로젝트 기본값으로 남는다. 가입 확인 링크는 확인을 마친 뒤 `site_url`로 이동하는데, 그 주소에 잎담 페이지가 없다. 확인 뒤에는 앱으로 돌아가 로그인한다. 이 동작은 호스팅 프로젝트에서 아직 확인하지 않았다. 도메인이 정해지면 `site_url`을 설정한다.
+`site_url`은 프로젝트 기본값으로 남는다. 이메일 가입의 확인 링크는 확인을 마친 뒤 `site_url`로 이동하는데, 그 주소에 잎담 페이지가 없다. 확인 뒤에는 앱으로 돌아가 로그인한다. 이 동작은 호스팅 프로젝트에서 아직 확인하지 않았다. 첫 출시 앱은 이메일 가입을 숨기므로([auth-client.md](auth-client.md)) 이 경로를 쓰지 않는다. 도메인이 정해지면 `site_url`을 설정한다.
 
 ### API 키
 
@@ -193,7 +193,7 @@ SUPABASE_WORKDIR=<빈 로컬 스택> scripts/supabase_backup.py restore-local <�
 | 백업 | 자동 백업 없음. `supabase db dump`를 권한다 | [Database Backups](https://supabase.com/docs/guides/platform/backups) |
 | 사용자 지정 도메인 | 유료 플랜의 유료 부가 기능이다. `supabase.co`의 vanity 서브도메인도 유료 플랜이 필요하다 | [Custom domains](https://supabase.com/docs/guides/platform/custom-domains) |
 
-기본 메일 제한 때문에 외부 SMTP를 설정하기 전에는 팀 주소로만 이메일 가입을 할 수 있고, 확인 메일은 시간당 2통까지 나간다.
+기본 메일 제한 때문에 외부 SMTP를 설정하기 전에는 팀 주소로만 이메일 가입을 할 수 있고, 확인 메일은 시간당 2통까지 나간다. 첫 출시 앱은 Google로만 가입을 받고 이메일 가입을 숨겨서([auth-client.md](auth-client.md)) 이 제한에 걸리지 않는다. 메일 도메인과 SMTP는 만들지 않는다. 호스팅 프로젝트의 이메일 공급자는 끄지 않는다. 끄면 이미 만든 이메일 계정의 로그인도 막히는지 확인하지 않았다.
 
 ## 설치용 APK
 
@@ -208,6 +208,7 @@ shasum -a 256 androidApp/build/outputs/apk/debug/androidApp-debug.apk
 ```
 
 - `-Pleafdam.supabase.url=`, `-Pleafdam.supabase.anonKey=`로 넘겨도 같다. secret 키나 `service_role` 키는 절대 넣지 않는다.
+- Google 로그인을 넣으려면 `LEAFDAM_GOOGLE_WEB_CLIENT_ID=<웹 클라이언트 ID>`를 함께 준다. 이 값이 없는 APK에는 Google 버튼이 없고 이메일 가입도 기본으로 꺼져 있어서, 새 계정을 만들 수 없고 이미 만든 계정으로만 로그인한다. Google 클라이언트 secret은 빌드에 넣지 않는다.
 - debug 빌드가 평문 HTTP를 허용하는 주소는 `10.0.2.2`, `127.0.0.1`, `localhost`뿐이다(`androidApp/src/debug/res/xml/network_security_config.xml`). 호스팅 주소는 HTTPS로만 붙는다.
 - 키 없이 만든 release APK는 서명이 없어 설치할 수 없다. Play에 올릴 서명한 AAB는 [release.md](release.md#play-제출용-aab)에 있다.
 - 버전은 `androidApp/build.gradle.kts`의 `versionName`, `versionCode`다.
