@@ -31,6 +31,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
@@ -60,7 +61,8 @@ class AuthLocalSupabaseTest {
         assumeTrue("build has no local Supabase settings (scripts/e2e_local.sh)", LocalSupabase.configured)
         InstrumentationRegistry.getInstrumentation().uiAutomation
             .grantRuntimePermission(context.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
-        LeafdamEnvironment.serverConfig = ServerConfig(api, anonKey) // no Google client: email only
+        assertTrue("build has email sign-up off (scripts/e2e_local.sh turns it on)", BuildConfig.EMAIL_SIGN_UP)
+        LeafdamEnvironment.serverConfig = ServerConfig(api, anonKey, emailSignUp = BuildConfig.EMAIL_SIGN_UP) // no Google client: email only
         wipe()
     }
 

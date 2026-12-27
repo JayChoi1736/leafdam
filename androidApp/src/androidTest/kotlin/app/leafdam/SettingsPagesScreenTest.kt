@@ -316,6 +316,11 @@ class SettingsPagesScreenTest {
     /** A password is typed again after a rotation; what is not secret stays. */
     @Test
     fun aRotationKeepsTheEmailAndDropsThePassword() {
+        // The sign-up choice is one of the things kept, so this build has it.
+        scenario!!.close()
+        LeafdamEnvironment.closeAccounts()
+        LeafdamEnvironment.serverConfig = LeafdamEnvironment.serverConfig.copy(emailSignUp = true)
+        scenario = ActivityScenario.launch(MainActivity::class.java)
         compose.openAccount()
         compose.tap("mode-sign-up")
         compose.typeAccount(EMAIL, PASSWORD)

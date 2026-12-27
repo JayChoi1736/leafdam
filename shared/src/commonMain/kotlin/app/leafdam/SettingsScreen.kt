@@ -40,6 +40,7 @@ import app.leafdam.resources.leafdam_ic_info
 import app.leafdam.resources.leafdam_ic_theme
 import app.leafdam.ui.MESSAGE_SAVE_FAILED
 import app.leafdam.ui.NO_EMAIL
+import app.leafdam.ui.signInEntry
 import kotlinx.coroutines.launch
 
 /** 설정: the account and its records, how the app behaves on this device, and what is kept or read about it. */
@@ -93,7 +94,7 @@ private fun AccountRows(accounts: Accounts, navigator: ScreenNavigator, overview
     val signedIn = state as? AccountState.SignedIn
     val summary = when {
         signedIn != null -> if (signedIn.offline) "지금은 로그인 상태를 확인할 수 없어요" else null
-        state == AccountState.SignedOut -> "로그인 또는 가입"
+        state == AccountState.SignedOut -> signInEntry(accounts.config.canJoin)
         else -> "로그인 상태를 확인하고 있어요"
     }
     RowsCard {

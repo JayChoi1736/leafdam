@@ -37,6 +37,7 @@ import app.leafdam.ui.conflictNoticeTitle
 import app.leafdam.ui.exportResult
 import app.leafdam.ui.restoreResult
 import app.leafdam.ui.reviveNotice
+import app.leafdam.ui.signInEntry
 
 /** How the last backup or restore of account [userId] ended. */
 private data class Ended(val userId: String, val result: BackupResult, val restored: Boolean)
@@ -97,7 +98,7 @@ internal fun BackupScreen(
             is AccountState.SignedIn -> Unit
             is AccountState.ReauthRequired -> return AccountNeeded("백업 및 복원", "다시 로그인해 주세요", ACCOUNT_ONLY, "다시 로그인", navigator)
             AccountState.SignedOut, is AccountState.Deleted ->
-                return AccountNeeded("백업 및 복원", "로그인이 필요해요", ACCOUNT_ONLY, "로그인 또는 가입", navigator)
+                return AccountNeeded("백업 및 복원", "로그인이 필요해요", ACCOUNT_ONLY, signInEntry(accounts.config.canJoin), navigator)
         }
     }
     PageSwitch(result, kind = { if (it == null) "ask" else "result" }) { shown ->

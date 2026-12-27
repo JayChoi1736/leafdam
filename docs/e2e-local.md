@@ -12,7 +12,7 @@ export JAVA_HOME=$(/usr/libexec/java_home -v 17) ANDROID_HOME=<Android SDK>
 
 1. `supabase status`로 스택을 확인하고, 꺼져 있으면 `supabase start`로 띄운다(키가 나오는 표준 출력은 버린다). 스크립트가 띄운 스택은 끝날 때 `supabase stop`으로 내린다.
 2. `supabase db reset`으로 migrations만 남긴다. **스택의 데이터가 지워진다.** `E2E_RESET=0`이면 건너뛴다(`scripts/supabase_photo_upgrade_e2e.py --app`이 업그레이드한 스택을 그대로 쓸 때).
-3. 스택 주소와 공개 anon 키를 환경 변수로만 빌드에 넘기고(`127.0.0.1` → `10.0.2.2`), Gradle 관리 에뮬레이터 `api34`에서 계측 테스트를 돌린다. 저장소에는 아무것도 쓰지 않는다.
+3. 스택 주소와 공개 anon 키를 환경 변수로만 빌드에 넘기고(`127.0.0.1` → `10.0.2.2`), Gradle 관리 에뮬레이터 `api34`에서 계측 테스트를 돌린다. 기본으로 꺼져 있는 이메일 가입도 이 빌드에서만 켠다(`LEAFDAM_EMAIL_SIGN_UP=true`, [auth-client.md](auth-client.md)). `AuthLocalSupabaseTest`가 화면에서 이메일로 가입하기 때문이다. 저장소에는 아무것도 쓰지 않는다.
 4. JUnit XML을 python3로 XML 파싱해(줄 배치·CDATA와 무관) 테스트 하나씩 아래 표를 출력한다. 클래스는 소스의 `@Test` 목록 전체를, `Class#method`는 그 테스트 하나를 기대한다. 실패, 건너뜀, 돌지 않은 테스트, 소스에 없는 테스트가 하나라도 있으면 exit 1이다(줄마다 `실행/기대` 수, 예: `AccountSwitchTest: missing (1/4)`). XML이 아니거나, 테스트 케이스 밖의 결과 요소·모르는 결과 요소가 있거나, 스위트의 개수 속성이 테스트 케이스와 다르면 `report rejected: …`로 exit 1이다.
 5. 러너 인자는 스크립트만 정한다. `E2E_ARGS`는 테스트가 읽는 인자만 받고 `log`, `class`, `size` 같은 러너 인자는 실행 전에 거부한다(exit 1). 러너의 `log=true`는 본문을 돌리지 않고 모든 테스트를 통과로 보고하므로, 명령줄 끝에 `log=false`를 둬 `gradle.properties`나 `ORG_GRADLE_PROJECT_` 값으로도 켜지지 않게 한다. 테스트 이름 인자는 `Class` 또는 `Class#method` 형식만 받는다.
 

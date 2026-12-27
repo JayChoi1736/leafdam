@@ -12,13 +12,24 @@ import androidx.credentials.exceptions.GetCredentialUnknownException
 import androidx.credentials.exceptions.NoCredentialException
 import androidx.test.platform.app.InstrumentationRegistry
 import app.leafdam.auth.GoogleIdResult
-import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+
+/** A token shaped like Google's (the library decodes its payload); the signature is fake. */
+internal fun fakeGoogleIdToken(clientId: String, nonce: String): String {
+    fun part(json: String) = Base64.encodeToString(json.toByteArray(), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+    val payload = """{"iss":"https://accounts.google.com","aud":"$clientId","sub":"1098","email":"plant.lover@gmail.com","nonce":"$nonce"}"""
+    return part("""{"alg":"RS256","typ":"JWT"}""") + "." + part(payload) + ".c2lnbmF0dXJl"
+}
+
+internal fun googleAnswer(idToken: String, type: String = GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_SIWG_CREDENTIAL) = GetCredentialResponse(
+    CustomCredential(type, GoogleIdTokenCredential.Builder().setId("plant.lover@gmail.com").setIdToken(idToken).build().data),
+)
 
 /**
  * The Credential Manager path of Google sign-in with a fake Credential Manager: no Google client or
@@ -28,37 +39,31 @@ class GoogleCredentialsTest {
     private val context: Context = InstrumentationRegistry.getInstrumentation().targetContext
     private val clientId = "1234-test.apps.googleusercontent.com"
 
-    /** A token shaped like Google's (the library decodes its payload); the signature is fake. */
-    private fun idToken(nonce: String): String {
-        fun part(json: String) = Base64.encodeToString(json.toByteArray(), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
-        val payload = """{"iss":"https://accounts.google.com","aud":"$clientId","sub":"1098","email":"plant.lover@gmail.com","nonce":"$nonce"}"""
-        return part("""{"alg":"RS256","typ":"JWT"}""") + "." + part(payload) + ".c2lnbmF0dXJl"
-    }
-
-    private fun googleCredential(idToken: String) = CustomCredential(
-        GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL,
-        GoogleIdTokenCredential.Builder().setId("plant.lover@gmail.com").setIdToken(idToken).build().data,
-    )
-
     private fun google(answer: (GetCredentialRequest) -> GetCredentialResponse) =
         GoogleCredentials(context, clientId, getCredential = { _, request -> answer(request) }, newNonce = { "raw-nonce-1" })
 
     @Test
     fun asksForAnIdTokenForTheWebClientWithTheHashedNonce() = runBlocking {
         var asked: GetCredentialRequest? = null
-        val token = idToken(sha256Hex("raw-nonce-1"))
-        val result = google { request ->
+        val token = fakeGoogleIdToken(clientId, sha256Hex("raw-nonce-1"))
+        google { request ->
             asked = request
-            GetCredentialResponse(googleCredential(token))
+            googleAnswer(token)
         }.request()
 
-        val answer = result as GoogleIdResult.Token
-        assertEquals(token, answer.idToken)
-        assertEquals("raw-nonce-1", answer.rawNonce)
-        val option = asked!!.credentialOptions.single() as GetGoogleIdOption
+        val option = asked!!.credentialOptions.single() as GetSignInWithGoogleOption
         assertEquals(clientId, option.serverClientId)
         assertEquals(sha256Hex("raw-nonce-1"), option.nonce)
-        assertEquals(false, option.filterByAuthorizedAccounts)
+    }
+
+    @Test
+    fun readsTheTokenFromEitherKindOfGoogleCredential() = runBlocking {
+        val token = fakeGoogleIdToken(clientId, sha256Hex("raw-nonce-1"))
+        for (type in listOf(GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL, GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_SIWG_CREDENTIAL)) {
+            val answer = google { googleAnswer(token, type) }.request() as GoogleIdResult.Token
+            assertEquals(type, token, answer.idToken)
+            assertEquals(type, "raw-nonce-1", answer.rawNonce)
+        }
     }
 
     @Test
@@ -69,7 +74,7 @@ class GoogleCredentialsTest {
         assertSame(GoogleIdResult.Failed, google { GetCredentialResponse(PasswordCredential("a", "b")) }.request())
         assertSame(
             GoogleIdResult.Failed,
-            google { GetCredentialResponse(CustomCredential(GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL, Bundle())) }.request(),
+            google { GetCredentialResponse(CustomCredential(GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_SIWG_CREDENTIAL, Bundle())) }.request(),
         )
     }
 
