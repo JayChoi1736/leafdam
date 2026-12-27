@@ -38,6 +38,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import app.leafdam.data.LEAFDAM_DATABASE_FILE
+import app.leafdam.data.MAX_GROWTH_PHOTO_BYTES
+import app.leafdam.data.PhotoPick
 import app.leafdam.ui.ERROR_BLANK_NAME
 import app.leafdam.ui.ERROR_GROWTH_EMPTY
 import app.leafdam.ui.ERROR_INTERVAL
@@ -49,7 +51,10 @@ import app.leafdam.ui.MESSAGE_PLANT_ADDED
 import app.leafdam.ui.MESSAGE_PLANT_ADDED_WITHOUT_PHOTO
 import app.leafdam.ui.MESSAGE_SAVE_FAILED
 import app.leafdam.ui.PLANT_DELETE_LOSS_HERE
+import app.leafdam.ui.firstPhotoMessage
+import app.leafdam.ui.pickMessage
 import app.leafdam.ui.plantDeleteQuestion
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -58,6 +63,7 @@ import kotlin.time.Instant
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Rule
@@ -506,15 +512,19 @@ class MainActivityTest {
         File(context.cacheDir, "growth-photo-staging").deleteRecursively()
     }
 
-    private fun insertImage(): Uri {
+    private fun picture(color: Int, format: Bitmap.CompressFormat = Bitmap.CompressFormat.PNG): ByteArray {
+        val bitmap = Bitmap.createBitmap(64, 48, Bitmap.Config.ARGB_8888).apply { eraseColor(color) }
+        return ByteArrayOutputStream().also { bitmap.compress(format, 100, it) }.toByteArray()
+    }
+
+    private fun insertImage(bytes: ByteArray = picture(android.graphics.Color.GREEN)): Uri {
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, "leafdam-ui-${System.nanoTime()}.png")
             put(MediaStore.Images.Media.MIME_TYPE, "image/png")
         }
         val uri = checkNotNull(context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values))
         insertedImages += uri
-        val bitmap = Bitmap.createBitmap(64, 48, Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.GREEN) }
-        checkNotNull(context.contentResolver.openOutputStream(uri)).use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        checkNotNull(context.contentResolver.openOutputStream(uri)).use { it.write(bytes) }
         return uri
     }
 
@@ -618,6 +628,122 @@ class MainActivityTest {
         compose.node("growth-0").assertTextContains("새 잎 2장").assertTextContains(MESSAGE_PHOTO_MISSING)
         compose.openHistory()
         compose.node("history-0").assertTextEquals("1월 12일 (화)", "물 줌", "다음 물주기는 1월 15일 (금)")
+    }
+
+    /** Picks [bytes] on the open form and waits until the form has its copy. */
+    private fun attach(bytes: ByteArray) {
+        answerPicked(insertImage(bytes))
+        pickPhoto()
+        compose.waitUntil("the copy of the picked photo", 10_000) { stagedPhotoFiles().singleOrNull()?.readBytes().contentEquals(bytes) }
+        compose.awaitText("pick-photo", "사진 바꾸기")
+        compose.awaitTag("form-photo")
+    }
+
+    /** Comes back from the picker in every way that attaches no photo. Each time the form says [why] and [asBefore] holds. */
+    private fun pickWithoutSuccess(why: (PhotoPick) -> String?, asBefore: () -> Unit) {
+        val cutOff = picture(android.graphics.Color.RED, Bitmap.CompressFormat.JPEG).let { it.copyOf(it.size * 9 / 10) }
+        val ways = listOf(
+            null to null, // canceled
+            PhotoPick.Denied to Uri.parse("content://com.android.contacts/contacts/1/photo"),
+            PhotoPick.TooLarge to insertImage(ByteArray(MAX_GROWTH_PHOTO_BYTES.toInt() + 1)),
+            PhotoPick.Unreadable to insertImage("not an image".toByteArray()),
+            PhotoPick.Unreadable to insertImage(cutOff),
+        )
+        for ((refusal, uri) in ways) {
+            if (uri == null) answerCanceled() else answerPicked(uri)
+            val launches = picker.launches.get()
+            pickPhoto()
+            compose.waitUntil("the picker's answer", 5_000) { picker.launches.get() == launches + 1 }
+            if (refusal == null) compose.waitForIdle() else compose.awaitText("photo-message", why(refusal)!!)
+            compose.waitUntil("the copying to end", 20_000) { compose.textsOf("pick-photo").none { it == "가져오는 중" } }
+            if (refusal == null) compose.onNodeWithTag("photo-message").assertDoesNotExist()
+            asBefore()
+        }
+    }
+
+    @Test
+    fun aSavedPhotoStaysWhenItsReplacementCannotBeUsedAndGoesWhenItCan() {
+        val green = picture(android.graphics.Color.GREEN)
+        launch()
+        compose.addPlant("몬스테라")
+        compose.openPlant(1)
+        compose.tap("add-growth")
+        compose.type("growth-memo", "새 잎")
+        attach(green)
+        compose.tap("save")
+        compose.awaitTag("growth-photo-0")
+        val saved = keptPhotoFiles().single()
+
+        fun assertSavedPhoto() {
+            assertEquals(listOf(saved), keptPhotoFiles())
+            assertArrayEquals(green, saved.readBytes())
+            assertEquals(1, rowsIn("growth_photos WHERE id = '${saved.name}'"))
+            assertEquals(emptyList<File>(), stagedPhotoFiles())
+        }
+        compose.tap("growth-0")
+        compose.type("growth-memo", "새 잎 2장")
+        pickWithoutSuccess(::pickMessage) {
+            compose.awaitTag("form-photo")
+            compose.node("growth-memo").assertTextEquals("새 잎 2장")
+            assertSavedPhoto()
+        }
+        compose.tap("save")
+        compose.awaitText("growth-0", "새 잎 2장")
+        compose.awaitTag("growth-photo-0")
+        assertSavedPhoto()
+
+        val blue = picture(android.graphics.Color.BLUE)
+        compose.tap("growth-0")
+        attach(blue)
+        compose.tap("save")
+        compose.awaitTag("growth-photo-0")
+        assertArrayEquals(blue, keptPhotoFiles().single().readBytes())
+        assertEquals(listOf(1, 0), listOf(rowsIn("growth_photos"), rowsIn("growth_photos WHERE id = '${saved.name}'")))
+    }
+
+    @Test
+    fun theFirstPhotoOfANewPlantStaysWhenItsReplacementCannotBeUsed() {
+        val green = picture(android.graphics.Color.GREEN)
+        launch()
+        compose.startPlant("몬스테라")
+        for (step in 2..3) compose.goToStep(step)
+        attach(green)
+        val picked = stagedPhotoFiles().single()
+        pickWithoutSuccess(::firstPhotoMessage) {
+            compose.awaitTag("form-photo")
+            assertEquals(listOf(picked), stagedPhotoFiles())
+        }
+        compose.goToStep(4)
+        compose.tap("save-without-schedule")
+        compose.awaitTag("growth-photo-0")
+        assertEquals(picked.name, keptPhotoFiles().single().name)
+        assertArrayEquals(green, keptPhotoFiles().single().readBytes())
+    }
+
+    @Test
+    fun aFormWithoutAPhotoStaysWithoutOneAfterAPickThatCannotBeUsed() {
+        launch()
+        compose.startPlant("몬스테라")
+        for (step in 2..3) compose.goToStep(step)
+        pickWithoutSuccess(::firstPhotoMessage) {
+            compose.awaitText("pick-photo", "사진 고르기")
+            assertEquals(emptyList<File>(), stagedPhotoFiles())
+        }
+        compose.goToStep(4)
+        compose.tap("save-without-schedule")
+        compose.node("growth-empty").assertIsDisplayed()
+
+        compose.tap("add-growth")
+        compose.type("growth-memo", "새 잎")
+        pickWithoutSuccess(::pickMessage) {
+            compose.awaitTag("growth-no-photo")
+            compose.node("growth-memo").assertTextEquals("새 잎")
+            assertEquals(emptyList<File>(), stagedPhotoFiles())
+        }
+        compose.tap("save")
+        compose.awaitText("growth-0", "새 잎")
+        assertEquals(listOf(1, 0), listOf(rowsIn("growth_records"), rowsIn("growth_photos")))
+        assertEquals(emptyList<File>(), keptPhotoFiles())
     }
 
     @Test

@@ -11,7 +11,7 @@ sealed interface PhotoPick {
     /** The app may not read the picked item (access revoked or never granted). */
     data object Denied : PhotoPick
 
-    /** The item is gone, empty or could not be read. */
+    /** The item is gone, could not be read or is not a whole picture. */
     data object Unreadable : PhotoPick
 
     /** Bigger than the copy limit. */
@@ -50,7 +50,7 @@ interface GrowthPhotos : PhotoFiles {
     @Composable
     fun rememberPicker(onPicked: (String?) -> Unit): () -> Unit
 
-    /** Copies [sourceUri] into staging as photo [photoId]. Never throws for an unreadable source. */
+    /** Copies [sourceUri] into staging as photo [photoId], if it is a photo that can be shown. Never throws for an unreadable source. */
     suspend fun stage(sourceUri: String, photoId: String, nowMillis: Long): PhotoPick
 
     /** Moves staged [photoId] into kept files. True when the kept file exists afterwards; safe to repeat. */
