@@ -503,20 +503,17 @@ class AccountSwitchTest {
         assertEquals("raw-nonce-1", sent.getString("nonce"))
 
         compose.openAccount()
-        compose.openWithdrawal()
-        compose.awaitTag("withdraw-google")
-        compose.tap("withdraw-cancel")
         compose.awaitTag("sign-out")
-
         runBlocking { LeafdamEnvironment.accounts(context)!!.sessionRefused() }
         compose.awaitTag("reauth-message")
-        compose.awaitTag("account-password")
+        compose.awaitAboveKeyboard(scenario!!, "account-password", "google-sign-in")
         compose.tap("google-sign-in")
         compose.awaitSignedIn(EMAIL_A)
         assertEquals(2, idTokenSignInBodies.size)
 
         compose.openAccount()
         compose.openWithdrawal()
+        compose.awaitAboveKeyboard(scenario!!, "withdraw-password", "withdraw-google")
         compose.tap("withdraw-google")
         compose.awaitText("account-deleted", MESSAGE_DELETED)
         assertEquals(3, idTokenSignInBodies.size)
