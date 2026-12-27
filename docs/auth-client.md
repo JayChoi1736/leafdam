@@ -60,7 +60,7 @@
 
 ## Google 로그인
 
-`androidApp/.../GoogleCredentials.kt`가 Credential Manager로 Google ID 토큰을 받는다. 버튼을 눌렀을 때만 요청하는 "Sign in with Google" 버튼 흐름(`GetSignInWithGoogleOption`)을 쓴다. 바텀 시트(`GetGoogleIdOption`)는 기기에 Google 계정이 없으면 뜨지 않고, 버튼 흐름은 그때 계정을 추가하게 해 준다([Google 안내](https://developer.android.com/identity/sign-in/credential-manager-siwg), 2026-12-27 확인). Google이 유일한 가입 방법이라 버튼 흐름으로 바꿨다.
+`androidApp/.../GoogleCredentials.kt`가 Credential Manager로 Google ID 토큰을 받는다. 버튼을 눌렀을 때만 요청하는 "Sign in with Google" 버튼 흐름(`GetSignInWithGoogleOption`)을 쓴다. 바텀 시트(`GetGoogleIdOption`)는 기기에 Google 계정이 없으면 뜨지 않고, 버튼 흐름은 그때 계정을 추가하게 해 준다([Google 안내](https://developer.android.com/identity/sign-in/credential-manager-siwg), 2026-12-27 확인). Google이 유일한 가입 방법이라 버튼 흐름으로 바꿨다. Google Play가 있는 API 36 에뮬레이터에서 Google 계정 없이, 자리만 채운 클라이언트 ID로 두 방식을 눌러 봤다(2026-12-27). 바텀 시트는 Google 화면 없이 "계정 없음"으로 끝났다. 버튼 흐름은 Google의 계정 추가 화면을 열었고, 거기서 뒤로 가면 취소 안내가 나왔다.
 
 1. 요청마다 32바이트 난수 nonce를 만들고, 그 SHA-256(hex)을 `GetSignInWithGoogleOption`에 넣는다. 대상(audience)은 설정한 웹 클라이언트 ID다.
 2. 받은 ID 토큰과 원래 nonce를 Supabase `token?grant_type=id_token`(provider `google`)으로 보낸다. 서버가 토큰의 `nonce`와 해시를 맞춰 본다. 라이브러리가 정한 두 자격 증명 타입(`TYPE_GOOGLE_ID_TOKEN_CREDENTIAL`, `TYPE_GOOGLE_ID_TOKEN_SIWG_CREDENTIAL`)을 모두 받는다.

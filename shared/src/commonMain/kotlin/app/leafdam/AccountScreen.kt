@@ -428,7 +428,7 @@ private fun SignInPage(
         when {
             expired != null -> Lead(TITLE_REAUTH, reauthMessage(expired), supportingTag = "reauth-message", email = expired.email)
             signingUp -> Lead("계정을 만들어요", "식물 기록을 다른 기기에서도 이어서 보세요.")
-            fromStart && !emailSignUp -> Lead("이메일로 로그인", "이미 만든 이메일 계정으로 로그인해요. 새 계정은 Google 계정으로 만들어요.")
+            fromStart && !emailSignUp -> Lead("반가워요", "이미 만든 이메일 계정으로 로그인해요. 새 계정은 Google 계정으로 만들어요.")
             else -> Lead("반가워요", "식물 기록을 다른 기기에서도 이어서 보세요.")
         }
         if (expired == null && emailSignUp) {
