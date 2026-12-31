@@ -160,12 +160,27 @@ internal fun Hairline(modifier: Modifier = Modifier) {
     Box(modifier.fillMaxWidth().height(Dimens.hairline).background(MaterialTheme.colorScheme.outlineVariant))
 }
 
-/** The largest text of a screen: what it is about, the account [email] if it is about one, and one quiet line under it. */
+/**
+ * The largest text of a screen: what it is about, the account [email] if it is about one, and one
+ * quiet line under it. [wholeEmail] when the user must be able to tell the account for certain: a
+ * long address then goes on over more lines. [news]: it changes while the page is open and is read out.
+ */
 @Composable
-internal fun Lead(title: String, supporting: String? = null, titleTag: String = "", supportingTag: String = "", email: String? = null) {
+internal fun Lead(
+    title: String,
+    supporting: String? = null,
+    titleTag: String = "",
+    supportingTag: String = "",
+    email: String? = null,
+    wholeEmail: Boolean = false,
+    news: Boolean = false,
+) {
     Column(Modifier.fillMaxWidth().padding(bottom = Spacing.xs), Arrangement.spacedBy(Spacing.xs)) {
-        AppText(title, Modifier.tagged(titleTag), TextRole.Headline)
-        if (email != null) EmailText(email, Modifier.tagged("$supportingTag-email"), TextRole.Strong)
+        AppText(title, (if (news) Modifier.announcedInPlace(title) else Modifier).tagged(titleTag), TextRole.Headline)
+        if (email != null) {
+            val emailTag = Modifier.tagged("$supportingTag-email")
+            if (wholeEmail) AppText(email, emailTag, TextRole.Strong) else EmailText(email, emailTag, TextRole.Strong)
+        }
         if (supporting != null) AppText(supporting, Modifier.tagged(supportingTag), TextRole.Supporting)
     }
 }

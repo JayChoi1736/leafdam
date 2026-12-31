@@ -44,7 +44,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import org.jetbrains.compose.resources.DrawableResource
 
-internal enum class ButtonStyle { Filled, Outlined, Text, Destructive }
+/** [DestructiveFilled] is the main button of a page whose one purpose is something that cannot be undone. */
+internal enum class ButtonStyle { Filled, Outlined, Text, Destructive, DestructiveFilled }
 
 /** From the edge of a button that stands alone to its words. */
 internal val ButtonInset = 14.dp
@@ -62,6 +63,7 @@ private fun buttonLook(style: ButtonStyle, enabled: Boolean): ButtonLook {
             ButtonStyle.Outlined -> ButtonLook(colors.surface, colors.onPrimaryContainer, colors.outline)
             ButtonStyle.Text -> ButtonLook(Color.Transparent, colors.onPrimaryContainer, null)
             ButtonStyle.Destructive -> ButtonLook(colors.surface, colors.error, colors.error)
+            ButtonStyle.DestructiveFilled -> ButtonLook(colors.error, colors.surface, null)
         }
     }
 }

@@ -299,6 +299,7 @@ class SettingsPagesScreenTest {
         compose.tap("open-licenses")
         val words = mapOf(
             "license-ofl" to "SIL OPEN FONT LICENSE",
+            "license-ofl_google" to "SIL OPEN FONT LICENSE",
             "license-apache" to "END OF TERMS AND CONDITIONS",
             "license-mit" to "THE SOFTWARE IS PROVIDED \"AS IS\"",
             "license-sqlite" to "dedicated to the public domain",

@@ -48,6 +48,7 @@ internal fun AboutScreen(version: String, navigator: ScreenNavigator) = ScreenSc
 /** A licence, what in the app is under it, and its text in composeResources/files. */
 private enum class License(val title: String, val covers: String, val file: String) {
     OFL("SIL Open Font License 1.1", "Noto Sans KR", "NotoSansKR-OFL.txt"),
+    OFL_GOOGLE("SIL Open Font License 1.1", "Google Sans", "GoogleSans-OFL.txt"),
     APACHE(
         "Apache License 2.0",
         "Kotlin, kotlinx, AndroidX, Jetpack Compose, Compose Multiplatform, Ktor, OkHttp, Okio, Kermit, Multiplatform Settings, " +

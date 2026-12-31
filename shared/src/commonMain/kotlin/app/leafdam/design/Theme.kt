@@ -265,6 +265,9 @@ private fun typography(family: FontFamily): Typography {
 
 internal val LocalSupportingColor = staticCompositionLocalOf { Color.Unspecified }
 
+/** Whether the dark theme is on, for what does not take its colors from the theme. */
+internal val LocalDarkTheme = staticCompositionLocalOf { false }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LeafdamTheme(dark: Boolean, content: @Composable () -> Unit) {
@@ -277,6 +280,7 @@ fun LeafdamTheme(dark: Boolean, content: @Composable () -> Unit) {
         CompositionLocalProvider(
             LocalContentColor provides colors.onSurface,
             LocalSupportingColor provides colors.onSurfaceVariant,
+            LocalDarkTheme provides dark,
             LocalRippleConfiguration provides RippleConfiguration(
                 rippleAlpha = RippleAlpha(draggedAlpha = pressed, focusedAlpha = pressed, hoveredAlpha = pressed / 2, pressedAlpha = pressed),
             ),
