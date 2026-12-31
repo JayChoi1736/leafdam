@@ -21,6 +21,7 @@ import app.leafdam.design.ButtonStyle
 import app.leafdam.design.Motion
 import app.leafdam.design.WhileOnTop
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
@@ -35,13 +36,14 @@ internal class Requests(private val scope: CoroutineScope, private val underWay:
     var interrupted by mutableStateOf(underWay.value)
         private set
     val busy: Boolean get() = running != null
+    private var job: Job? = null
 
     fun run(tag: String, block: suspend () -> Unit) {
         if (busy) return
         running = tag
         underWay.value = tag
         interrupted = null
-        scope.launch {
+        job = scope.launch {
             try {
                 block()
             } finally {
@@ -49,6 +51,11 @@ internal class Requests(private val scope: CoroutineScope, private val underWay:
                 underWay.value = null
             }
         }
+    }
+
+    /** Ends the request under way; it gives no answer. */
+    fun stop() {
+        job?.cancel()
     }
 
     /** The user was told about the [interrupted] request, or its answer no longer matters. */

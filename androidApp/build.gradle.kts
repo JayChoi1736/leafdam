@@ -74,6 +74,8 @@ android {
             quoted(serverSetting("leafdam.google.webClientId", "LEAFDAM_GOOGLE_WEB_CLIENT_ID")),
         )
         buildConfigField("boolean", "EMAIL_SIGN_UP", serverSwitch("leafdam.emailSignUp", "LEAFDAM_EMAIL_SIGN_UP").toString())
+        // Stays empty until asking for a withdrawal by mail is approved (docs/withdrawal.md).
+        buildConfigField("String", "WITHDRAWAL_PAGE_URL", quoted(serverSetting("leafdam.withdrawalPageUrl", "LEAFDAM_WITHDRAWAL_PAGE_URL")))
     }
 
     buildFeatures {

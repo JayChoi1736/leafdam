@@ -62,7 +62,13 @@ object LeafdamEnvironment {
     /** Account server from the build's local settings (docs/auth-client.md). Tests point it elsewhere. */
     @Volatile
     var serverConfig: ServerConfig =
-        ServerConfig(BuildConfig.SUPABASE_URL, BuildConfig.SUPABASE_ANON_KEY, BuildConfig.GOOGLE_WEB_CLIENT_ID, BuildConfig.EMAIL_SIGN_UP)
+        ServerConfig(
+            BuildConfig.SUPABASE_URL,
+            BuildConfig.SUPABASE_ANON_KEY,
+            BuildConfig.GOOGLE_WEB_CLIENT_ID,
+            BuildConfig.EMAIL_SIGN_UP,
+            BuildConfig.WITHDRAWAL_PAGE_URL,
+        )
 
     /** Builds the Google sign-in for an activity; tests swap in a fake Credential Manager. */
     @Volatile

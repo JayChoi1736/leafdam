@@ -15,9 +15,13 @@ const val NO_EMAIL = "이메일 없는 계정"
 fun signInEntry(canJoin: Boolean) = if (canJoin) "로그인 또는 가입" else "로그인"
 
 const val GOOGLE_CONTINUE = "Google 계정으로 계속하기"
+const val GOOGLE_SIGN_IN = "Google 계정으로 로그인"
+const val GOOGLE_CHECKING = "Google 계정 확인 중"
 
 /** Every failure says local records are untouched (I-5): sign-in never deletes them. */
 const val KEPT_LOCAL = "이 기기의 기록은 그대로예요."
+
+const val GOOGLE_INTERRUPTED = "Google 로그인이 중단됐어요. 다시 시도해 주세요. $KEPT_LOCAL"
 
 /** After sign-out the account's records are hidden, not deleted (CF-5, docs/account-partition.md). */
 const val TITLE_SIGNED_OUT = "로그아웃했어요"
@@ -97,18 +101,6 @@ const val WITHDRAW_WARNING =
     "탈퇴하면 이 계정의 식물, 물주기·비료·분갈이 일정과 기록, 성장 기록과 사진이 서버와 이 기기에서 바로 지워져요. " +
         "다른 기기에서 아직 보내지 않은 기록도 서버에 올라가지 않고 지워져요. 되돌릴 수 없어요."
 
-const val WITHDRAW_REAUTH = "인터넷에 연결한 뒤 비밀번호를 다시 입력해 주세요."
-const val WITHDRAW_REAUTH_GOOGLE =
-    "인터넷에 연결한 뒤 비밀번호를 다시 입력해 주세요. Google로 로그인했다면 같은 Google 계정을 골라 주세요."
-
-/** Why "계정 탈퇴" did not go through; nothing was deleted, here or on the server. */
-fun withdrawProblemMessage(problem: AuthProblem): String = when (problem) {
-    AuthProblem.WrongCredentials -> "비밀번호가 맞지 않아 탈퇴하지 않았어요. 다시 입력해 주세요. $KEPT_LOCAL"
-    AuthProblem.OtherAccount -> "다른 계정이라 탈퇴하지 않았어요. 지금 로그인한 계정을 골라 주세요."
-    AuthProblem.Network -> "인터넷에 연결하지 못해 탈퇴하지 않았어요. 연결을 확인한 뒤 다시 시도해 주세요. $KEPT_LOCAL"
-    else -> authProblemMessage(problem, "탈퇴")
-}
-
 /** Under "백업 파일 저장" (docs/export-format.md): what goes into the file and that it goes nowhere else. */
 const val NOTE_EXPORT =
     "식물, 물주기·비료·분갈이 일정과 기록, 성장 기록과 사진을 파일 하나로 저장해요. 고른 위치에만 저장하고 다른 곳으로 보내지 않아요."
@@ -160,14 +152,14 @@ fun restoreResult(outcome: RestoreOutcome): BackupResult = when (outcome) {
     }
 }
 
-/** [action]: "로그인", "가입", "Google 로그인" or "탈퇴". */
+/** [action]: "로그인", "가입" or "탈퇴". */
 fun authProblemMessage(problem: AuthProblem, action: String): String = when (problem) {
     AuthProblem.WrongCredentials -> "이메일이나 비밀번호가 맞지 않아요. 다시 입력해 주세요. $KEPT_LOCAL"
     AuthProblem.EmailNotConfirmed -> "아직 이메일을 확인하지 않았어요. 받은 메일의 확인 링크를 누른 뒤 다시 로그인해 주세요."
     AuthProblem.AlreadyRegistered -> "이미 가입한 이메일이에요. 로그인해 주세요."
     AuthProblem.WeakPassword -> "더 길고 맞히기 어려운 비밀번호로 바꿔 주세요."
     AuthProblem.TooManyRequests -> "시도가 너무 많았어요. 잠시 뒤에 다시 해 주세요. $KEPT_LOCAL"
-    AuthProblem.Network -> "인터넷에 연결하지 못했어요. 연결을 확인한 뒤 다시 ${action}해 주세요. $KEPT_LOCAL"
+    AuthProblem.Network -> "인터넷에 연결하지 못했어요. 연결을 확인한 뒤 다시 시도해 주세요. $KEPT_LOCAL"
     AuthProblem.Server -> "지금은 ${action}할 수 없어요. 잠시 뒤에 다시 시도해 주세요. $KEPT_LOCAL"
     AuthProblem.OtherAccount -> "다른 계정이에요. 전에 쓰던 계정으로 다시 로그인해 주세요. $KEPT_LOCAL"
     AuthProblem.GoogleCanceled -> "Google 로그인을 취소했어요. $KEPT_LOCAL"

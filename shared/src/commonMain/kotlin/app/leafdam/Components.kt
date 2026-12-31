@@ -1,7 +1,7 @@
 package app.leafdam
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.ui.Modifier
 import app.leafdam.data.SyncState
 import app.leafdam.design.announced
@@ -26,10 +26,16 @@ internal fun StatusLine(text: String, tag: String, failed: Boolean, modifier: Mo
     AppText(text, announced.tagged(tag), if (failed) TextRole.Error else TextRole.Supporting)
 }
 
-/** What a tap had to say. The same words said again are a new answer; words kept over a rotation are not. */
-internal class Answer(val text: String, val isNew: Boolean = true) {
+/**
+ * What a tap had to say; not [failed] when the user stopped it themselves. The same words said again
+ * are a new answer; words kept over a rotation are not.
+ */
+internal class Answer(val text: String, val failed: Boolean = true, val isNew: Boolean = true) {
     companion object {
-        val Saver = Saver<Answer?, String>({ it?.text }, { Answer(it, isNew = false) })
+        val Saver = listSaver<Answer?, Any>(
+            save = { answer -> if (answer == null) emptyList() else listOf(answer.text, answer.failed) },
+            restore = { (text, failed) -> Answer(text as String, failed as Boolean, isNew = false) },
+        )
     }
 }
 
@@ -39,8 +45,8 @@ internal fun Modifier.showing(answer: Answer): Modifier = scrolledTo(answer.take
 
 /** [answer] to a button of the page. */
 @Composable
-internal fun AnswerNotice(answer: Answer, tag: String, failed: Boolean = true) =
-    Notice(answer.text, Res.drawable.leafdam_ic_info, Modifier.showing(answer), tag, problem = failed, news = true)
+internal fun AnswerNotice(answer: Answer, tag: String) =
+    Notice(answer.text, Res.drawable.leafdam_ic_info, Modifier.showing(answer), tag, problem = answer.failed, news = true)
 
 /** Why a button inside a card changed nothing. */
 @Composable

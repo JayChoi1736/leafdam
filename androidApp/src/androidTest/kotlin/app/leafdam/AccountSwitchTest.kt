@@ -31,7 +31,7 @@ import app.leafdam.ui.TITLE_SENT_AND_SIGNED_OUT
 import app.leafdam.ui.WITHDRAW_WARNING
 import app.leafdam.ui.unsentLeftMessage
 import app.leafdam.ui.unsentNotice
-import app.leafdam.ui.withdrawProblemMessage
+import app.leafdam.ui.KEPT_LOCAL
 import io.github.jan.supabase.auth.auth
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockRequestHandleScope
@@ -103,10 +103,10 @@ class AccountSwitchTest {
         }
     }
 
-    private fun jwt(userId: String): String {
+    private fun jwt(userId: String): String { // session_id as in every token of the real server
         val encoder = Base64.getUrlEncoder().withoutPadding()
         val header = encoder.encodeToString("""{"alg":"HS256","typ":"JWT"}""".toByteArray())
-        val payload = encoder.encodeToString("""{"sub":"$userId","role":"authenticated"}""".toByteArray())
+        val payload = encoder.encodeToString("""{"sub":"$userId","role":"authenticated","session_id":"$userId"}""".toByteArray())
         return "$header.$payload.c2ln"
     }
 
@@ -143,11 +143,11 @@ class AccountSwitchTest {
             )
             grant == "password" -> {
                 val email = Regex("\"email\":\"([^\"]+)\"").find(body)!!.groupValues[1]
-                session(mapOf(EMAIL_A to USER_A, EMAIL_B to USER_B).getValue(email), email)
+                session(mapOf(EMAIL_A to USER_A, EMAIL_B to USER_B).getValue(email), email, "email")
             }
             grant == "id_token" -> {
                 idTokenSignInBodies += body
-                session(USER_A, EMAIL_A)
+                session(USER_A, EMAIL_A, "google")
             }
             grant == "refresh_token" -> respond(
                 """{"code":400,"error_code":"refresh_token_not_found","msg":"Invalid Refresh Token"}""",
@@ -158,9 +158,10 @@ class AccountSwitchTest {
         }
     }
 
-    private fun MockRequestHandleScope.session(userId: String, email: String) = respond(
+    private fun MockRequestHandleScope.session(userId: String, email: String, provider: String) = respond(
         """{"access_token":"${jwt(userId)}","token_type":"bearer","expires_in":3600,"refresh_token":"refresh-$userId",""" +
-            """"user":{"id":"$userId","aud":"authenticated","role":"authenticated","email":"$email"}}""",
+            """"user":{"id":"$userId","aud":"authenticated","role":"authenticated","email":"$email","app_metadata":{"providers":["$provider"]},""" +
+            """"identities":[{"id":"1","identity_id":"1","user_id":"$userId","identity_data":{},"provider":"$provider"}]}}""",
         HttpStatusCode.OK,
         headersOf(HttpHeaders.ContentType, "application/json"),
     )
@@ -444,18 +445,18 @@ class AccountSwitchTest {
         compose.awaitGone("withdraw-warning")
         assertEquals("nothing goes without a yes", emptyList<String?>(), deletions.toList())
         compose.openWithdrawal()
-        compose.type("withdraw-password", WRONG_PASSWORD)
+        compose.type("account-password", WRONG_PASSWORD)
         compose.tap("withdraw-confirm")
-        compose.awaitText("withdraw-password-error", withdrawProblemMessage(AuthProblem.WrongCredentials))
+        compose.awaitText("account-password-error", "비밀번호가 맞지 않아 탈퇴하지 않았어요. 다시 입력해 주세요. $KEPT_LOCAL")
         assertEquals("nothing was asked to be deleted", emptyList<String?>(), deletions.toList())
-        compose.onNodeWithTag("account-email").assertTextEquals(EMAIL_A)
+        compose.onNodeWithTag("withdraw-reauth-email").assertTextEquals(EMAIL_A)
         compose.tap("withdraw-cancel")
         compose.awaitGone("withdraw-confirm")
         compose.awaitTag("sign-out")
         assertEquals(1, localRowsOf(context, USER_A).first)
 
         compose.openWithdrawal()
-        compose.type("withdraw-password", PASSWORD)
+        compose.type("account-password", PASSWORD)
         compose.tap("withdraw-confirm")
         compose.awaitText("account-deleted", MESSAGE_DELETED)
         compose.awaitText("account-deleted-email", EMAIL_A)
@@ -506,14 +507,16 @@ class AccountSwitchTest {
         compose.awaitTag("sign-out")
         runBlocking { LeafdamEnvironment.accounts(context)!!.sessionRefused() }
         compose.awaitTag("reauth-message")
-        compose.awaitAboveKeyboard(scenario!!, "account-password", "google-sign-in")
+        compose.awaitTag("google-sign-in")
+        assertFalse("an account that never had a password is not asked for one", compose.isShown("account-password"))
         compose.tap("google-sign-in")
         compose.awaitSignedIn(EMAIL_A)
         assertEquals(2, idTokenSignInBodies.size)
 
         compose.openAccount()
         compose.openWithdrawal()
-        compose.awaitAboveKeyboard(scenario!!, "withdraw-password", "withdraw-google")
+        compose.awaitTag("withdraw-google")
+        assertFalse(compose.isShown("account-password"))
         compose.tap("withdraw-google")
         compose.awaitText("account-deleted", MESSAGE_DELETED)
         assertEquals(3, idTokenSignInBodies.size)
@@ -530,28 +533,25 @@ class AccountSwitchTest {
         signIn(EMAIL_A)
         compose.openAccount()
         compose.openWithdrawal()
-        compose.node("withdraw-password").performClick()
-        compose.awaitAboveKeyboard(scenario!!, "withdraw-password", "withdraw-confirm")
-        compose.onNodeWithTag("withdraw-password").performTextInput("1234")
-        compose.onNodeWithTag("withdraw-password").performImeAction()
-        compose.awaitAboveKeyboard(scenario!!, "withdraw-password", "withdraw-password-error", "withdraw-confirm")
-        compose.onNodeWithTag("withdraw-password").performTextInput("5") // still too short
-        compose.onNodeWithTag("withdraw-password-error").assertTextEquals(ERROR_PASSWORD)
-        compose.onNodeWithTag("withdraw-password").performTextInput("6")
-        compose.onNodeWithTag("withdraw-password-error").assertDoesNotExist()
-
-        compose.type("withdraw-password", WRONG_PASSWORD)
-        compose.mainClock.autoAdvance = false // refused before the next frame, the field keeps the focus and the keyboard stays
+        compose.node("account-password").performClick()
+        compose.awaitAboveKeyboard(scenario!!, "account-password", "withdraw-cancel", "withdraw-confirm")
+        compose.onNodeWithTag("account-password").performTextInput("1234")
         compose.tap("withdraw-confirm")
-        Thread.sleep(1_000)
-        compose.mainClock.autoAdvance = true
-        compose.awaitText("withdraw-password-error", withdrawProblemMessage(AuthProblem.WrongCredentials))
-        compose.waitForIdle()
-        compose.awaitAboveKeyboard(scenario!!, "withdraw-password-error", "withdraw-confirm")
+        compose.awaitAboveKeyboard(scenario!!, "account-password", "account-password-error", "withdraw-confirm")
+        compose.onNodeWithTag("account-password").performTextInput("5") // still too short
+        compose.onNodeWithTag("account-password-error").assertTextEquals(ERROR_PASSWORD)
+        compose.onNodeWithTag("account-password").performTextInput("6")
+        compose.onNodeWithTag("account-password-error").assertDoesNotExist()
+
+        compose.type("account-password", WRONG_PASSWORD)
+        compose.tap("withdraw-confirm")
+        compose.awaitText("account-password-error", "비밀번호가 맞지 않아 탈퇴하지 않았어요. 다시 입력해 주세요. $KEPT_LOCAL")
+        compose.awaitWhole("account-password-error")
         assertEquals(emptyList<String?>(), deletions.toList())
 
-        compose.onNodeWithTag("withdraw-password").assertIsFocused().performTextInput("1")
-        compose.awaitAboveKeyboard(scenario!!, "withdraw-password", "withdraw-confirm")
+        compose.node("account-password").performClick() // the keyboard comes back only when asked for
+        compose.onNodeWithTag("account-password").assertIsFocused().performTextInput("1")
+        compose.awaitAboveKeyboard(scenario!!, "account-password", "withdraw-confirm")
         scenario!!.close()
     }
 
@@ -581,7 +581,7 @@ class AccountSwitchTest {
             assertFalse("storage refuses to delete files in the folder", File(kept, "p-a").delete())
             compose.openAccount()
             compose.openWithdrawal()
-            compose.type("withdraw-password", PASSWORD)
+            compose.type("account-password", PASSWORD)
             compose.tap("withdraw-confirm")
             compose.awaitText("account-deleted", MESSAGE_DELETED)
             compose.tap("deleted-ack")

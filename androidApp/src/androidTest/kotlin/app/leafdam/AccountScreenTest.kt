@@ -285,7 +285,7 @@ class AccountScreenTest {
         for ((problem, credential) in outcomes) {
             answer = credential
             compose.tap("google-sign-in")
-            val message = authProblemMessage(problem, "Google 로그인")
+            val message = authProblemMessage(problem, "로그인")
             compose.awaitText("account-message", message)
             assertEquals(listOf(message), compose.textsOf("account-message"))
         }

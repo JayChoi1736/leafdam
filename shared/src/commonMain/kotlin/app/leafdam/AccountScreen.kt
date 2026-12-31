@@ -1,5 +1,7 @@
 package app.leafdam
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -16,8 +18,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import app.leafdam.auth.AccountState
 import app.leafdam.auth.Accounts
 import app.leafdam.auth.AuthOutcome
+import app.leafdam.auth.AuthProblem
 import app.leafdam.auth.GoogleIdTokens
 import app.leafdam.auth.ReauthAccount
+import app.leafdam.auth.SignInWay
+import app.leafdam.auth.Withdrawal
 import app.leafdam.data.AccountPartitions
 import app.leafdam.data.Partition
 import app.leafdam.data.SyncStatuses
@@ -27,6 +32,7 @@ import app.leafdam.design.AppCard
 import app.leafdam.design.AppText
 import app.leafdam.design.BackHandler
 import app.leafdam.design.Badge
+import app.leafdam.design.BarStatus
 import app.leafdam.design.ButtonStyle
 import app.leafdam.design.Choice
 import app.leafdam.design.ConfirmDialog
@@ -34,6 +40,7 @@ import app.leafdam.design.DialogAction
 import app.leafdam.design.EmailText
 import app.leafdam.design.EmptyState
 import app.leafdam.design.FocusOnOpen
+import app.leafdam.design.GoogleButton
 import app.leafdam.design.Hairline
 import app.leafdam.design.LabeledField
 import app.leafdam.design.Lead
@@ -44,6 +51,7 @@ import app.leafdam.design.MenuRow
 import app.leafdam.design.Notice
 import app.leafdam.design.ScreenScaffold
 import app.leafdam.design.SegmentedChoice
+import app.leafdam.design.Spacing
 import app.leafdam.design.TextRole
 import app.leafdam.design.TurningMark
 import app.leafdam.design.leaveGuard
@@ -55,7 +63,10 @@ import app.leafdam.resources.leafdam_ic_offline
 import app.leafdam.resources.leafdam_ic_sign_out
 import app.leafdam.resources.leafdam_scene_all_done
 import app.leafdam.resources.leafdam_scene_problem
+import app.leafdam.ui.GOOGLE_CHECKING
 import app.leafdam.ui.GOOGLE_CONTINUE
+import app.leafdam.ui.GOOGLE_INTERRUPTED
+import app.leafdam.ui.GOOGLE_SIGN_IN
 import app.leafdam.ui.MESSAGE_ACCOUNT_OFFLINE
 import app.leafdam.ui.MESSAGE_CONFIRMATION_SENT
 import app.leafdam.ui.MESSAGE_DELETED
@@ -65,20 +76,17 @@ import app.leafdam.ui.NOTE_CONTINUE_SIGNED_OUT
 import app.leafdam.ui.NOTE_SIGN_OUT_ANYWAY
 import app.leafdam.ui.NOTE_UNSENT_STAYS
 import app.leafdam.ui.NO_EMAIL
+import app.leafdam.ui.REAUTH_WORDS
 import app.leafdam.ui.TITLE_CONFIRMATION_SENT
 import app.leafdam.ui.TITLE_DELETED
-import app.leafdam.ui.TITLE_REAUTH
 import app.leafdam.ui.TITLE_SENT_AND_SIGNED_OUT
 import app.leafdam.ui.TITLE_SIGNED_OUT
-import app.leafdam.ui.WITHDRAW_QUESTION
-import app.leafdam.ui.WITHDRAW_WARNING
 import app.leafdam.ui.authProblemMessage
 import app.leafdam.ui.conflictsLeftMessage
 import app.leafdam.ui.emailProblem
 import app.leafdam.ui.interruptedMessage
 import app.leafdam.ui.parseCredentials
 import app.leafdam.ui.passwordProblem
-import app.leafdam.ui.reauthMessage
 import app.leafdam.ui.signInEntry
 import app.leafdam.ui.unsentLeftMessage
 import app.leafdam.ui.unsentNotice
@@ -122,12 +130,14 @@ suspend fun followAccounts(
 private sealed interface AccountPage {
     data object Loading : AccountPage
 
-    data class SignedIn(val account: AccountState.SignedIn) : AccountPage
+    data class SignedIn(val account: AccountState.SignedIn, val withdrawing: Boolean) : AccountPage
 
     data object Start : AccountPage
 
-    /** The email form. [expired] is the account whose session ended; only that one may sign in then. */
-    data class SignIn(val expired: ReauthAccount?) : AccountPage
+    data object EmailForm : AccountPage
+
+    /** The session of [account] ended; only that account may sign in now. [withdrawing]: whether it was deleted is not known. */
+    data class Reauth(val account: ReauthAccount, val withdrawing: Boolean) : AccountPage
 
     data class MailSent(val email: String) : AccountPage
 
@@ -137,6 +147,8 @@ private sealed interface AccountPage {
 }
 
 private enum class SignInMode { SIGN_IN, SIGN_UP }
+
+private const val GOOGLE = "google-sign-in"
 
 /**
  * Google sign-in when [google] is set, email sign-in, email sign-up when the build turns it on,
@@ -182,23 +194,26 @@ internal fun AccountScreen(
     var emailForm by rememberSaveable { mutableStateOf(false) }
     val googleEnabled = google != null && accounts.config.googleEnabled
     val emailSignUp = accounts.config.emailSignUp
-    val expired = (state as? AccountState.ReauthRequired)?.account
-    LaunchedEffect(expired) {
-        if (expired?.email != null) email = expired.email
-    }
+    val withdrawals by accounts.withdrawals.collectAsState()
 
-    fun authenticate(tag: String, action: String, call: suspend () -> AuthOutcome) = requests.run(tag) {
-        answer = null
-        when (val outcome = call()) {
+    /** Goes on from what the server said; what is left to say is the problem. */
+    fun settle(outcome: AuthOutcome): AuthProblem? {
+        when (outcome) {
             AuthOutcome.SignedIn -> {
                 password = ""
                 snackbars.show("로그인했어요.", aboutRecords = false)
                 navigator.back()
             }
             is AuthOutcome.ConfirmationSent -> mailSentTo = outcome.email
-            is AuthOutcome.Failed -> answer = Answer(authProblemMessage(outcome.problem, action))
-            AuthOutcome.SignedOut, AuthOutcome.Deleted -> Unit
+            is AuthOutcome.Failed -> return outcome.problem
+            AuthOutcome.SignedOut, AuthOutcome.Deleted, AuthOutcome.DeletionSent -> Unit
         }
+        return null
+    }
+
+    fun authenticate(tag: String, action: String, call: suspend () -> AuthOutcome) = requests.run(tag) {
+        answer = null
+        settle(call())?.let { answer = Answer(authProblemMessage(it, action), failed = it != AuthProblem.GoogleCanceled) }
     }
 
     /** Hides the account's records first, then ends the session. Closing the screen must not stop it in between. */
@@ -221,10 +236,6 @@ internal fun AccountScreen(
     }
 
     val leave = leaveGuard(changed = false, requests.busy, navigator::back)
-    fun signInWithGoogle() {
-        if (google != null) authenticate("google-sign-in", "Google 로그인") { accounts.signInWithGoogle(google) }
-    }
-
     fun closeEmailForm() {
         if (requests.busy) return
         emailForm = false
@@ -232,23 +243,30 @@ internal fun AccountScreen(
     }
     val page = when (val current = state) {
         AccountState.Loading -> AccountPage.Loading
-        is AccountState.SignedIn -> AccountPage.SignedIn(current)
-        is AccountState.ReauthRequired -> AccountPage.SignIn(current.account)
+        is AccountState.SignedIn -> AccountPage.SignedIn(current, withdrawals[current.userId] is Withdrawal.Sent)
+        is AccountState.ReauthRequired -> AccountPage.Reauth(current.account, withdrawals[current.account.userId] is Withdrawal.Sent)
         is AccountState.Deleted -> AccountPage.Deleted(current.account)
         AccountState.SignedOut -> when {
             signedOut -> AccountPage.SignedOut
-            else -> mailSentTo?.let { AccountPage.MailSent(it) }
-                ?: if (googleEnabled && !emailForm) AccountPage.Start else AccountPage.SignIn(expired = null)
+            else -> mailSentTo?.let { AccountPage.MailSent(it) } ?: if (googleEnabled && !emailForm) AccountPage.Start else AccountPage.EmailForm
         }
     }
     LaunchedEffect(page is AccountPage.SignedIn) { if (page is AccountPage.SignedIn) requests.forgetInterrupted() }
     PageSwitch(page, kind = { it::class.simpleName.orEmpty() }) { shown ->
         when (shown) {
             AccountPage.Loading -> ScreenScaffold("계정", leave, loading = true) {}
-            is AccountPage.SignedIn -> SignedInPage(shown.account, page is AccountPage.SignedIn, requests, unsent, overviews, sync, canBackUp, navigator, leave, ::signOut)
+            is AccountPage.SignedIn -> SignedInPage(
+                shown.account, page is AccountPage.SignedIn, requests, unsent, overviews, sync, canBackUp, navigator, leave, ::signOut,
+                withdrawalToCheck = if (shown.withdrawing) {
+                    { WithdrawalToCheck(accounts.config.withdrawalPage) { navigator.open(Screen.Withdraw) } }
+                } else {
+                    null
+                },
+            )
             AccountPage.Start -> StartPage(
                 emailSignUp, answer, requests,
-                onGoogle = ::signInWithGoogle,
+                onGoogle = { if (google != null) authenticate(GOOGLE, "로그인") { accounts.signInWithGoogle(google) } },
+                onInterrupted = { answer = Answer(GOOGLE_INTERRUPTED) },
                 onEmail = {
                     emailForm = true
                     answer = null
@@ -256,26 +274,37 @@ internal fun AccountScreen(
                 onLater = leave,
                 onBack = leave,
             )
-            is AccountPage.SignIn -> {
-                val fromStart = googleEnabled && shown.expired == null
-                SignInPage(
-                    shown.expired, mode, email, password, answer, requests,
-                    googleEnabled = googleEnabled,
-                    emailSignUp = emailSignUp,
-                    fromStart = fromStart,
-                    onMode = {
-                        mode = it
-                        answer = null
-                    },
-                    onEmail = { email = it },
-                    onPassword = { password = it },
-                    onSignIn = { address -> authenticate("sign-in", "로그인") { accounts.signIn(address, password) } },
-                    onSignUp = { address -> authenticate("sign-up", "가입") { accounts.signUp(address, password) } },
-                    onGoogle = ::signInWithGoogle,
-                    onLater = { if (shown.expired == null) leave() else requests.run("forget-account") { goOnSignedOut() } },
-                    onBack = if (fromStart) ::closeEmailForm else leave,
-                )
-            }
+            AccountPage.EmailForm -> SignInPage(
+                mode, email, password, answer, requests,
+                emailSignUp = emailSignUp,
+                fromStart = googleEnabled,
+                onMode = {
+                    mode = it
+                    answer = null
+                },
+                onEmail = { email = it },
+                onPassword = { password = it },
+                onSignIn = { address -> authenticate("sign-in", "로그인") { accounts.signIn(address, password) } },
+                onSignUp = { address -> authenticate("sign-up", "가입") { accounts.signUp(address, password) } },
+                onLater = leave,
+                onBack = if (googleEnabled) ::closeEmailForm else leave,
+            )
+            is AccountPage.Reauth -> ReauthPage(
+                shown.account, googleEnabled, requests,
+                prove = { typed ->
+                    val address = shown.account.email
+                    settle(
+                        when {
+                            typed != null && address != null -> accounts.signIn(address, typed)
+                            google != null -> accounts.signInWithGoogle(google)
+                            else -> AuthOutcome.Failed(AuthProblem.Unknown)
+                        },
+                    )
+                },
+                onForget = { requests.run("forget-account") { goOnSignedOut() } },
+                onBack = leave,
+                withdrawalToCheck = { if (shown.withdrawing) WithdrawalToCheck(accounts.config.withdrawalPage) { navigator.open(Screen.Withdraw) } },
+            )
             is AccountPage.MailSent -> AnswerPage(TITLE_CONFIRMATION_SENT, MESSAGE_CONFIRMATION_SENT, leave, "로그인하기", shown.email) {
                 mailSentTo = null
                 mode = SignInMode.SIGN_IN
@@ -342,31 +371,76 @@ private fun StartPage(
     answer: Answer?,
     requests: Requests,
     onGoogle: () -> Unit,
+    onInterrupted: () -> Unit,
     onEmail: () -> Unit,
     onLater: () -> Unit,
     onBack: () -> Unit,
-) = ScreenScaffold(
-    signInEntry(canJoin = true),
-    onBack,
-    bottomBar = { MainActionBar { RequestButton(GOOGLE_CONTINUE, "Google 계정 확인 중", "google-sign-in", requests, ButtonStyle.Filled, onGoogle) } },
 ) {
-    Lead("반가워요", "Google 계정으로 가입하거나 로그인해요. 식물 기록을 다른 기기에서도 이어서 보세요.")
-    answer?.let { AnswerNotice(it, "account-message") }
-    val byEmail = "이메일로 ${signInEntry(emailSignUp)}"
-    RequestButton(byEmail, byEmail, "email-sign-in-open", requests, ButtonStyle.Outlined, onEmail)
-    RequestButton("나중에 로그인", "나중에 로그인", "sign-in-later", requests, ButtonStyle.Text, onLater)
+    LaunchedEffect(requests.interrupted) {
+        if (requests.interrupted != GOOGLE) return@LaunchedEffect
+        requests.forgetInterrupted()
+        onInterrupted()
+    }
+    ScreenScaffold(
+        signInEntry(canJoin = true),
+        onBack,
+        bottomBar = { MainActionBar { Column(it, Arrangement.spacedBy(Spacing.xs)) { GoogleRequest(GOOGLE_CONTINUE, requests, onClick = onGoogle) } } },
+    ) {
+        Lead("반가워요", "Google 계정으로 가입하거나 로그인해요. 식물 기록을 다른 기기에서도 이어서 보세요.")
+        answer?.let { AnswerNotice(it, "account-message") }
+        val byEmail = "이메일로 ${signInEntry(emailSignUp)}"
+        RequestButton(byEmail, byEmail, "email-sign-in-open", requests, ButtonStyle.Outlined, onEmail)
+        RequestButton("나중에 로그인", "나중에 로그인", "sign-in-later", requests, ButtonStyle.Text, onLater)
+    }
 }
+
+/** The button that signs in with Google. It keeps its look while its request runs, so that is said above it. */
+@Composable
+private fun GoogleRequest(text: String, requests: Requests, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    if (requests.running == GOOGLE) BarStatus(GOOGLE_CHECKING, "google-status", turning = true)
+    GoogleButton(text, GOOGLE, modifier, enabled = !requests.busy, onClick)
+}
+
+/** Signing in again with [account] after its session ended, or going on without it. */
+@Composable
+private fun ReauthPage(
+    account: ReauthAccount,
+    googleEnabled: Boolean,
+    requests: Requests,
+    prove: suspend (password: String?) -> AuthProblem?,
+    onForget: () -> Unit,
+    onBack: () -> Unit,
+    withdrawalToCheck: @Composable () -> Unit,
+) = ProofPage(
+    REAUTH_WORDS, "reauth-message", account, googleEnabled, requests,
+    tagOf = { if (it == SignInWay.Google) GOOGLE else "sign-in" },
+    prove = prove,
+    onBack = onBack,
+    dock = { way, main, submit ->
+        when (way) {
+            SignInWay.Google -> GoogleRequest(GOOGLE_SIGN_IN, requests, main, submit)
+            SignInWay.Password -> RequestButton("로그인", "로그인하는 중", "sign-in", requests, ButtonStyle.Filled, submit)
+            null -> RequestButton("로그인 없이 계속 쓰기", "바꾸는 중", "forget-account", requests, ButtonStyle.Filled, onForget)
+        }
+    },
+    above = withdrawalToCheck,
+    below = { way ->
+        AppCard {
+            AppText("로그인하지 않아도 괜찮아요", role = TextRole.Title)
+            AppText(NOTE_CONTINUE_SIGNED_OUT, role = TextRole.Supporting)
+            if (way != null) RequestButton("로그인 없이 계속 쓰기", "바꾸는 중", "forget-account", requests, ButtonStyle.Outlined, onForget)
+        }
+    },
+)
 
 /** The email form. [fromStart]: it was opened from [StartPage], where back leads and where the Google button is. */
 @Composable
 private fun SignInPage(
-    expired: ReauthAccount?,
     mode: SignInMode,
     email: String,
     password: String,
     answer: Answer?,
     requests: Requests,
-    googleEnabled: Boolean,
     emailSignUp: Boolean,
     fromStart: Boolean,
     onMode: (SignInMode) -> Unit,
@@ -374,17 +448,16 @@ private fun SignInPage(
     onPassword: (String) -> Unit,
     onSignIn: (email: String) -> Unit,
     onSignUp: (email: String) -> Unit,
-    onGoogle: () -> Unit,
     onLater: () -> Unit,
     onBack: () -> Unit,
 ) {
-    val signingUp = emailSignUp && expired == null && mode == SignInMode.SIGN_UP
+    val signingUp = emailSignUp && mode == SignInMode.SIGN_UP
     BackHandler(enabled = fromStart, onBack = onBack)
     var emailError by rememberSaveable { mutableStateOf<String?>(null) }
     var passwordError by rememberSaveable { mutableStateOf<String?>(null) }
     val emailFocus = remember { FocusRequester() }
     val passwordFocus = remember { FocusRequester() }
-    FocusOnOpen(if (expired == null) emailFocus else passwordFocus)
+    FocusOnOpen(emailFocus)
     LaunchedEffect(requests.interrupted) {
         val action = when (requests.interrupted) {
             "sign-in" -> "로그인"
@@ -409,11 +482,7 @@ private fun SignInPage(
     }
 
     ScreenScaffold(
-        when {
-            expired != null -> "다시 로그인"
-            fromStart -> "이메일로 ${signInEntry(emailSignUp)}"
-            else -> signInEntry(emailSignUp)
-        },
+        if (fromStart) "이메일로 ${signInEntry(emailSignUp)}" else signInEntry(emailSignUp),
         onBack,
         bottomBar = {
             MainActionBar {
@@ -426,12 +495,11 @@ private fun SignInPage(
         },
     ) {
         when {
-            expired != null -> Lead(TITLE_REAUTH, reauthMessage(expired), supportingTag = "reauth-message", email = expired.email)
             signingUp -> Lead("계정을 만들어요", "식물 기록을 다른 기기에서도 이어서 보세요.")
             fromStart && !emailSignUp -> Lead("반가워요", "이미 만든 이메일 계정으로 로그인해요. 새 계정은 Google 계정으로 만들어요.")
             else -> Lead("반가워요", "식물 기록을 다른 기기에서도 이어서 보세요.")
         }
-        if (expired == null && emailSignUp) {
+        if (emailSignUp) {
             val modes = listOf(Choice(SignInMode.SIGN_IN, "로그인", "mode-sign-in"), Choice(SignInMode.SIGN_UP, "가입", "mode-sign-up"))
             SegmentedChoice(modes, mode, enabled = !requests.busy, onMode)
         }
@@ -452,18 +520,9 @@ private fun SignInPage(
                 passwordError = passwordError.takeIf { passwordProblem(typed) != null }
                 onPassword(typed)
             }
-            if (googleEnabled && expired != null) RequestButton("Google로 로그인", "Google 계정 확인 중", "google-sign-in", requests, ButtonStyle.Outlined, onGoogle)
         }
         answer?.let { AnswerNotice(it, "account-message") }
-        if (expired == null) {
-            RequestButton("나중에 로그인", "나중에 로그인", "sign-in-later", requests, ButtonStyle.Text, onLater)
-        } else {
-            AppCard {
-                AppText("로그인하지 않아도 괜찮아요", role = TextRole.Title)
-                AppText(NOTE_CONTINUE_SIGNED_OUT, role = TextRole.Supporting)
-                RequestButton("로그인 없이 계속 쓰기", "바꾸는 중", "forget-account", requests, ButtonStyle.Outlined, onLater)
-            }
-        }
+        RequestButton("나중에 로그인", "나중에 로그인", "sign-in-later", requests, ButtonStyle.Text, onLater)
     }
 }
 
@@ -479,6 +538,7 @@ private fun SignedInPage(
     navigator: ScreenNavigator,
     onBack: () -> Unit,
     signOut: suspend (sent: Boolean) -> Unit,
+    withdrawalToCheck: (@Composable () -> Unit)?,
 ) {
     val overview = syncOverview(overviews, account.userId, sync)
     // Unsent changes of the account while the question before signing out is open; null when closed.
@@ -517,7 +577,7 @@ private fun SignedInPage(
                 }
             }
         }
-        AppCard {
+        withdrawalToCheck?.invoke() ?: AppCard {
             AppText("계정 관리", role = TextRole.Title)
             AppText("탈퇴하면 계정과 기록을 되살릴 수 없어요.", role = TextRole.Supporting)
             ActionButton("계정 탈퇴", "withdraw-open", style = ButtonStyle.Destructive, enabled = !requests.busy) { askingWithdrawal = true }
@@ -562,17 +622,13 @@ private fun SignedInPage(
         )
     }
     if (askingWithdrawal) {
-        ConfirmDialog(
-            title = WITHDRAW_QUESTION,
-            text = WITHDRAW_WARNING,
-            email = account.email,
-            confirm = DialogAction("본인 확인하고 탈퇴", "withdraw-continue") {
+        WithdrawQuestion(
+            account.email,
+            onContinue = {
                 askingWithdrawal = false
                 navigator.open(Screen.Withdraw)
             },
-            dismiss = DialogAction("탈퇴하지 않기", "withdraw-dismiss") { askingWithdrawal = false },
-            titleTag = "withdraw-title",
-            textTag = "withdraw-warning",
+            onDismiss = { askingWithdrawal = false },
         )
     }
 }

@@ -313,7 +313,7 @@ internal fun ComposeTestRule.awaitBackupResult(title: String, text: String, time
 internal fun ComposeTestRule.openWithdrawal() {
     tap("withdraw-open")
     tap("withdraw-continue")
-    awaitTag("withdraw-password")
+    awaitTag("withdraw-reauth")
 }
 
 internal fun ComposeTestRule.typeAccount(email: String, password: String) {

@@ -5,14 +5,24 @@ import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpStatusCode
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.io.IOException
 
 private const val S1 = "5e550000-0000-4000-8000-000000000001"
 private const val S2 = "5e550000-0000-4000-8000-000000000002"
 private val deletedA = AccountState.Deleted(ReauthAccount(A, "a@example.com"))
+
+private fun signedInAs(userId: String) = AccountState.SignedIn(userId, "a@example.com")
 
 /**
  * Deleting the account at once and learning that it was deleted (docs/withdrawal.md, TW-2) against
@@ -91,39 +101,243 @@ class AccountDeletionTest {
         server.handler = { throw IOException("offline") }
         assertEquals(AuthOutcome.Failed(AuthProblem.Network), accounts.withdraw("secret1", null))
         assertEquals(listOf("/auth/v1/token?password", "/auth/v1/token?password"), server.paths, "no deletion was asked")
-        assertEquals(AccountState.SignedIn(A, "a@example.com"), accounts.state.value)
+        assertEquals(signedInAs(A), accounts.state.value)
         assertNotNull(secrets.values[StoredSessions.SESSION])
         assertNull(secrets.values[StoredSessions.DELETED])
         accounts.close()
     }
 
     @Test
-    fun aDeletionTheServerRefusesChangesNothingHere() = realTime {
-        val accounts = signedInA()
-        answer(HttpStatusCode.InternalServerError, """{"message":"boom"}""")
-        assertEquals(AuthOutcome.Failed(AuthProblem.Server), accounts.withdraw("secret1", null))
-        answer(HttpStatusCode.Forbidden, """{"code":"PT403","message":"reauthentication_required"}""")
-        assertEquals(AuthOutcome.Failed(AuthProblem.Unknown), accounts.withdraw("secret1", null))
-        assertEquals(AccountState.SignedIn(A, "a@example.com"), accounts.awaitState { it is AccountState.SignedIn })
-        assertNull(secrets.values[StoredSessions.DELETED])
-        assertTrue(server.paths.none { it.startsWith("/rest/v1/rpc/session_withdrawn") }, "an answer that came is not asked again")
-        accounts.close()
+    fun aRefusalBeforeAnythingWasDeletedEndsTheWithdrawalAndTheNextOneStartsAnew() = realTime {
+        for ((status, body) in listOf(
+            HttpStatusCode.Forbidden to """{"code":"PT403","message":"reauthentication_required"}""",
+            HttpStatusCode.Unauthorized to """{"code":"PT401","message":"session_revoked"}""",
+        )) {
+            val accounts = signedInA()
+            answer(status, body)
+            assertEquals(AuthOutcome.DeletionSent, accounts.withdraw("secret1", null))
+            assertEquals(mapOf<String, Withdrawal>(A to Withdrawal.Refused), accounts.withdrawals.value)
+            assertEquals(signedInAs(A), accounts.awaitState { it is AccountState.SignedIn })
+            assertNull(secrets.values[StoredSessions.DELETED])
+            assertNull(secrets.values[StoredSessions.SENT_WITHDRAWALS], "a restart has nothing to ask about")
+            assertTrue(server.paths.none { it.startsWith("/rest/v1/rpc/session_withdrawn") }, "a clear answer is not asked again")
+
+            accounts.dismissRefusedWithdrawal(A)
+            assertTrue(accounts.withdrawals.value.isEmpty())
+            answer()
+            assertEquals(AuthOutcome.Deleted, accounts.withdraw("secret1", null))
+            accounts.close()
+            secrets.values.clear()
+        }
     }
 
     @Test
-    fun aLostAnswerIsCheckedWithTheServer() = realTime {
-        val accounts = signedInA()
-        answer(deleteStatus = null, withdrawn = "false")
-        assertEquals(AuthOutcome.Failed(AuthProblem.Network), accounts.withdraw("secret1", null))
-        assertEquals(AccountState.SignedIn(A, "a@example.com"), accounts.awaitState { it is AccountState.SignedIn })
+    fun anAnswerThatDoesNotSayWhetherItDeletedLeavesTheResultOpen() = realTime {
+        val unclear = listOf(
+            HttpStatusCode.InternalServerError to """{"message":"boom"}""",
+            HttpStatusCode.TooManyRequests to """{"message":"slow down"}""",
+            HttpStatusCode.Unauthorized to """{"message":"Invalid JWT"}""",
+            HttpStatusCode.Forbidden to "<html>proxy</html>",
+            HttpStatusCode.NotFound to "",
+            HttpStatusCode.OK to "<html>sign in to this network</html>",
+            null to "",
+        )
+        for ((status, body) in unclear) for (withdrawn in listOf("false", "null", null)) {
+            val accounts = signedInA()
+            answer(status, body, withdrawn)
+            assertEquals(AuthOutcome.DeletionSent, accounts.withdraw("secret1", null), "$status $withdrawn")
+            assertEquals(mapOf<String, Withdrawal>(A to Withdrawal.Unconfirmed(S2)), accounts.withdrawals.value)
+            assertEquals(signedInAs(A), accounts.awaitState { it is AccountState.SignedIn })
+            assertEquals("$A $S2", secrets.values[StoredSessions.SENT_WITHDRAWALS])
+            accounts.close()
+            secrets.values.clear()
+        }
+    }
 
+    @Test
+    fun aLostAnswerIsCheckedByTheSessionThatAskedForTheDeletion() = realTime {
+        val accounts = signedInA()
         answer(deleteStatus = null, withdrawn = "true")
         assertEquals(AuthOutcome.Deleted, accounts.withdraw("secret1", null))
         val check = server.seen.value.last()
         assertEquals("/rest/v1/rpc/session_withdrawn", check.path)
-        assertEquals("""{"session_id":"$S2"}""", check.body, "asked by the id of the session that asked for the deletion")
+        assertEquals("""{"session_id":"$S2"}""", check.body)
         assertNull(check.authorization, "the check carries no session")
         assertEquals(deletedA, accounts.state.value)
+        assertEquals(mapOf(StoredSessions.DELETED to "$A\na@example.com"), secrets.values)
+        accounts.close()
+    }
+
+    @Test
+    fun anOpenResultIsOnlyAskedForAndNeverSentAgainAlsoAfterRestarts() = realTime {
+        signedInA().run {
+            answer(deleteStatus = null, withdrawn = "false")
+            withdraw("secret1", null)
+            close()
+        }
+        val open = mapOf<String, Withdrawal>(A to Withdrawal.Unconfirmed(S2))
+        for (withdrawn in listOf("false", null)) {
+            answer(withdrawn = withdrawn)
+            server.seen.value = emptyList()
+            val restarted = accounts()
+            restarted.awaitReady()
+            assertEquals(open, restarted.withdrawals.value, "known as soon as the account is")
+            repeat(2) { assertFalse(restarted.checkWithdrawal(null)) }
+            assertEquals(AuthOutcome.DeletionSent, restarted.withdraw("secret1", null))
+            assertFalse(restarted.stopWithdrawal(A))
+            assertEquals(listOf("/rest/v1/rpc/session_withdrawn", "/rest/v1/rpc/session_withdrawn"), server.paths, "no sign-in, no deletion")
+            assertEquals(open, restarted.withdrawals.value)
+            restarted.close()
+        }
+
+        answer(withdrawn = "true")
+        val last = accounts()
+        last.awaitReady()
+        val google = FakeGoogleClear()
+        assertTrue(last.checkWithdrawal(google))
+        assertEquals(deletedA, last.state.value)
+        assertTrue(last.withdrawals.value.isEmpty())
+        assertEquals(1, google.cleared)
+        assertEquals(mapOf(StoredSessions.DELETED to "$A\na@example.com"), secrets.values)
+        last.close()
+    }
+
+    @Test
+    fun anOpenResultOutlivesTheSessionAndStaysWithItsAccount() = realTime {
+        val accounts = signedInA()
+        answer(deleteStatus = null, withdrawn = "false")
+        accounts.withdraw("secret1", null)
+        val open = mapOf<String, Withdrawal>(A to Withdrawal.Unconfirmed(S2))
+        server.handler = { request -> if (request.url.encodedPath.endsWith("session_withdrawn")) json("false") else authError("refresh_token_not_found") }
+        accounts.sessionRefused()
+        assertEquals(reauthA, accounts.awaitState { it is AccountState.ReauthRequired })
+        assertEquals(open, accounts.withdrawals.value)
+        assertFalse(accounts.checkWithdrawal(null), "can be asked without a session")
+
+        accounts.forgetExpiredAccount()
+        server.handler = { json(sessionJson(B, "b@example.com", sessionId = S1)) }
+        accounts.signIn("b@example.com", "secret1")
+        accounts.awaitState { it is AccountState.SignedIn }
+        server.seen.value = emptyList()
+        assertFalse(accounts.checkWithdrawal(null))
+        assertEquals(emptyList(), server.paths, "B has nothing to ask about")
+        server.handler = { request ->
+            if (request.url.encodedPath == "/auth/v1/token") json(sessionJson(B, "b@example.com", sessionId = S1)) else json("""{"status":"deleted"}""")
+        }
+        assertEquals(AuthOutcome.Deleted, accounts.withdraw("secret1", null), "and can be deleted")
+        assertEquals("$A $S2", secrets.values[StoredSessions.SENT_WITHDRAWALS], "A's result is still open")
+        accounts.close()
+    }
+
+    @Test
+    fun stoppingBeforeTheDeletionIsSentWinsOverALateAnswer() = realTime {
+        val accounts = signedInA()
+        val asked = CompletableDeferred<Unit>()
+        val answer = CompletableDeferred<Unit>()
+        server.handler = { request ->
+            if (request.url.encodedPath == "/auth/v1/token") {
+                asked.complete(Unit)
+                answer.await()
+                json(sessionJson(A, "a@example.com", refresh = "refresh-late", sessionId = S2))
+            } else {
+                respond("", HttpStatusCode.NoContent)
+            }
+        }
+        coroutineScope {
+            val withdrawing = async { accounts.withdraw("secret1", null) }
+            asked.await()
+            assertIs<Withdrawal.Confirming>(accounts.withdrawals.value[A])
+            assertTrue(accounts.stopWithdrawal(A))
+            answer.complete(Unit)
+            assertIs<AuthOutcome.Failed>(withdrawing.await())
+        }
+        server.seen.first { requests -> requests.any { it.path == "/auth/v1/logout" } }
+        assertEquals(listOf("/auth/v1/token?password", "/auth/v1/logout"), server.paths, "the late session is ended, nothing is deleted")
+        assertEquals("Bearer ${jwt(A, S2)}", server.seen.value.last().authorization)
+        assertTrue(accounts.withdrawals.value.isEmpty())
+        assertTrue("refresh-late" !in secrets.values.getValue(StoredSessions.SESSION))
+        assertTrue(secrets.written.value.none { S2 in it }, "nothing was noted as sent")
+        accounts.close()
+    }
+
+    @Test
+    fun aSentDeletionGoesOnWithoutThePageAndCannotBeStopped() = realTime {
+        val accounts = signedInA()
+        val asked = CompletableDeferred<Unit>()
+        val answer = CompletableDeferred<Unit>()
+        server.handler = { request ->
+            if (request.url.encodedPath == "/auth/v1/token") {
+                json(sessionJson(A, "a@example.com", sessionId = S2))
+            } else {
+                assertEquals("$A $S2", secrets.values[StoredSessions.SENT_WITHDRAWALS], "noted before it goes out")
+                asked.complete(Unit)
+                answer.await()
+                json("""{"status":"deleted"}""")
+            }
+        }
+        coroutineScope {
+            val page = launch { accounts.withdraw("secret1", null) }
+            asked.await()
+            assertEquals(Withdrawal.Sending(S2), accounts.withdrawals.value[A])
+            assertFalse(accounts.stopWithdrawal(A))
+            page.cancelAndJoin()
+            assertEquals(Withdrawal.Sending(S2), accounts.withdrawals.value[A])
+            assertEquals(AuthOutcome.DeletionSent, accounts.withdraw("secret1", null), "a second page sends nothing")
+            answer.complete(Unit)
+        }
+        assertEquals(deletedA, accounts.awaitState { it is AccountState.Deleted })
+        assertEquals(listOf("/auth/v1/token?password", "/functions/v1/delete-account"), server.paths)
+        accounts.close()
+    }
+
+    @Test
+    fun aDeletionThatCannotBeNotedIsNotSent() = realTime {
+        for (name in listOf(StoredSessions.SENT_WITHDRAWALS, StoredSessions.SESSION)) {
+            val accounts = signedInA()
+            secrets.refuses = name
+            answer()
+            assertEquals(AuthOutcome.Failed(AuthProblem.Unknown), accounts.withdraw("secret1", null), name)
+            assertEquals(listOf("/auth/v1/token?password"), server.paths, name)
+            assertTrue(accounts.withdrawals.value.isEmpty(), name)
+            assertNull(secrets.values[StoredSessions.SENT_WITHDRAWALS], "$name: a restart must not ask about a deletion that never went out")
+            assertIs<AccountState.SignedIn>(accounts.state.value, name)
+            accounts.close()
+            secrets.refuses = null
+            secrets.values.clear()
+        }
+    }
+
+    /** The server ends every session first and may take long over the photos; by then the user may have gone on. */
+    @Test
+    fun aLateAnswerDoesNotTouchTheAccountThatIsSignedInByThen() = realTime {
+        val accounts = signedInA()
+        val asked = CompletableDeferred<Unit>()
+        val answer = CompletableDeferred<Unit>()
+        server.handler = { request ->
+            if (request.url.encodedPath == "/auth/v1/token") {
+                json(sessionJson(A, "a@example.com", sessionId = S2))
+            } else {
+                asked.complete(Unit)
+                answer.await()
+                json("""{"status":"deleted"}""")
+            }
+        }
+        coroutineScope {
+            val withdrawing = async { accounts.withdraw("secret1", null) }
+            asked.await()
+            server.handler = { request -> if (request.url.encodedPath.endsWith("session_withdrawn")) json("true") else authError("refresh_token_not_found") }
+            accounts.sessionRefused()
+            assertEquals(deletedA, accounts.awaitState { it is AccountState.Deleted })
+            accounts.acknowledgeDeleted()
+            server.handler = { json(sessionJson(B, "b@example.com", sessionId = S1)) }
+            assertEquals(AuthOutcome.SignedIn, accounts.signIn("b@example.com", "secret1"))
+            val signedInB = accounts.awaitState { it is AccountState.SignedIn }
+            answer.complete(Unit)
+            assertEquals(AuthOutcome.Deleted, withdrawing.await())
+            assertEquals(signedInB, accounts.state.value)
+            assertNotNull(accounts.supabase.auth.currentSessionOrNull())
+            assertEquals(setOf(StoredSessions.SESSION), secrets.values.keys)
+        }
         accounts.close()
     }
 
@@ -136,7 +350,7 @@ class AccountDeletionTest {
         val outcome = accounts.withdraw(null, FakeGoogleClear(GoogleIdResult.Token("google-id-token", "raw-nonce")))
         assertEquals(AuthOutcome.Failed(AuthProblem.OtherAccount), outcome)
         assertEquals(listOf("/auth/v1/token?id_token", "/auth/v1/logout"), server.paths, "B's session is ended, nothing is deleted")
-        assertEquals(AccountState.SignedIn(A, "a@example.com"), accounts.state.value)
+        assertEquals(signedInAs(A), accounts.state.value)
         assertTrue(secrets.written.value.none { B in it }, "B's session never reached the device store")
         assertEquals(AuthOutcome.Failed(AuthProblem.GoogleCanceled), accounts.withdraw(null, FakeGoogleClear(GoogleIdResult.Canceled)))
         accounts.close()
@@ -168,7 +382,7 @@ class AccountDeletionTest {
         val reauthA = AccountState.ReauthRequired(ReauthAccount(A, "a@example.com"))
         val accounts = accounts()
         assertEquals(reauthA, accounts.awaitReady())
-        assertEquals(mapOf(StoredSessions.REAUTH to "$A\na@example.com\n$S1"), secrets.values)
+        assertEquals(mapOf(StoredSessions.REAUTH to "$A\na@example.com\n$S1\nUnknown"), secrets.values)
         accounts.close()
 
         server.handler = { throw IOException("offline") }
@@ -184,7 +398,7 @@ class AccountDeletionTest {
         server.handler = { json(sessionJson(A, "a@example.com", refresh = "refresh-2", sessionId = S1)) }
         accounts.sessionRefused()
         assertEquals(listOf("/auth/v1/token?refresh_token"), server.paths, "a token that only expired is refreshed")
-        assertEquals(AccountState.SignedIn(A, "a@example.com"), accounts.state.value)
+        assertEquals(signedInAs(A), accounts.state.value)
 
         server.handler = { request ->
             if (request.url.encodedPath == "/rest/v1/rpc/session_withdrawn") json("true") else authError("refresh_token_not_found")
@@ -200,7 +414,7 @@ class AccountDeletionTest {
         val accounts = signedInA()
         server.handler = { throw IOException("offline") }
         accounts.sessionRefused()
-        assertEquals(AccountState.SignedIn(A, "a@example.com"), accounts.state.value)
+        assertEquals(signedInAs(A), accounts.state.value)
         assertNotNull(secrets.values[StoredSessions.SESSION])
         accounts.close()
     }
