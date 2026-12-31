@@ -339,6 +339,19 @@ class AccountDeletionTest {
         again.close()
     }
 
+    /** The session is gone before signing out is through, so the server's answer can be there first. */
+    @Test
+    fun theRestOfASignOutDoesNotHideThatTheAccountWasDeleted() = realTime {
+        val accounts = signedInA()
+        answer(deleteStatus = null, withdrawn = null)
+        accounts.withdraw("secret1", null)
+        answer(withdrawn = "true")
+        secrets.beforeDelete = { name -> if (name == StoredSessions.REAUTH) accounts.state.first { it is AccountState.Deleted } }
+        accounts.signOut()
+        assertEquals(AccountState.Deleted(ReauthAccount(A, null)), accounts.state.value)
+        accounts.close()
+    }
+
     @Test
     fun anAnswerThatComesAfterSigningOutStillRemovesTheAccountHere() = realTime {
         val accounts = signedInA()

@@ -193,8 +193,12 @@ class Accounts(
         }
     }
 
+    /**
+     * A known deletion stays until [acknowledgeDeleted] or another sign-in: [settleWhileSignedOut]
+     * can have its answer before the sign-out it follows is through.
+     */
     private suspend fun show(next: AccountState) {
-        mutableState.value = next
+        mutableState.update { if (next == AccountState.SignedOut && it is AccountState.Deleted) it else next }
         if (next is AccountState.Deleted) closeWithdrawal(next.account.userId)
     }
 
@@ -308,7 +312,7 @@ class Accounts(
     suspend fun signOut(google: GoogleIdTokens? = null): AuthOutcome {
         sessions.signingOut { endSession() }
         sessions.clearReauth()
-        mutableState.value = AccountState.SignedOut
+        show(AccountState.SignedOut)
         forgetGoogleChoice(google)
         return AuthOutcome.SignedOut
     }
@@ -316,7 +320,7 @@ class Accounts(
     /** Leaves re-authentication without signing in again. Local records stay. */
     suspend fun forgetExpiredAccount() {
         sessions.clearReauth()
-        if (auth.currentSessionOrNull() == null) mutableState.value = AccountState.SignedOut
+        if (auth.currentSessionOrNull() == null) show(AccountState.SignedOut)
     }
 
     /**

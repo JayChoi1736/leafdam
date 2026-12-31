@@ -53,7 +53,11 @@ class MemorySecrets : SecretStore {
         written.update { it + value }
     }
 
+    /** Runs before a value is deleted, so a test can hold the caller there. */
+    var beforeDelete: suspend (String) -> Unit = {}
+
     override suspend fun delete(name: String) {
+        beforeDelete(name)
         values.remove(name)
     }
 }
