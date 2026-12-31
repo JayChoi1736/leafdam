@@ -214,7 +214,10 @@ class AccountDeletionTest {
         assertEquals(open, accounts.withdrawals.value)
         assertFalse(accounts.checkWithdrawal(null), "can be asked without a session")
 
+        server.seen.value = emptyList()
         accounts.forgetExpiredAccount()
+        server.seen.first { it.isNotEmpty() } // signed out, the device asks once by itself
+        assertEquals(open, accounts.withdrawals.value)
         server.handler = { json(sessionJson(B, "b@example.com", sessionId = S1)) }
         accounts.signIn("b@example.com", "secret1")
         accounts.awaitState { it is AccountState.SignedIn }
@@ -307,6 +310,64 @@ class AccountDeletionTest {
         }
     }
 
+    /** The records of the deleted account wait on this device, so signing out must not end the question. */
+    @Test
+    fun signingOutWithAnOpenResultStillFindsOutThatTheAccountWasDeleted() = realTime {
+        val gone = AccountState.Deleted(ReauthAccount(A, null))
+        signedInA().run {
+            answer(deleteStatus = null, withdrawn = null)
+            withdraw("secret1", null)
+            server.seen.value = emptyList()
+            signOut()
+            assertEquals(AccountState.SignedOut, state.value)
+            server.seen.first { requests -> requests.any { it.path.endsWith("session_withdrawn") } }
+            assertEquals("$A $S2", secrets.values[StoredSessions.SENT_WITHDRAWALS], "no answer leaves it open")
+            close()
+        }
+
+        answer(withdrawn = "true")
+        val restarted = accounts()
+        assertEquals(gone, restarted.awaitState { it is AccountState.Deleted })
+        restarted.withdrawals.first { it.isEmpty() }
+        restarted.close()
+        val again = accounts()
+        assertEquals(gone, again.awaitReady())
+        assertEquals(setOf(StoredSessions.DELETED), secrets.values.keys)
+        again.acknowledgeDeleted()
+        assertEquals(AccountState.SignedOut, again.state.value)
+        assertTrue(secrets.values.isEmpty())
+        again.close()
+    }
+
+    @Test
+    fun anAnswerThatComesAfterSigningOutStillRemovesTheAccountHere() = realTime {
+        val accounts = signedInA()
+        val asked = CompletableDeferred<Unit>()
+        val answer = CompletableDeferred<Unit>()
+        server.handler = { request ->
+            when (request.url.encodedPath) {
+                "/auth/v1/token" -> json(sessionJson(A, "a@example.com", sessionId = S2))
+                "/functions/v1/delete-account" -> {
+                    asked.complete(Unit)
+                    answer.await()
+                    json("""{"status":"deleted"}""")
+                }
+                "/rest/v1/rpc/session_withdrawn" -> json("true")
+                else -> respond("", HttpStatusCode.NoContent)
+            }
+        }
+        coroutineScope {
+            val withdrawing = launch { accounts.withdraw("secret1", null) }
+            asked.await()
+            accounts.signOut()
+            assertEquals(AccountState.SignedOut, accounts.state.value)
+            answer.complete(Unit)
+            withdrawing.join()
+        }
+        assertEquals(AccountState.Deleted(ReauthAccount(A, null)), accounts.awaitState { it is AccountState.Deleted })
+        accounts.close()
+    }
+
     /** The server ends every session first and may take long over the photos; by then the user may have gone on. */
     @Test
     fun aLateAnswerDoesNotTouchTheAccountThatIsSignedInByThen() = realTime {
@@ -333,7 +394,7 @@ class AccountDeletionTest {
             assertEquals(AuthOutcome.SignedIn, accounts.signIn("b@example.com", "secret1"))
             val signedInB = accounts.awaitState { it is AccountState.SignedIn }
             answer.complete(Unit)
-            assertEquals(AuthOutcome.Deleted, withdrawing.await())
+            assertEquals(AuthOutcome.DeletionSent, withdrawing.await())
             assertEquals(signedInB, accounts.state.value)
             assertNotNull(accounts.supabase.auth.currentSessionOrNull())
             assertEquals(setOf(StoredSessions.SESSION), secrets.values.keys)

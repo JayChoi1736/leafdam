@@ -100,6 +100,6 @@ internal fun GoogleButton(text: String, tag: String, modifier: Modifier = Modifi
 internal fun BarStatus(text: String, tag: String, turning: Boolean = false) {
     Row(Modifier.fillMaxWidth().padding(horizontal = Spacing.xs), Arrangement.spacedBy(Spacing.sm), Alignment.CenterVertically) {
         if (turning) TurningMark(LocalSupportingColor.current)
-        AppText(text, Modifier.weight(1f).announced().tagged(tag), TextRole.Supporting)
+        AppText(text, Modifier.weight(1f).announcedInPlace(text).tagged(tag), TextRole.Supporting)
     }
 }

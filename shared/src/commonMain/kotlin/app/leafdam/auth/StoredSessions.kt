@@ -136,7 +136,7 @@ internal class StoredSessions(private val secrets: SecretStore) : SessionManager
     }
 
     private fun remember(session: UserSession, methods: SignInMethods?) {
-        current = session.user?.let { ReauthAccount(it.id, it.email, methods ?: SignInMethods.Unknown) }
+        current = session.user?.let { ReauthAccount(it.id, it.email?.ifEmpty { null }, methods ?: SignInMethods.Unknown) }
         last = session
     }
 

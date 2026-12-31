@@ -552,6 +552,48 @@ class AccountProofTest {
         }
     }
 
+    /** The session may end on the server while the page asks. It must not take away the way to stop. */
+    @Test
+    fun theDeletionCanStillBeStoppedWhenTheSessionEndsMeanwhile() {
+        signedIn(BY_EMAIL)
+        openWithdraw()
+        val gate = CompletableDeferred<Unit>().also { signInGate = it }
+        compose.type("account-password", PASSWORD)
+        compose.tap("withdraw-confirm")
+        compose.awaitTag("withdraw-status")
+        runBlocking {
+            accounts.sessionRefused()
+            awaitAccount { it is AccountState.ReauthRequired }
+        }
+        compose.waitForIdle()
+        compose.awaitText("withdraw-status", "비밀번호로 본인 확인 중이에요.")
+        compose.tap("withdraw-cancel")
+        compose.awaitTag("reauth-message")
+        signInGate = null
+        gate.complete(Unit)
+        Thread.sleep(500)
+        assertFalse("no deletion: $sent", "delete" in sent)
+    }
+
+    /** The records of the account are still on the device; signing out must not leave them there for good. */
+    @Test
+    fun signingOutWithAnUnknownResultStillTellsAboutTheDeletion() {
+        signedIn(BY_EMAIL)
+        deletion = null
+        openWithdraw()
+        compose.type("account-password", PASSWORD)
+        compose.tap("withdraw-confirm")
+        compose.awaitTag("withdraw-check")
+        compose.tap("withdraw-back")
+        compose.awaitTag("withdrawal-to-check")
+        withdrawn = "true"
+        compose.tap("sign-out")
+        compose.awaitText("account-deleted", MESSAGE_DELETED)
+        assertEquals(1, sent.count { it == "delete" })
+        compose.tap("deleted-ack")
+        compose.awaitSignedOut()
+    }
+
     @Test
     fun aSentDeletionHoldsThePageAlsoOverARotation() {
         signedIn(BOTH)

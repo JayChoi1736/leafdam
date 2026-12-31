@@ -35,6 +35,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -186,15 +188,39 @@ class Accounts(
     init {
         scope.launch {
             mutableWithdrawals.value = sessions.sentWithdrawals().mapValues { Withdrawal.Unconfirmed(it.value) }
+            launch { settleWhileSignedOut() }
             auth.sessionStatus.collect { status -> stateFor(status)?.let { show(it) } }
         }
     }
 
     private suspend fun show(next: AccountState) {
         mutableState.value = next
-        if (next is AccountState.Deleted && next.account.userId in withdrawals.value) {
-            mutableWithdrawals.update { it - next.account.userId }
-            dropSettledWithdrawals()
+        if (next is AccountState.Deleted) closeWithdrawal(next.account.userId)
+    }
+
+    private suspend fun closeWithdrawal(userId: String) {
+        if (userId !in withdrawals.value) return
+        mutableWithdrawals.update { it - userId }
+        dropSettledWithdrawals()
+    }
+
+    /**
+     * Signing out settles no deletion, and the records of a deleted account must leave this device
+     * too. So while nobody is signed in, each open result is asked for once, and again on every start.
+     */
+    private suspend fun settleWhileSignedOut() {
+        val open = combine(state, withdrawals) { now, all ->
+            if (now == AccountState.SignedOut) all.mapNotNull { (userId, it) -> (it as? Withdrawal.Unconfirmed)?.let { userId to it.sessionId } } else emptyList()
+        }
+        open.distinctUntilChanged().collect { sent ->
+            for ((userId, sessionId) in sent) {
+                if (withdrawnOnServer(sessionId) != true) continue
+                val account = ReauthAccount(userId, null)
+                if (!mutableState.compareAndSet(AccountState.SignedOut, AccountState.Deleted(account))) break
+                sessions.markDeleted(account)
+                closeWithdrawal(userId)
+                break
+            }
         }
     }
 
@@ -203,7 +229,7 @@ class Accounts(
         SessionStatus.Initializing -> null
         is SessionStatus.Authenticated -> status.session.user.let { user ->
             val stored = sessions.current?.takeIf { it.userId == user?.id }
-            AccountState.SignedIn(user?.id.orEmpty(), user?.email, methods = stored?.methods ?: SignInMethods.Unknown)
+            AccountState.SignedIn(user?.id.orEmpty(), user?.email?.ifEmpty { null }, methods = stored?.methods ?: SignInMethods.Unknown)
         }
         is SessionStatus.RefreshFailure -> sessions.current?.let { AccountState.SignedIn(it.userId, it.email, offline = true, it.methods) }
         is SessionStatus.NotAuthenticated -> sessions.deleted()?.let { AccountState.Deleted(it) } ?: endedState()
@@ -346,7 +372,7 @@ class Accounts(
     suspend fun checkWithdrawal(google: GoogleIdTokens?): Boolean {
         val account = state.value.knownAccount ?: return false
         val sent = withdrawals.value[account.userId] as? Withdrawal.Unconfirmed ?: return false
-        return scope.async { (withdrawnOnServer(sent.sessionId) == true).also { if (it) accountDeleted(account, google) } }.await()
+        return scope.async { withdrawnOnServer(sent.sessionId) == true && accountDeleted(account, google) }.await()
     }
 
     /** Moves the withdrawal of [userId] on if it still stands at [from]. Of two callers that want to, one does. */
@@ -398,15 +424,13 @@ class Accounts(
         } catch (e: Exception) {
             DeletionAnswer.Unclear
         }
+        val deleted = answer == DeletionAnswer.Deleted || answer == DeletionAnswer.Unclear && withdrawnOnServer(sending.sessionId) == true
         when {
             answer == DeletionAnswer.Refused -> {
                 move(account.userId, sending, Withdrawal.Refused)
                 dropSettledWithdrawals()
             }
-            answer == DeletionAnswer.Deleted || withdrawnOnServer(sending.sessionId) == true -> {
-                accountDeleted(account, google)
-                return AuthOutcome.Deleted
-            }
+            deleted && accountDeleted(account, google) -> return AuthOutcome.Deleted
             else -> move(account.userId, sending, Withdrawal.Unconfirmed(sending.sessionId))
         }
         return AuthOutcome.DeletionSent
@@ -457,15 +481,17 @@ class Accounts(
     /**
      * The server deleted [account]: remembered first, so a restart still shows it, then the session
      * is dropped on this device only (the server ended it already) without a re-authentication marker.
-     * Nothing is left to do when a refused request found out first; by now another account may be signed in.
+     * False when it is not this device's account any more: a refused request found out first, or the
+     * user signed out ([settleWhileSignedOut]). By now another account may be signed in.
      */
-    private suspend fun accountDeleted(account: ReauthAccount, google: GoogleIdTokens?) {
-        if (state.value.knownAccount?.userId != account.userId) return
+    private suspend fun accountDeleted(account: ReauthAccount, google: GoogleIdTokens?): Boolean {
+        if (state.value.knownAccount?.userId != account.userId) return false
         sessions.markDeleted(account)
         sessions.signingOut { auth.clearSession() }
         sessions.clearReauth()
         show(AccountState.Deleted(account))
         forgetGoogleChoice(google)
+        return true
     }
 
     /** The picker's choice is a convenience; what ended the session is done already. */

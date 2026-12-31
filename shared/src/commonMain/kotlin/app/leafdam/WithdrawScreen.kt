@@ -92,7 +92,8 @@ internal fun WithdrawScreen(accounts: Accounts?, google: GoogleIdTokens?, naviga
         account == null -> WithdrawPage.Loading
         withdrawal is Withdrawal.Unconfirmed -> WithdrawPage.Unconfirmed(account)
         withdrawal == Withdrawal.Refused -> WithdrawPage.NotWithdrawn(account)
-        current is AccountState.SignedIn || withdrawal is Withdrawal.Sending -> WithdrawPage.Confirm(account, withdrawal is Withdrawal.Sending)
+        // Also when the old session ends meanwhile: until the deletion is sent, the user must be able to stop it.
+        current is AccountState.SignedIn || withdrawal != null -> WithdrawPage.Confirm(account, withdrawal is Withdrawal.Sending)
         else -> WithdrawPage.Loading
     }
     // Nobody is signed in any more: the session ended elsewhere, or the deletion was acknowledged.
@@ -216,7 +217,15 @@ private fun NotWithdrawnPage(account: ReauthAccount, onBack: () -> Unit, onAgain
         account, TITLE_NOT_WITHDRAWN, NOT_WITHDRAWN, onBack,
         main = { ActionButton("탈퇴 안내 다시 보기", "withdraw-again", it, ButtonStyle.Filled) { asking = true } },
     )
-    if (asking) WithdrawQuestion(account.email, onContinue = onAgain, onDismiss = { asking = false })
+    if (!asking) return
+    WithdrawQuestion(
+        account.email,
+        onContinue = {
+            asking = false
+            onAgain()
+        },
+        onDismiss = { asking = false },
+    )
 }
 
 /** What goes with the account, at once and for good. Nothing happens before [onContinue] has asked who it is. */

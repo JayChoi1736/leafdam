@@ -145,6 +145,16 @@ class SignInMethodsTest {
     }
 
     @Test
+    fun anEmptyAddressIsNone() = realTime {
+        server.handler = { json(sessionJson(A, "", providers = listOf("google"))) }
+        val accounts = accounts()
+        accounts.awaitReady()
+        accounts.signIn("a@gmail.com", "secret1")
+        assertEquals(AccountState.SignedIn(A, null, methods = SignInMethods.Google), accounts.awaitState { it is AccountState.SignedIn })
+        accounts.close()
+    }
+
+    @Test
     fun anotherAccountDoesNotTakeOverWhatWasKnownOfTheLast() = realTime {
         server.handler = { json(sessionJson(A, "a@gmail.com", providers = listOf("google"))) }
         val accounts = accounts()
