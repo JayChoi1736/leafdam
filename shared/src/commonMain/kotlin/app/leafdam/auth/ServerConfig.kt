@@ -5,7 +5,13 @@ package app.leafdam.auth
  * (local.properties, environment or Gradle properties); nothing here is committed. Blank values turn
  * the account features off: the app keeps working with local records only.
  */
-data class ServerConfig(val url: String, val anonKey: String, val googleWebClientId: String = "", val emailSignUp: Boolean = false) {
+data class ServerConfig(
+    val url: String,
+    val anonKey: String,
+    val googleWebClientId: String = "",
+    val emailSignUp: Boolean = false,
+    val withdrawalPageUrl: String = "",
+) {
     /** Account features are on: a http(s) server address and its public key are set. */
     val remoteEnabled: Boolean
         get() = anonKey.isNotBlank() && (url.startsWith("https://") || url.startsWith("http://"))
@@ -18,7 +24,11 @@ data class ServerConfig(val url: String, val anonKey: String, val googleWebClien
     val canJoin: Boolean
         get() = googleEnabled || (remoteEnabled && emailSignUp)
 
+    /** The public page for asking by mail to be deleted; null until its operation is approved (docs/withdrawal.md). */
+    val withdrawalPage: String?
+        get() = withdrawalPageUrl.takeIf { it.startsWith("https://") }
+
     /** Never prints the key. */
     override fun toString(): String =
-        "ServerConfig(url=$url, remoteEnabled=$remoteEnabled, googleEnabled=$googleEnabled, emailSignUp=$emailSignUp)"
+        "ServerConfig(url=$url, remoteEnabled=$remoteEnabled, googleEnabled=$googleEnabled, emailSignUp=$emailSignUp, withdrawalPage=$withdrawalPage)"
 }

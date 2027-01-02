@@ -30,11 +30,15 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -50,7 +54,12 @@ sealed interface AccountState {
     data object SignedOut : AccountState
 
     /** [offline]: the session needs a refresh and the server cannot be reached; it is kept and retried. */
-    data class SignedIn(val userId: String, val email: String?, val offline: Boolean = false) : AccountState
+    data class SignedIn(
+        val userId: String,
+        val email: String?,
+        val offline: Boolean = false,
+        val methods: SignInMethods = SignInMethods.Unknown,
+    ) : AccountState
 
     /**
      * The session ended without the user signing out: it expired or the server revoked it (ACC-02).
@@ -65,6 +74,14 @@ sealed interface AccountState {
      */
     data class Deleted(val account: ReauthAccount) : AccountState
 }
+
+/** The account that can be asked who it is: the one signed in, or the one whose session ended. */
+val AccountState.knownAccount: ReauthAccount?
+    get() = when (this) {
+        is AccountState.SignedIn -> ReauthAccount(userId, email, methods)
+        is AccountState.ReauthRequired -> account
+        AccountState.Loading, AccountState.SignedOut, is AccountState.Deleted -> null
+    }
 
 /** Why a sign-in, sign-up or sign-out did not go through. None of them touches local records (I-5). */
 enum class AuthProblem {
@@ -94,6 +111,9 @@ sealed interface AuthOutcome {
 
     /** The server deleted the account ([Accounts.withdraw]); the state is [AccountState.Deleted]. */
     data object Deleted : AuthOutcome
+
+    /** The deletion was sent, now or earlier, and no answer says it went through: see [Accounts.withdrawals]. */
+    data object DeletionSent : AuthOutcome
 
     data class Failed(val problem: AuthProblem) : AuthOutcome
 }
@@ -156,17 +176,66 @@ class Accounts(
     private val mutableState = MutableStateFlow<AccountState>(AccountState.Loading)
     val state: StateFlow<AccountState> = mutableState.asStateFlow()
 
+    private val mutableWithdrawals = MutableStateFlow<Map<String, Withdrawal>>(emptyMap())
+
+    /**
+     * Withdrawals under way or without a result, by the id of the account each is for. What an
+     * earlier run of the app left without a result is in it before [state] leaves [AccountState.Loading].
+     */
+    val withdrawals: StateFlow<Map<String, Withdrawal>> = mutableWithdrawals.asStateFlow()
+    private val withdrawalStore = Mutex()
+
     init {
         scope.launch {
-            auth.sessionStatus.collect { status -> stateFor(status)?.let { mutableState.value = it } }
+            mutableWithdrawals.value = sessions.sentWithdrawals().mapValues { Withdrawal.Unconfirmed(it.value) }
+            launch { settleWhileSignedOut() }
+            auth.sessionStatus.collect { status -> stateFor(status)?.let { show(it) } }
+        }
+    }
+
+    /**
+     * A known deletion stays until [acknowledgeDeleted] or another sign-in: [settleWhileSignedOut]
+     * can have its answer before the sign-out it follows is through.
+     */
+    private suspend fun show(next: AccountState) {
+        mutableState.update { if (next == AccountState.SignedOut && it is AccountState.Deleted) it else next }
+        if (next is AccountState.Deleted) closeWithdrawal(next.account.userId)
+    }
+
+    private suspend fun closeWithdrawal(userId: String) {
+        if (userId !in withdrawals.value) return
+        mutableWithdrawals.update { it - userId }
+        dropSettledWithdrawals()
+    }
+
+    /**
+     * Signing out settles no deletion, and the records of a deleted account must leave this device
+     * too. So while nobody is signed in, each open result is asked for once, and again on every start.
+     */
+    private suspend fun settleWhileSignedOut() {
+        val open = combine(state, withdrawals) { now, all ->
+            if (now == AccountState.SignedOut) all.mapNotNull { (userId, it) -> (it as? Withdrawal.Unconfirmed)?.let { userId to it.sessionId } } else emptyList()
+        }
+        open.distinctUntilChanged().collect { sent ->
+            for ((userId, sessionId) in sent) {
+                if (withdrawnOnServer(sessionId) != true) continue
+                val account = ReauthAccount(userId, null)
+                if (!mutableState.compareAndSet(AccountState.SignedOut, AccountState.Deleted(account))) break
+                sessions.markDeleted(account)
+                closeWithdrawal(userId)
+                break
+            }
         }
     }
 
     /** Null keeps the current state: supabase-kt goes back to Initializing when the app leaves the screen. */
     private suspend fun stateFor(status: SessionStatus): AccountState? = when (status) {
         SessionStatus.Initializing -> null
-        is SessionStatus.Authenticated -> status.session.user.let { AccountState.SignedIn(it?.id.orEmpty(), it?.email) }
-        is SessionStatus.RefreshFailure -> sessions.current?.let { AccountState.SignedIn(it.userId, it.email, offline = true) }
+        is SessionStatus.Authenticated -> status.session.user.let { user ->
+            val stored = sessions.current?.takeIf { it.userId == user?.id }
+            AccountState.SignedIn(user?.id.orEmpty(), user?.email?.ifEmpty { null }, methods = stored?.methods ?: SignInMethods.Unknown)
+        }
+        is SessionStatus.RefreshFailure -> sessions.current?.let { AccountState.SignedIn(it.userId, it.email, offline = true, it.methods) }
         is SessionStatus.NotAuthenticated -> sessions.deleted()?.let { AccountState.Deleted(it) } ?: endedState()
     }
 
@@ -243,90 +312,146 @@ class Accounts(
     suspend fun signOut(google: GoogleIdTokens? = null): AuthOutcome {
         sessions.signingOut { endSession() }
         sessions.clearReauth()
-        mutableState.value = AccountState.SignedOut
-        try {
-            google?.clear()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            // The picker state is a convenience; the session is already gone.
-        }
+        show(AccountState.SignedOut)
+        forgetGoogleChoice(google)
         return AuthOutcome.SignedOut
     }
 
     /** Leaves re-authentication without signing in again. Local records stay. */
     suspend fun forgetExpiredAccount() {
         sessions.clearReauth()
-        if (auth.currentSessionOrNull() == null) mutableState.value = AccountState.SignedOut
+        if (auth.currentSessionOrNull() == null) show(AccountState.SignedOut)
     }
 
     /**
      * Deletes the signed-in account on the server at once, with no grace period (docs/withdrawal.md).
      * First the account signs in again (AU-4): with [password] for an email account, else with
-     * [google]; another account is refused. That fresh session asks the server's delete-account
-     * function to delete it. Once the server has withdrawn the account, every session of it ends, so
-     * this device forgets its session too and shows [AccountState.Deleted]; removing the local
-     * records follows that state. Anything that fails before then changes nothing, here or on the
-     * server. When the answer is lost, the device asks whether the deletion went through.
+     * [google]; another account is refused. Until then the caller may be cancelled or
+     * [stopWithdrawal] called, and nothing was asked to be deleted.
+     *
+     * Then that fresh session asks the server's delete-account function, once: the request is noted
+     * on this device before it goes out, goes on when the caller is gone, and while its result is
+     * unknown this asks for no other. [withdrawals] says where it stands. Once the server has
+     * withdrawn the account, every session of it ends, so this device forgets its session too and
+     * shows [AccountState.Deleted]; removing the local records follows that state.
      */
     suspend fun withdraw(password: String?, google: GoogleIdTokens?): AuthOutcome {
-        val signedIn = state.value as? AccountState.SignedIn ?: return AuthOutcome.Failed(AuthProblem.Unknown)
-        val account = ReauthAccount(signedIn.userId, signedIn.email)
-        val fresh = when (val again = reauthenticate(account, password, google)) {
-            is Reauthenticated.Session -> again.session
-            is Reauthenticated.Refused -> return AuthOutcome.Failed(again.problem)
+        val account = (state.value as? AccountState.SignedIn)?.knownAccount ?: return AuthOutcome.Failed(AuthProblem.Unknown)
+        val attempt = Withdrawal.Confirming()
+        val last = withdrawals.value[account.userId]
+        if (last is Withdrawal.Sent || !move(account.userId, last, attempt)) return AuthOutcome.DeletionSent
+        try {
+            val fresh = when (val again = signInAgain(account, password, google)) {
+                is SignedInAgain.Session -> again
+                is SignedInAgain.Refused -> return AuthOutcome.Failed(again.problem)
+            }
+            val sending = sessionIdOf(fresh.session.accessToken)?.let { Withdrawal.Sending(it) }
+            if (sending == null || !move(account.userId, attempt, sending)) {
+                scope.launch { revoke(fresh.session) }
+                return AuthOutcome.Failed(AuthProblem.Unknown)
+            }
+            return scope.async { requestDeletion(account, fresh, sending, google) }.await()
+        } finally {
+            move(account.userId, attempt, null)
+        }
+    }
+
+    /** Stops the withdrawal of [userId] before it is sent. False when it was sent already: only its answer ends it then. */
+    fun stopWithdrawal(userId: String): Boolean = when (val now = withdrawals.value[userId]) {
+        is Withdrawal.Confirming -> move(userId, now, null)
+        is Withdrawal.Sent -> false
+        Withdrawal.Refused, null -> true
+    }
+
+    /** The user has seen that the server refused to delete [userId]; the next try starts from the beginning. */
+    fun dismissRefusedWithdrawal(userId: String) {
+        move(userId, Withdrawal.Refused, null)
+    }
+
+    /**
+     * Asks the server whether the deletion this device sent for the account went through, and
+     * nothing else. If so, that is as good as its answer. False leaves it open: the server says the
+     * same about a request it never got and one it is still working on.
+     */
+    suspend fun checkWithdrawal(google: GoogleIdTokens?): Boolean {
+        val account = state.value.knownAccount ?: return false
+        val sent = withdrawals.value[account.userId] as? Withdrawal.Unconfirmed ?: return false
+        return scope.async { withdrawnOnServer(sent.sessionId) == true && accountDeleted(account, google) }.await()
+    }
+
+    /** Moves the withdrawal of [userId] on if it still stands at [from]. Of two callers that want to, one does. */
+    private fun move(userId: String, from: Withdrawal?, to: Withdrawal?): Boolean {
+        while (true) {
+            val all = mutableWithdrawals.value
+            if (all[userId] !== from) return false
+            if (mutableWithdrawals.compareAndSet(all, if (to == null) all - userId else all + (userId to to))) return true
+        }
+    }
+
+    private suspend fun storeSentWithdrawals() = withdrawalStore.withLock {
+        sessions.keepSentWithdrawals(withdrawals.value.mapNotNull { (userId, it) -> (it as? Withdrawal.Sent)?.let { userId to it.sessionId } }.toMap())
+    }
+
+    /** Takes what is settled off the device's note. One that cannot be written only makes a restart ask for a result again. */
+    private suspend fun dropSettledWithdrawals() {
+        try {
+            storeSentWithdrawals()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return
+        }
+    }
+
+    private suspend fun requestDeletion(account: ReauthAccount, fresh: SignedInAgain.Session, sending: Withdrawal.Sending, google: GoogleIdTokens?): AuthOutcome {
+        try {
+            storeSentWithdrawals()
+            auth.importSession(fresh.session, source = fresh.source)
+            sessions.clearReauth()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // A restart would not know of the request, and could send a second one. So none goes out.
+            move(account.userId, sending, null)
+            dropSettledWithdrawals()
+            return AuthOutcome.Failed(AuthProblem.Unknown)
         }
         val answer = try {
             val response = supabase.httpClient.post("${supabase.supabaseHttpUrl}/functions/v1/delete-account") {
-                bearerAuth(fresh.accessToken)
+                bearerAuth(fresh.session.accessToken)
                 contentType(ContentType.Application.Json)
                 setBody("{}")
             }
-            response.status.value to response.bodyAsText()
+            deletionAnswerOf(response.status.value, response.bodyAsText())
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            null
+            DeletionAnswer.Unclear
         }
-        val deleted = when {
-            answer == null -> sessionIdOf(fresh.accessToken)?.let { withdrawnOnServer(it) } == true
-            answer.first == 200 || answer.first == 202 -> true
-            else -> answer.first == 401 && "account_deleted" in answer.second
+        val deleted = answer == DeletionAnswer.Deleted || answer == DeletionAnswer.Unclear && withdrawnOnServer(sending.sessionId) == true
+        when {
+            answer == DeletionAnswer.Refused -> {
+                move(account.userId, sending, Withdrawal.Refused)
+                dropSettledWithdrawals()
+            }
+            deleted && accountDeleted(account, google) -> return AuthOutcome.Deleted
+            else -> move(account.userId, sending, Withdrawal.Unconfirmed(sending.sessionId))
         }
-        if (!deleted) {
-            return AuthOutcome.Failed(
-                when {
-                    answer == null -> AuthProblem.Network
-                    answer.first == 429 -> AuthProblem.TooManyRequests
-                    answer.first >= 500 -> AuthProblem.Server
-                    else -> AuthProblem.Unknown
-                },
-            )
-        }
-        accountDeleted(account)
-        try {
-            google?.clear()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            // The picker state is a convenience; the account is already gone.
-        }
-        return AuthOutcome.Deleted
+        return AuthOutcome.DeletionSent
     }
 
-    private sealed interface Reauthenticated {
-        class Session(val session: UserSession) : Reauthenticated
+    private sealed interface SignedInAgain {
+        class Session(val session: UserSession, val source: SessionSource) : SignedInAgain
 
-        data class Refused(val problem: AuthProblem) : Reauthenticated
+        data class Refused(val problem: AuthProblem) : SignedInAgain
     }
 
-    /** Signs [account] in again and makes that session the client's; another account's session is ended at once. */
-    private suspend fun reauthenticate(account: ReauthAccount, password: String?, google: GoogleIdTokens?): Reauthenticated {
+    /** Signs [account] in again without using or storing that session yet; another account's session is ended at once. */
+    private suspend fun signInAgain(account: ReauthAccount, password: String?, google: GoogleIdTokens?): SignedInAgain {
         var candidate: UserSession? = null
-        val source = SessionSource.SignIn(if (password != null) Email else IDToken)
         try {
             if (password != null) {
-                val email = account.email ?: return Reauthenticated.Refused(AuthProblem.WrongCredentials)
+                val email = account.email ?: return SignedInAgain.Refused(AuthProblem.WrongCredentials)
                 Email.login(supabase, { candidate = it }) {
                     this.email = email
                     this.password = password
@@ -334,9 +459,9 @@ class Accounts(
             } else {
                 val token = when (val result = google?.request()) {
                     is GoogleIdResult.Token -> result
-                    GoogleIdResult.Canceled -> return Reauthenticated.Refused(AuthProblem.GoogleCanceled)
-                    GoogleIdResult.NoAccount -> return Reauthenticated.Refused(AuthProblem.GoogleNoAccount)
-                    GoogleIdResult.Failed, null -> return Reauthenticated.Refused(AuthProblem.GoogleFailed)
+                    GoogleIdResult.Canceled -> return SignedInAgain.Refused(AuthProblem.GoogleCanceled)
+                    GoogleIdResult.NoAccount -> return SignedInAgain.Refused(AuthProblem.GoogleNoAccount)
+                    GoogleIdResult.Failed, null -> return SignedInAgain.Refused(AuthProblem.GoogleFailed)
                 }
                 IDToken.login(supabase, { candidate = it }) {
                     idToken = token.idToken
@@ -347,26 +472,41 @@ class Accounts(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            return Reauthenticated.Refused(problemOf(e))
+            return SignedInAgain.Refused(problemOf(e))
         }
-        val session = candidate ?: return Reauthenticated.Refused(AuthProblem.Unknown)
+        val session = candidate ?: return SignedInAgain.Refused(AuthProblem.Unknown)
         if (session.user?.id != account.userId) {
             scope.launch { revoke(session) }.join()
-            return Reauthenticated.Refused(AuthProblem.OtherAccount)
+            return SignedInAgain.Refused(AuthProblem.OtherAccount)
         }
-        auth.importSession(session, source = source)
-        return Reauthenticated.Session(session)
+        return SignedInAgain.Session(session, SessionSource.SignIn(if (password != null) Email else IDToken))
     }
 
     /**
      * The server deleted [account]: remembered first, so a restart still shows it, then the session
      * is dropped on this device only (the server ended it already) without a re-authentication marker.
+     * False when it is not this device's account any more: a refused request found out first, or the
+     * user signed out ([settleWhileSignedOut]). By now another account may be signed in.
      */
-    private suspend fun accountDeleted(account: ReauthAccount) {
+    private suspend fun accountDeleted(account: ReauthAccount, google: GoogleIdTokens?): Boolean {
+        if (state.value.knownAccount?.userId != account.userId) return false
         sessions.markDeleted(account)
         sessions.signingOut { auth.clearSession() }
         sessions.clearReauth()
-        mutableState.value = AccountState.Deleted(account)
+        show(AccountState.Deleted(account))
+        forgetGoogleChoice(google)
+        return true
+    }
+
+    /** The picker's choice is a convenience; what ended the session is done already. */
+    private suspend fun forgetGoogleChoice(google: GoogleIdTokens?) {
+        try {
+            google?.clear()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return
+        }
     }
 
     /** The user has seen that the account was deleted, and its records left this device; the app goes on signed out. */

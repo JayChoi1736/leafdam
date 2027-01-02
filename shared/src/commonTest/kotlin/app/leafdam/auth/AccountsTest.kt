@@ -44,12 +44,20 @@ class MemorySecrets : SecretStore {
 
     override suspend fun read(name: String): String? = values[name]
 
+    /** Set to have the store fail for a name, as when the device has no room left. */
+    var refuses: String? = null
+
     override suspend fun write(name: String, value: String) {
+        if (name == refuses) throw IOException("no room")
         values[name] = value
         written.update { it + value }
     }
 
+    /** Runs before a value is deleted, so a test can hold the caller there. */
+    var beforeDelete: suspend (String) -> Unit = {}
+
     override suspend fun delete(name: String) {
+        beforeDelete(name)
         values.remove(name)
     }
 }
@@ -81,10 +89,23 @@ internal fun jwt(userId: String, sessionId: String? = null): String {
     return "$header.$payload.c2ln"
 }
 
-internal fun userJson(userId: String, email: String) = """{"id":"$userId","aud":"authenticated","role":"authenticated","email":"$email"}"""
+/** [providers] are the sign-in methods the server lists, in both places it does; null leaves them out. */
+internal fun userJson(userId: String, email: String, providers: List<String>? = null): String {
+    val identities = providers?.joinToString(",") {
+        """{"id":"$it-$userId","identity_id":"$it-$userId","user_id":"$userId","identity_data":{},"provider":"$it","last_sign_in_at":"2026-12-01T00:00:00Z","created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-01T00:00:00Z"}"""
+    }
+    val methods = providers?.let { ""","app_metadata":{"provider":"${it.first()}","providers":[${it.joinToString(",") { p -> "\"$p\"" }}]},"identities":[$identities]""" }.orEmpty()
+    return """{"id":"$userId","aud":"authenticated","role":"authenticated","email":"$email"$methods}"""
+}
 
-internal fun sessionJson(userId: String, email: String, refresh: String = "refresh-$userId", sessionId: String? = null) =
-    """{"access_token":"${jwt(userId, sessionId)}","token_type":"bearer","expires_in":3600,"refresh_token":"$refresh","user":${userJson(userId, email)}}"""
+internal fun sessionJson(
+    userId: String,
+    email: String,
+    refresh: String = "refresh-$userId",
+    sessionId: String? = null,
+    providers: List<String>? = null,
+) =
+    """{"access_token":"${jwt(userId, sessionId)}","token_type":"bearer","expires_in":3600,"refresh_token":"$refresh","user":${userJson(userId, email, providers)}}"""
 
 /** A stored session whose access token expired an hour ago, so the client refreshes it at once. */
 internal fun expiredStoredSession(userId: String, email: String, sessionId: String? = null): String = sessionJson.encodeToString(
@@ -145,7 +166,7 @@ class AccountsTest {
     private fun assertOnlyWaitingForA(accounts: Accounts) {
         assertEquals(reauthA, accounts.state.value)
         assertNull(accounts.supabase.auth.currentSessionOrNull(), "no session is active in the client")
-        assertEquals(mapOf(StoredSessions.REAUTH to "$A\na@example.com"), secrets.values)
+        assertEquals(mapOf(StoredSessions.REAUTH to "$A\na@example.com\n\nUnknown"), secrets.values)
     }
 
     @Test

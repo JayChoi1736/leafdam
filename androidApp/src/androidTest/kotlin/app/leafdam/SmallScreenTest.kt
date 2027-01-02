@@ -43,18 +43,18 @@ private fun shell(command: String): String {
 }
 
 /**
- * Runs [block] on the smallest phone the app is drawn for, 360dp wide, with a font scale of 1.5 and
+ * Runs [block] on the smallest phone the app is drawn for, 360dp wide, with a [fontScale] of 1.5 and
  * the real keyboard. At the default [densityDpi] neither 12dp nor the width is a round number of pixels.
  */
-internal fun onSmallScreen(width: Int = 945, height: Int = 2100, densityDpi: Int = 420, block: () -> Unit) {
+internal fun onSmallScreen(width: Int = 945, height: Int = 2100, densityDpi: Int = 420, fontScale: Float = 1.5f, block: () -> Unit) {
     val keyboard = shell("settings get secure show_ime_with_hard_keyboard")
     try {
         shell("settings put secure show_ime_with_hard_keyboard 1")
-        shell("settings put system font_scale 1.5")
+        shell("settings put system font_scale $fontScale")
         shell("wm size ${width}x$height")
         shell("wm density $densityDpi")
         val resources = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext.resources
-        fun Configuration.isSmall() = screenWidthDp == 360 && this.densityDpi == densityDpi && fontScale == 1.5f
+        fun Configuration.isSmall() = screenWidthDp == 360 && this.densityDpi == densityDpi && this.fontScale == fontScale
         val until = System.currentTimeMillis() + 10_000
         while (!resources.configuration.isSmall() && System.currentTimeMillis() < until) Thread.sleep(50)
         assertTrue("the small screen is on: ${resources.configuration}", resources.configuration.isSmall())

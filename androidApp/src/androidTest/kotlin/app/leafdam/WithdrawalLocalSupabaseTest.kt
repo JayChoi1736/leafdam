@@ -12,7 +12,7 @@ import app.leafdam.data.LEAFDAM_DATABASE_FILE
 import app.leafdam.data.Partition
 import app.leafdam.ui.MESSAGE_DELETED
 import app.leafdam.ui.authProblemMessage
-import app.leafdam.ui.withdrawProblemMessage
+import app.leafdam.ui.KEPT_LOCAL
 import io.ktor.client.engine.okhttp.OkHttp
 import java.io.File
 import java.io.IOException
@@ -227,20 +227,20 @@ class WithdrawalLocalSupabaseTest {
 
         compose.openAccount(WAIT)
         compose.openWithdrawal()
-        compose.type("withdraw-password", "wrong-$password")
+        compose.type("account-password", "wrong-$password")
         compose.tap("withdraw-confirm")
-        compose.awaitText("withdraw-password-error", withdrawProblemMessage(AuthProblem.WrongCredentials), WAIT)
+        compose.awaitText("account-password-error", "비밀번호가 맞지 않아 탈퇴하지 않았어요. 다시 입력해 주세요. $KEPT_LOCAL", WAIT)
         assertEquals("a wrong password deletes nothing", 200, readOwnRows(y).first)
 
         appOffline = true
-        compose.type("withdraw-password", password)
+        compose.type("account-password", password)
         compose.tap("withdraw-confirm")
-        compose.awaitText("account-message", withdrawProblemMessage(AuthProblem.Network), WAIT)
+        compose.awaitText("account-message", "인터넷에 연결하지 못해 탈퇴하지 않았어요. 연결을 확인한 뒤 다시 시도해 주세요. $KEPT_LOCAL", WAIT)
         appOffline = false
         assertEquals("no connection deletes nothing", 1, LocalSupabase.ownRows(y).getJSONArray("plants").length())
         assertEquals(1, localRowsOf(context, userId).first)
 
-        compose.type("withdraw-password", password)
+        compose.type("account-password", password)
         compose.tap("withdraw-confirm")
         compose.awaitText("account-deleted", MESSAGE_DELETED, 30_000)
         compose.awaitText("account-deleted-email", email, WAIT)

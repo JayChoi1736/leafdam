@@ -38,12 +38,8 @@ class AccountTextTest {
         )
         worrying.forEach { assertTrue(KEPT_LOCAL in authProblemMessage(it, "로그인"), it.name) }
         assertEquals(
-            "인터넷에 연결하지 못했어요. 연결을 확인한 뒤 다시 가입해 주세요. 이 기기의 기록은 그대로예요.",
+            "인터넷에 연결하지 못했어요. 연결을 확인한 뒤 다시 시도해 주세요. 이 기기의 기록은 그대로예요.",
             authProblemMessage(AuthProblem.Network, "가입"),
-        )
-        assertEquals(
-            "인터넷에 연결하지 못해 탈퇴하지 않았어요. 연결을 확인한 뒤 다시 시도해 주세요. 이 기기의 기록은 그대로예요.",
-            withdrawProblemMessage(AuthProblem.Network),
         )
         assertEquals(
             "다른 계정이에요. 전에 쓰던 계정으로 다시 로그인해 주세요. 이 기기의 기록은 그대로예요.",

@@ -9,6 +9,7 @@ import app.leafdam.LocalSupabase.anonKey
 import app.leafdam.LocalSupabase.api
 import app.leafdam.LocalSupabase.confirmFromMail
 import app.leafdam.LocalSupabase.http
+import app.leafdam.auth.AuthOutcome
 import app.leafdam.auth.AuthProblem
 import app.leafdam.auth.KeystoreSecretStore
 import app.leafdam.auth.ReauthAccount
@@ -17,6 +18,7 @@ import app.leafdam.auth.ServerConfig
 import app.leafdam.data.AccountPartitions
 import app.leafdam.data.LEAFDAM_DATABASE_FILE
 import app.leafdam.data.Partition
+import app.leafdam.ui.KEPT_LOCAL
 import app.leafdam.ui.MESSAGE_CONFIRMATION_SENT
 import app.leafdam.ui.MESSAGE_SIGNED_OUT
 import app.leafdam.ui.authProblemMessage
@@ -246,26 +248,25 @@ class AuthLocalSupabaseTest {
 
         compose.openTab(Tab.TODAY)
         compose.tap("open-account")
-        compose.onNodeWithTag("reauth-message").assertTextEquals(reauthMessage(account))
-        compose.onNodeWithTag("account-email-input").assertTextEquals(email)
-        compose.onNodeWithTag("mode-sign-up").assertDoesNotExist()
+        compose.awaitText("reauth-message", "이 계정의 비밀번호를 다시 입력해 주세요. $KEPT_LOCAL", WAIT)
+        compose.awaitText("reauth-message-email", email)
+        compose.onNodeWithTag("account-email-input").assertDoesNotExist()
+        compose.onNodeWithTag("change-way").assertDoesNotExist()
 
-        // Another confirmed account on this screen is refused: its session is never stored, used or shown (ACC-02).
+        // Another confirmed account is refused meanwhile: its session is never stored, used or shown (ACC-02).
         val otherEmail = "other-${UUID.randomUUID().toString().take(8)}@leafdam.test"
         assertEquals(200, http("POST", "$api/auth/v1/signup", """{"email":"$otherEmail","password":"$password"}""").first)
         confirmFromMail(otherEmail)
-        compose.typeAccount(otherEmail, password)
-        compose.tap("sign-in")
-        compose.awaitText("account-message", authProblemMessage(AuthProblem.OtherAccount, "로그인"), WAIT)
-        compose.onNodeWithTag("reauth-message").assertTextEquals(reauthMessage(account))
+        assertEquals(AuthOutcome.Failed(AuthProblem.OtherAccount), runBlocking { LeafdamEnvironment.accounts(context)!!.signIn(otherEmail, password) })
+        compose.awaitText("reauth-message-email", email)
         compose.onNodeWithTag("sign-out").assertDoesNotExist()
         assertNull("the other account's session is never stored", storedSession())
-        // The marker names the account and the ended session, which the app asked the server about (docs/withdrawal.md).
-        assertEquals("$userId\n$email\n$endedSession", runBlocking { KeystoreSecretStore(context).read("reauth") })
+        // The marker names the account, how it signs in and the ended session, which the app asked the server about (docs/withdrawal.md).
+        assertEquals("$userId\n$email\n$endedSession\nPassword", runBlocking { KeystoreSecretStore(context).read("reauth") })
         assertNull(LeafdamEnvironment.accounts(context)!!.supabase.auth.currentSessionOrNull())
 
         // The account screen was opened from 오늘, so signing in leads back there.
-        compose.typeAccount(email, password)
+        compose.type("account-password", password)
         compose.submitSignIn(WAIT)
         compose.awaitTag("today-date", WAIT)
         compose.awaitGone("reauth-notice", WAIT)
